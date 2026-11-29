@@ -505,7 +505,15 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
       - name: geode-core integration targets m-z (default tier)
+        # Recent green jobs spent up to 24m28s before this step and 14m06s
+        # running it. An 18m cutoff plus 60s grace leaves time to print the
+        # log within the 45m job limit. See core-tests-a for the mechanism.
+        timeout-minutes: 20
         run: |
+          echo "cargo output goes to $RUNNER_TEMP/mz-integration.log; a hung run is cut at 18m"
+          set -m
+          ( sleep 1080 && pkill -TERM -f 'geode[-]core --release'; sleep 60 && pkill -KILL -f 'geode[-]core --release' ) >/dev/null 2>&1 &
+          WATCHDOG=$!
           cargo test -p geode-core --release --features spade-mesh \
               --test mesh_numeric_compatibility \
               --test mesh_roundtrip \
@@ -592,7 +600,17 @@ jobs:
               --test transmon_quantum \
               --test vtu_roundtrip \
               --test wave_port_p2 \
-              --test waveguide_gauge_higher_order
+              --test waveguide_gauge_higher_order \
+            > "$RUNNER_TEMP/mz-integration.log" 2>&1
+          kill -TERM -- -"$WATCHDOG" 2>/dev/null || true
+
+      - name: geode-core m-z integration log (names a hung target)
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/mz-integration.log" ]; then
+            echo "--- mz-integration.log, last 400 lines ---"
+            tail -n 400 "$RUNNER_TEMP/mz-integration.log"
+          fi
 
   core-dense-eigen:
     # Issue #796: the dense complex eigensolver (`FaerComplexEigensolver`)
