@@ -526,10 +526,16 @@ jobs:
       # width driven to a 50 ohm target and checked against Hammerstad-Jensen
       # within the port accuracy (the single #[ignore]d test of
       # --test optimize_loop; ~5 min in release).
+      #
+      # Issue #1340 adds golden 3 of --test adaptive_mesh_golden: the
+      # end-to-end `adaptive_mesh` run on the `geode mesh` spiral layout
+      # (its lumped port is an interior sheet) to `target_met` at 122k
+      # DOFs; ~40 s in release on 4 threads, ~6 GB peak RSS.
       - name: geode extraction / eigen benchmark tiers (release, --ignored)
         run: |
           cargo test -p geode-cli --release --test mesh_golden \
               --test patch_extract_golden --test slcfet_extract_golden \
               --test sphere_pec_golden --test hybrid_wave_port \
               --test cookbook --test sensitivity_nport \
+              --test adaptive_mesh_golden \
               --test optimize_loop -- --ignored
