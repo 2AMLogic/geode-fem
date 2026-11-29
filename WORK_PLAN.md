@@ -4,10 +4,10 @@ Roadmap generated from the current GitHub label state by the Loom Guide role.
 Everything between the markers below is regenerated; do not edit it by hand.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-11-27T12:02:38Z (snapshot; compare against live labels)_
+_Generated: 2026-11-29T10:08:00Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
-Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — only a human merge decision is missing.
+Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
 _None._
 
@@ -21,40 +21,43 @@ _None._
 
 `loom:important`; taken before unlabelled work.
 
-_None._
+- **#1626**: Bring CHANGELOG [Unreleased] up to date with features merged since v0.9.0
 
 ## Ready
 
-Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues closed by an open `loom:pr` PR (listed under Approved).
+Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#1267**: [#835 P6] CLI adaptive_mesh — spec block, per-iteration report, geode check bound, MSH 4.1 writer
-- **#1299**: mshio: error Display dumps unbounded hex of remaining input
-- **#1393**: Consolidate duplicated onnx/tfjava sphere-PEC reference harnesses
-- **#1488**: Honest GEODE-vs-Palace comparison (manuscript section)
-- **#1626**: Bring CHANGELOG [Unreleased] up to date with features merged since v0.9.0
+_None._
+
+## Issues with Open PRs (Not Dispatchable)
+
+`loom:issue` issues an open linked PR already holds — native admission would refuse them (`OPEN_PR`); listed with the PR and its stage, not counted above.
+
+- **#1299**: mshio: error Display dumps unbounded hex of remaining input — open PR #1313 (held)
+- **#1488**: Honest GEODE-vs-Palace comparison (manuscript section) — open PR #1489 (held)
+- **#1626**: Bring CHANGELOG [Unreleased] up to date with features merged since v0.9.0 — open PR #1648 (held)
 
 ## In Progress
 
 Issues currently being built (`loom:building`).
 
+- **#1267**: [#835 P6] CLI adaptive_mesh — spec block, per-iteration report, geode check bound, MSH 4.1 writer
 - **#1416**: Prune superseded papers version snapshots (~440 MB tracked)
-- **#1823**: Share the 5×5 Krylov test fixture and consolidate Chebyshev comparison solves
+- **#1844**: Drop unread BackendTolerances::spectrum_abs field in geode-validation tests/common/mod.rs
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#1313**: fix: cap hex dump in mshio parse error Display *(held)*
-- **#1341**: feat: export per-tet eta in adaptive field VTU and add adaptive_mesh cookbook spec *(held)*
-- **#1395**: test: share onnx/tfjava sphere-PEC harness body in common module *(held)*
 - **#1489**: docs(papers): add GEODE-vs-Palace measured-performance section (transmon-benchmark.26) *(held)*
 - **#1648**: docs: cover every feature merged since v0.9.0 in CHANGELOG [Unreleased] *(held)*
 
 ## Approved (Awaiting Merge)
 
-PRs that passed review and are queued for Champion auto-merge (`loom:pr`).
+PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#1825**: test: share 5x5 Krylov fixture and merge Chebyshev kind comparison
+_None._
 
 ## Proposed
 
@@ -73,19 +76,20 @@ Issues carrying `loom:curated`.
 - **#1267**: [#835 P6] CLI adaptive_mesh — spec block, per-iteration report, geode check bound, MSH 4.1 writer *(curated)*
 - **#1288**: layout v2: gds2palace XML stackup importer and scripts/gds2geode-layout.py (IHP 400 pH inductor) *(curated)* *(held)*
 - **#1299**: mshio: error Display dumps unbounded hex of remaining input *(curated)*
-- **#1340**: adaptive_mesh: support interior lumped-port sheets in geode-core::adapt (adapt_driven) *(curated)* *(held)*
+- **#1340**: adaptive_mesh: support interior lumped-port sheets in geode-core::adapt (adapt_driven) *(curated)*
 - **#1416**: Prune superseded papers version snapshots (~440 MB tracked) *(curated)*
 - **#1428**: Meep R2.5/R5 Spot runs on the optimized E4 geometry with harness v3 (split from #1427) *(curated)* *(held)*
 - **#1488**: Honest GEODE-vs-Palace comparison (manuscript section) *(curated)*
 - **#1626**: Bring CHANGELOG [Unreleased] up to date with features merged since v0.9.0 *(curated)*
 - **#1629**: Research note: can Palace model the Design A Floquet cell for the #1581 cross-check? *(curated)* *(held)*
-- **#1794**: ci-example-compile.yml: stale comment block about the removed flex_precision_spike example *(curated)* *(held)*
+- **#1741**: CI: m-z integration default-tier step (core-tests-b) has no in-script bound or log-retention step — a hang there burns the 45-min job bound and discards the log *(curated)* *(held)*
+- **#1844**: Drop unread BackendTolerances::spectrum_abs field in geode-validation tests/common/mod.rs *(curated)*
 
 ## Proposed (Architect / Hermit)
 
 - **#1621**: Split geode-cli problem/mod.rs (4,064 lines): move the validate_* and resolve_* groups into sibling modules *(hermit)* *(held)*
-- **#1649**: Consolidate the duplicated mie_roots fixture helpers onto tests/common: the julia harness is a verbatim copy of the numpy one (~118 lines) *(hermit)* *(held)*
-- **#1651**: Consolidate duplicated Burn helpers between nedelec_local and p1_local numpy reference harnesses *(hermit)* *(held)*
+- **#1649**: Consolidate the duplicated mie_roots fixture helpers onto tests/common: the julia harness is a verbatim copy of the numpy one (~118 lines) *(hermit)*
+- **#1651**: Consolidate duplicated Burn helpers between nedelec_local and p1_local numpy reference harnesses *(hermit)*
 
 ## Epics
 
@@ -102,12 +106,13 @@ Issues carrying `loom:curated`.
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 1 |
-| Important | 0 |
-| Ready (`loom:issue`, net of holds/building/merge-pending) | 5 |
-| In Progress (`loom:building`) | 2 |
-| PRs awaiting review | 5 |
-| Approved PRs awaiting merge | 1 |
-| Curated | 20 |
+| Important | 1 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| In Progress (`loom:building`) | 3 |
+| Held, no other bucket | 14 |
+| PRs awaiting review | 3 |
+| Approved PRs awaiting merge | 0 |
+| Curated | 21 |
 | Architect / Hermit proposals | 3 |
 | Active epics | 6 |
 <!-- guide:plan-body:end -->

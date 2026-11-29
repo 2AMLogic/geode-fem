@@ -3,8 +3,13 @@
 Chronological record of merged pull requests and closed issues, newest first.
 Maintained automatically by the Loom Guide role; entries are appended, never edited.
 
+## Entries
+
 ### 2026-11-29
 
+- **PR #1341**: feat: export per-tet eta in adaptive field VTU and add adaptive_mesh cookbook spec
+- **PR #1395**: test: share onnx/tfjava sphere-PEC harness body in common module
+- **Issue #1393** (closed): Consolidate duplicated onnx/tfjava sphere-PEC reference harnesses
 - **PR #1841**: refactor: deduplicate with_peak_rss across patch_conformal examples
 - **PR #1840**: docs(ci): remove obsolete Flex exclusion from example compile workflow
 - **PR #1839**: ci: bound m-z integration tests and retain the cargo log
