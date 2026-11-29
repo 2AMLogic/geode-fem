@@ -7,6 +7,18 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ### 2026-11-29
 
+- **PR #1852**: refactor: share hybrid-port sweep accumulator and ZOutcome builder
+- **PR #1851**: test(geode-cli): run spiral adaptive_mesh golden in CI at measured target
+- **PR #1850**: refactor(validation): share mie_roots helpers via tests/common
+- **PR #1849**: refactor(validation): hoist nedelec_local/p1_local helpers to common
+- **PR #1847**: feat(cli): write per-tet eta to adaptive eigen E_mode_*.vtu
+- **PR #1846**: refactor(validation): drop unread spectrum_abs from shared BackendTolerances
+- **Issue #1848** (closed): Consolidate duplicated sweep warning/report accumulator and ZOutcome builder across hybrid_state and hybrid_lossy (~150 LOC)
+- **Issue #1844** (closed): Drop unread BackendTolerances::spectrum_abs field in geode-validation tests/common/mod.rs
+- **Issue #1651** (closed): Consolidate duplicated Burn helpers between nedelec_local and p1_local numpy reference harnesses
+- **Issue #1649** (closed): Consolidate the duplicated mie_roots fixture helpers onto tests/common: the julia harness is a verbatim copy of the numpy one (~118 lines)
+- **Issue #1340** (closed): adaptive_mesh: support interior lumped-port sheets in geode-core::adapt (adapt_driven)
+- **Issue #1267** (closed): [#835 P6] CLI adaptive_mesh — spec block, per-iteration report, geode check bound, MSH 4.1 writer
 - **PR #1341**: feat: export per-tet eta in adaptive field VTU and add adaptive_mesh cookbook spec
 - **PR #1395**: test: share onnx/tfjava sphere-PEC harness body in common module
 - **Issue #1393** (closed): Consolidate duplicated onnx/tfjava sphere-PEC reference harnesses
