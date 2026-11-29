@@ -26,14 +26,15 @@ use std::sync::Arc;
 use faer::c64;
 use faer::sparse::SparseColMat;
 
-use super::hybrid::{HybridWavePort, cluster_warning, multiplicity_warning};
+use super::hybrid::{HybridWavePort, SweepAcc};
 use super::hybrid_lossy::LossyState;
 use super::hybrid_report::{
     HybridChannelReport, HybridLineReport, HybridPortPointReport, HybridPortReport,
     PortAccuracyOpts, PortWarning, PortWarningKind,
 };
 use super::hybrid_z::{
-    ImpedanceAccuracy, LineGeom, LineLevel, ZOutcome, ZWarnings, currents_real, line_real, line_z,
+    ImpedanceAccuracy, LineGeom, LineLevel, LineZ, ZOutcome, channel_z_outcomes, currents_real,
+    line_real, line_z, unavailable_z,
 };
 use super::mode_gauge::{reference_sign, whitney_samples};
 use crate::analytic::port_mode_accuracy::{
@@ -539,23 +540,17 @@ pub(super) struct HybridState {
     prev_scale: f64,
     refined: Option<UniformRefinement>,
     refined2: Option<UniformRefinement>,
-    rates: Option<Vec<f64>>,
     /// Line operators of the `h/2` face (`Some(None)`: they failed to
     /// assemble) for the impedance estimate.
     z_h2: Option<Option<LineGeom>>,
     /// Observed per-channel impedance rates (`[Z_PI, Z_PV, Z_VI]`) at the
     /// first frequency.
     z_rates: Option<Vec<[Option<f64>; 3]>>,
-    z_warn: ZWarnings,
-    points: Vec<Option<HybridPortPointReport>>,
     pair_warn: Option<PairWarn>,
     dropped_warn: Vec<PortWarningKind>,
-    acc_warn: Vec<Option<PortWarningKind>>,
-    acc_unavail: Vec<Option<PortWarningKind>>,
-    /// `(first ω, count, verified)` of uncertified multiplicity solves.
-    mult_warn: Option<(f64, usize, bool)>,
-    /// Cluster splits and non-canonical cluster bases.
-    cluster_warn: Vec<PortWarningKind>,
+    /// The sweep's point reports and the warnings it shares with the lossy
+    /// path.
+    acc: SweepAcc,
 }
 
 /// An evanescent-window item of a face mode set.
@@ -805,12 +800,12 @@ impl UnitUse {
 impl HybridState {
     /// The port's report and warnings at the end of the sweep.
     pub(super) fn into_report(self, p_idx: usize) -> (HybridPortReport, Vec<PortWarning>) {
-        let mut warnings = Vec::new();
+        let mut head = Vec::new();
         let h = self.ctx.h;
         if let Some(w) = self.pair_warn {
-            warnings.push(w.into_warning(p_idx, h));
+            head.push(w.into_warning(p_idx, h));
         }
-        warnings.extend(self.dropped_warn.into_iter().map(|kind| {
+        head.extend(self.dropped_warn.into_iter().map(|kind| {
             let PortWarningKind::ComplexPairDropped {
                 mode_indices,
                 omega,
@@ -832,67 +827,8 @@ impl HybridState {
                 kind,
             }
         }));
-        for kind in self.acc_warn.into_iter().flatten() {
-            let PortWarningKind::AccuracyAboveThreshold {
-                channel,
-                omega,
-                estimate,
-                threshold,
-                h,
-                h_required,
-                ez_energy_fraction,
-            } = &kind
-            else {
-                unreachable!()
-            };
-            warnings.push(PortWarning {
-                port: p_idx,
-                message: format!(
-                    "hybrid wave port {p_idx} channel {channel}: estimated β error {:.3} % at \
-                     ω = {omega} exceeds {:.3} % (E_z energy fraction {:.2}); refine the port \
-                     face to h ≤ {h_required:.4e} (now {h:.4e})",
-                    100.0 * estimate,
-                    100.0 * threshold,
-                    ez_energy_fraction
-                ),
-                kind,
-            });
-        }
-        for kind in self.acc_unavail.into_iter().flatten() {
-            let PortWarningKind::AccuracyUnavailable { channel, omega } = &kind else {
-                unreachable!()
-            };
-            warnings.push(PortWarning {
-                port: p_idx,
-                message: format!(
-                    "hybrid wave port {p_idx} channel {channel}: no refined (h/2) counterpart \
-                     matched (or the refined solve failed) at ω = {omega}; accuracy estimate \
-                     unavailable"
-                ),
-                kind,
-            });
-        }
-        warnings.extend(self.z_warn.into_warnings(p_idx));
-        if let Some((omega, n_omegas, verified)) = self.mult_warn {
-            warnings.push(multiplicity_warning(p_idx, omega, n_omegas, verified));
-        }
-        warnings.extend(
-            self.cluster_warn
-                .into_iter()
-                .map(|kind| cluster_warning(p_idx, kind)),
-        );
-        let report = HybridPortReport {
-            port: p_idx,
-            n_conductors: self.ctx.conductors.len(),
-            mesh_size: h,
-            points: self
-                .points
-                .into_iter()
-                .map(|p| p.expect("every frequency visited"))
-                .collect(),
-            observed_rates: self.rates,
-        };
-        (report, warnings)
+        self.acc
+            .into_report(p_idx, self.ctx.conductors.len(), h, head)
     }
 
     pub(super) fn new(ctx: FaceCtx, n_omegas: usize, k: usize) -> Self {
@@ -900,19 +836,13 @@ impl HybridState {
             ctx,
             prev: Vec::new(),
             prev_scale: 0.0,
-            mult_warn: None,
-            cluster_warn: Vec::new(),
             refined: None,
             refined2: None,
-            rates: None,
             z_h2: None,
             z_rates: None,
-            z_warn: ZWarnings::new(k),
-            points: vec![None; n_omegas],
             pair_warn: None,
             dropped_warn: Vec::new(),
-            acc_warn: vec![None; k],
-            acc_unavail: vec![None; k],
+            acc: SweepAcc::new(n_omegas, k),
         }
     }
 
@@ -939,10 +869,8 @@ impl HybridState {
         let n_prop = set.n_propagating;
         let scale = self.ctx.scale(omega);
         if !set.diagnostics.multiplicity_certified {
-            match &mut self.mult_warn {
-                Some(w) => w.1 += 1,
-                None => self.mult_warn = Some((omega, 1, port.opts.verify_multiplicity)),
-            }
+            self.acc
+                .record_uncertified(omega, port.opts.verify_multiplicity);
         }
 
         // Units: exactly degenerate clusters of the real modes.
@@ -1163,7 +1091,7 @@ impl HybridState {
             tracked.iter().map(|m| self.ctx.line(m, omega)).collect();
         for (c, l) in lines.iter().enumerate() {
             if l.as_ref().is_some_and(|l| l.no_net_current) {
-                self.z_warn.record_no_current(c, omega);
+                self.acc.record_no_current(c, omega);
             }
         }
         let mut accuracy: Vec<Option<ModeAccuracy>> = vec![None; k];
@@ -1172,41 +1100,13 @@ impl HybridState {
             let z_out;
             (accuracy, z_out) =
                 self.estimate(port, &tracked, &lines, &cluster_sizes, omega, first, acc);
-            for (c, z) in z_out.iter().enumerate() {
-                self.z_warn
-                    .record(c, omega, z, &acc, self.ctx.h, self.ctx.h_min);
-                z_acc[c] = z.accuracy();
-            }
-            for (c, a) in accuracy.iter().enumerate() {
-                match a {
-                    None => {
-                        if self.acc_unavail[c].is_none() {
-                            self.acc_unavail[c] =
-                                Some(PortWarningKind::AccuracyUnavailable { channel: c, omega });
-                        }
-                    }
-                    Some(a) if tracked[c].beta_sq > 0.0 && a.estimate > acc.threshold => {
-                        let worse = match &self.acc_warn[c] {
-                            Some(PortWarningKind::AccuracyAboveThreshold { estimate, .. }) => {
-                                a.estimate > *estimate
-                            }
-                            _ => true,
-                        };
-                        if worse {
-                            self.acc_warn[c] = Some(PortWarningKind::AccuracyAboveThreshold {
-                                channel: c,
-                                omega,
-                                estimate: a.estimate,
-                                threshold: acc.threshold,
-                                h: self.ctx.h,
-                                h_required: a.required_h(self.ctx.h, acc.threshold),
-                                ez_energy_fraction: a.ez_energy_fraction,
-                            });
-                        }
-                    }
-                    Some(_) => {}
-                }
-            }
+            z_acc = self
+                .acc
+                .record_impedance(omega, &acc, self.ctx.h, self.ctx.h_min, &z_out);
+            self.acc
+                .record_beta(omega, &acc, self.ctx.h, &accuracy, |c| {
+                    tracked[c].beta_sq > 0.0
+                });
         }
 
         let tol = port.opts.residual_tol;
@@ -1215,40 +1115,43 @@ impl HybridState {
             .iter()
             .filter(|m| m.residual > tol && m.residual <= m.residual_floor)
             .count();
-        self.points[input_index] = Some(HybridPortPointReport {
-            omega,
-            channels: tracked
-                .iter()
-                .zip(&overlaps)
-                .zip(accuracy)
-                .zip(&cluster_sizes)
-                .zip(lines.into_iter().zip(z_acc))
-                .map(|((((m, &ov), a), &g), (line, za))| HybridChannelReport {
-                    beta: m.beta,
-                    beta_sq: m.beta_sq,
-                    beta_sq_im: 0.0,
-                    ez_energy_fraction: 1.0 - m.transverse_fraction,
-                    track_overlap: ov,
-                    accuracy: a,
-                    residual: m.residual,
-                    alpha_accuracy: None,
-                    impedance_accuracy: za,
-                    residual_floor: m.residual_floor,
-                    floor_accepted: m.residual > tol && m.residual <= m.residual_floor,
-                    cluster_size: g,
-                    line,
-                    line_lossy: None,
-                })
-                .collect(),
-            n_propagating: n_prop,
-            termination_real: term_real,
-            termination_pairs: term_pairs,
-            multiplicity_certified: set.diagnostics.multiplicity_certified,
-            multiplicity_retried: retried,
-            repeated_copies: set.diagnostics.repeated_copies,
-            degenerate_clusters: set.diagnostics.degenerate_clusters,
-            floor_accepted,
-        });
+        self.acc.record_point(
+            input_index,
+            HybridPortPointReport {
+                omega,
+                channels: tracked
+                    .iter()
+                    .zip(&overlaps)
+                    .zip(accuracy)
+                    .zip(&cluster_sizes)
+                    .zip(lines.into_iter().zip(z_acc))
+                    .map(|((((m, &ov), a), &g), (line, za))| HybridChannelReport {
+                        beta: m.beta,
+                        beta_sq: m.beta_sq,
+                        beta_sq_im: 0.0,
+                        ez_energy_fraction: 1.0 - m.transverse_fraction,
+                        track_overlap: ov,
+                        accuracy: a,
+                        residual: m.residual,
+                        alpha_accuracy: None,
+                        impedance_accuracy: za,
+                        residual_floor: m.residual_floor,
+                        floor_accepted: m.residual > tol && m.residual <= m.residual_floor,
+                        cluster_size: g,
+                        line,
+                        line_lossy: None,
+                    })
+                    .collect(),
+                n_propagating: n_prop,
+                termination_real: term_real,
+                termination_pairs: term_pairs,
+                multiplicity_certified: set.diagnostics.multiplicity_certified,
+                multiplicity_retried: retried,
+                repeated_copies: set.diagnostics.repeated_copies,
+                degenerate_clusters: set.diagnostics.degenerate_clusters,
+                floor_accepted,
+            },
+        );
         self.prev = tracked;
         self.prev_scale = scale;
         Ok((reported, termination))
@@ -1267,8 +1170,8 @@ impl HybridState {
         let channels: Vec<usize> = unit.claimed.iter().map(|&(_, c)| c).collect();
         let n_c = self.ctx.conductors.len();
         let fail = |this: &mut Self, reason: String| {
-            this.cluster_warn
-                .push(PortWarningKind::NonCanonicalClusterBasis {
+            this.acc
+                .record_cluster(PortWarningKind::NonCanonicalClusterBasis {
                     channels: channels.clone(),
                     omega,
                     reason,
@@ -1479,7 +1382,7 @@ impl HybridState {
                 )));
             }
             if own.len() > 1 {
-                self.cluster_warn.push(PortWarningKind::ClusterSplit {
+                self.acc.record_cluster(PortWarningKind::ClusterSplit {
                     channels: grp.clone(),
                     omega,
                     min_cosine: min_cos,
@@ -1545,15 +1448,11 @@ impl HybridState {
         first: bool,
         acc: PortAccuracyOpts,
     ) -> (Vec<Option<ModeAccuracy>>, Vec<ZOutcome>) {
-        let unavailable = |why: &str| -> Vec<ZOutcome> {
-            lines
-                .iter()
-                .map(|l| match l {
-                    Some(l) if !l.no_net_current => ZOutcome::Unavailable(why.to_string()),
-                    _ => ZOutcome::NotApplicable,
-                })
-                .collect()
-        };
+        // No net conductor current (#953): no line impedance.
+        let coarse_z: Vec<Option<LineZ>> = lines
+            .iter()
+            .map(|l| l.as_ref().filter(|l| !l.no_net_current).map(line_z))
+            .collect();
         let want_z = lines.iter().any(Option::is_some);
         let refined = self.refined.get_or_insert_with(|| port.face.refine());
         let n_ev_tracked = tracked.iter().filter(|m| m.beta_sq < 0.0).count();
@@ -1566,7 +1465,7 @@ impl HybridState {
         let Ok(set_h2) = solve_refined(refined, omega, &opts) else {
             return (
                 vec![None; tracked.len()],
-                unavailable("the refined (h/2) solve failed"),
+                unavailable_z(&coarse_z, "the refined (h/2) solve failed"),
             );
         };
         let coarse: Vec<&HybridPortMode> = tracked.iter().collect();
@@ -1577,7 +1476,7 @@ impl HybridState {
                 LineLevel::of_face(&port.face).refine(face_mesh, &port.face.interior_edge_mask);
             self.z_h2 = Some(LineGeom::new(&refined.mesh, &refined.eps_r, &level));
         }
-        if first && acc.observe_rate && self.rates.is_none() {
+        if first && acc.observe_rate && self.acc.rates().is_none() {
             let base = mode_accuracy_from_matches(&coarse, &set_h2, &matched_h2, None);
             let refined2 = self.refined2.get_or_insert_with(|| {
                 UniformRefinement::new(
@@ -1636,7 +1535,7 @@ impl HybridState {
                 // requirement: fall back to the nominal rate.
                 Err(_) => vec![nominal; tracked.len()],
             };
-            self.rates = Some(rates);
+            self.acc.record_rates(rates);
             self.z_rates = Some(z_rates);
             // Pair hint: linear extrapolation of |Im β²| over h, h/2.
             if let Some(w) = &mut self.pair_warn
@@ -1651,41 +1550,15 @@ impl HybridState {
         {
             w.h_hint = pair_hint(w.beta_sq, &set_h2, self.ctx.h);
         }
-        let beta_acc =
-            mode_accuracy_from_matches(&coarse, &set_h2, &matched_h2, self.rates.as_deref());
-        let z = (0..tracked.len())
-            .map(|c| {
-                // No net conductor current (#953): no line impedance.
-                let Some(l1) = lines[c].as_ref().filter(|l| !l.no_net_current) else {
-                    return ZOutcome::NotApplicable;
-                };
-                let Some(Some(g2)) = &self.z_h2 else {
-                    return ZOutcome::Unavailable(
-                        "the refined (h/2) line operators did not assemble".into(),
-                    );
-                };
-                if cluster_sizes[c] > 1 {
-                    return ZOutcome::Unavailable(format!(
-                        "the channel is one of an exactly degenerate cluster of {} modes, whose \
-                         refined counterpart is not unique",
-                        cluster_sizes[c]
-                    ));
-                }
-                let Some((j, _)) = matched_h2[c] else {
-                    return ZOutcome::Unavailable("no refined (h/2) counterpart matched".into());
-                };
-                let Some(l2) = g2.line(&set_h2.modes[j], omega) else {
-                    return ZOutcome::Unavailable(
-                        "the refined (h/2) counterpart is not propagating".into(),
-                    );
-                };
-                let rates = self.z_rates.as_ref().map_or([None; 3], |r| r[c]);
-                match super::hybrid_z::impedance_accuracy(&line_z(l1), &line_z(&l2), &rates) {
-                    Some(a) => ZOutcome::Estimate(a),
-                    None => ZOutcome::Unavailable("a refined line impedance is not finite".into()),
-                }
-            })
-            .collect();
+        let beta_acc = mode_accuracy_from_matches(&coarse, &set_h2, &matched_h2, self.acc.rates());
+        let z = channel_z_outcomes(
+            &coarse_z,
+            cluster_sizes,
+            &matched_h2,
+            self.z_h2.as_ref().and_then(|g| g.as_ref()),
+            self.z_rates.as_deref(),
+            |g2, j| g2.line(&set_h2.modes[j], omega).as_ref().map(line_z),
+        );
         (beta_acc, z)
     }
 }
@@ -1891,7 +1764,7 @@ mod tests {
         assert!(ov.iter().all(|&o| o >= DEFAULT_MIN_TRACK_OVERLAP));
         // The subspace tracker succeeds and lands on the rotated basis.
         st.channels_at(&port, 0, 0.12, 1, false).unwrap();
-        let pt = st.points[1].as_ref().unwrap();
+        let pt = st.acc.point(1).unwrap();
         for (ch, want) in pt.channels.iter().zip(&rot) {
             let ovl = ch.track_overlap.unwrap();
             assert!(ovl >= 1.0 - 1e-9, "overlap {ovl}");
@@ -1901,7 +1774,7 @@ mod tests {
             let (r, rw) = (l.currents[1] / l.currents[0], w.currents[1] / w.currents[0]);
             assert!((r - rw).abs() <= 1e-9 * rw.abs().max(1.0), "{r} vs {rw}");
         }
-        assert!(st.cluster_warn.is_empty());
+        assert!(st.acc.cluster_kinds().is_empty());
     }
 
     /// `ClusterSplit` on the real path. An *inhomogeneous* coupled
@@ -1946,7 +1819,7 @@ mod tests {
         assert!(
             (st.prev[0].beta_sq - st.prev[1].beta_sq).abs() > DEGENERATE_REL_TOL * st.prev_scale
         );
-        assert!(st.cluster_warn.is_empty());
+        assert!(st.acc.cluster_kinds().is_empty());
         // Replace the stored channels by a fake degenerate cluster: the 45°
         // combinations of the even/odd pair, sharing one β².
         let (a, b) = (st.prev[0].clone(), st.prev[1].clone());
@@ -1963,9 +1836,9 @@ mod tests {
         assert_eq!(channel_groups(&st.prev, st.prev_scale), vec![vec![0, 1]]);
         // The split is tracked (no error) and warned about.
         st.channels_at(&port, 0, 0.12, 1, false).unwrap();
-        println!("cluster_warn: {:?}", st.cluster_warn);
-        assert_eq!(st.cluster_warn.len(), 1);
-        match &st.cluster_warn[0] {
+        println!("cluster_warn: {:?}", st.acc.cluster_kinds());
+        assert_eq!(st.acc.cluster_kinds().len(), 1);
+        match &st.acc.cluster_kinds()[0] {
             PortWarningKind::ClusterSplit {
                 channels,
                 omega,
@@ -1981,7 +1854,7 @@ mod tests {
             w => panic!("expected ClusterSplit, got {w:?}"),
         }
         // Both channels are still assigned, with overlaps above the threshold.
-        let pt = st.points[1].as_ref().unwrap();
+        let pt = st.acc.point(1).unwrap();
         assert_eq!(pt.channels.len(), 2);
         for ch in &pt.channels {
             let ovl = ch.track_overlap.unwrap();
