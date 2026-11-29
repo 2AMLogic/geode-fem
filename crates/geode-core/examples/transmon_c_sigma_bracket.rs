@@ -75,6 +75,10 @@
 //! `anchor_93p95`, `c_sigma_bracket_grounded_box.toml` for `grounded_box`). The TOML carries no timings and is bit-reproducible;
 //! timings go to standard output.
 
+#[path = "../tests/common/transmon_util.rs"]
+mod transmon_util;
+use transmon_util::{dorfler, fixture, floor_fmt, indicators, moved, prolong};
+
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -85,7 +89,7 @@ use geode_core::assembly::electrostatic::{
     AmgPcgOptions, AmgPcgReport, CapacitanceMatrix, EPS_0, Electrode, assemble_electrostatic,
     assemble_electrostatic_p2_sheets, assemble_electrostatic_p2_sheets_tensor,
     assemble_electrostatic_tensor, extract_capacitance_amg_pcg_fields,
-    extract_capacitance_p2_amg_pcg_fields, tet_bary_grads,
+    extract_capacitance_p2_amg_pcg_fields,
 };
 use geode_core::assembly::electrostatic_dual::{
     ConductorRole, DualBound, DualConductor, FaceTopology, Permittivity, PrimalPotential,
@@ -152,11 +156,6 @@ fn env_list(name: &str, default: &str) -> Vec<usize> {
         .filter(|s| !s.trim().is_empty())
         .map(|s| s.trim().parse().unwrap())
         .collect()
-}
-
-fn floor_fmt(x: f64, dp: usize) -> String {
-    let p = 10f64.powi(dp as i32);
-    format!("{:.dp$}", (x * p).floor() / p)
 }
 
 fn ceil_fmt(x: f64, dp: usize) -> String {
@@ -606,7 +605,7 @@ fn increment_toml(t: &mut String, table: &str, b: &Bracket, x0: (f64, f64), note
 /// and adaptive rows, checked against its `[bracket_x0]`.
 fn committed_x0_bounds() -> (f64, f64) {
     let text = fs::read_to_string(BRACKET_TOML).unwrap();
-    let v: toml::Value = text.parse().unwrap();
+    let v: toml::Value = text.parse::<toml::Table>().map(toml::Value::Table).unwrap();
     let (mut lo, mut hi) = (f64::NEG_INFINITY, f64::INFINITY);
     for table in ["uniform_x0", "adaptive_x0"] {
         for r in v[table].as_array().unwrap() {
@@ -624,115 +623,6 @@ fn committed_x0_bounds() -> (f64, f64) {
     (lo, hi)
 }
 
-// ─── #1058 replay (verbatim from examples/transmon_refined_optimize.rs) ───
-
-fn moved(base: &TetMesh, fields: &[Vec<[f64; 3]>], theta: &[f64; 3]) -> TetMesh {
-    let mut mesh = base.clone();
-    for (i, x) in mesh.nodes.iter_mut().enumerate() {
-        for (field, step) in fields.iter().zip(theta) {
-            for (d, xd) in x.iter_mut().enumerate() {
-                *xd += step * field[i][d];
-            }
-        }
-    }
-    mesh
-}
-
-fn fixture(tagged: &TaggedTetMesh, original: &TransmonFixture) -> TransmonFixture {
-    TransmonFixture {
-        mesh: tagged.mesh.clone(),
-        tags: original.tags,
-        tet_physical_tags: tagged.tet_physical_tags.clone(),
-        boundary_triangles: tagged.boundary_triangles.clone(),
-        triangle_physical_tags: tagged.triangle_physical_tags.clone(),
-    }
-}
-
-fn indicators(fx: &TransmonFixture, phi: &[f64]) -> Vec<f64> {
-    use std::collections::{BTreeSet, HashMap};
-    let mesh = &fx.mesh;
-    let eps = fx.epsilon_r_scalar();
-    let mut pec = BTreeSet::new();
-    for mut tri in fx.metal_triangles() {
-        tri.sort_unstable();
-        pec.insert(tri);
-    }
-    let mut faces: HashMap<[u32; 3], (usize, [f64; 3], f64)> = HashMap::new();
-    let mut eta = vec![0.0; mesh.n_tets()];
-    for (t, tet) in mesh.tets.iter().enumerate() {
-        let coords = tet.map(|v| mesh.nodes[v as usize]);
-        let grads = tet_bary_grads(&coords);
-        let mut flux = [0.0; 3];
-        for a in 0..4 {
-            for (d, f) in flux.iter_mut().enumerate() {
-                *f += eps[t] * phi[tet[a] as usize] * grads[a][d];
-            }
-        }
-        for local in [[1, 2, 3], [0, 2, 3], [0, 1, 3], [0, 1, 2]] {
-            let mut key = local.map(|a| tet[a]);
-            key.sort_unstable();
-            if pec.contains(&key) {
-                continue;
-            }
-            let p = key.map(|v| mesh.nodes[v as usize]);
-            let a: [f64; 3] = std::array::from_fn(|d| p[1][d] - p[0][d]);
-            let b: [f64; 3] = std::array::from_fn(|d| p[2][d] - p[0][d]);
-            let n = [
-                a[1] * b[2] - a[2] * b[1],
-                a[2] * b[0] - a[0] * b[2],
-                a[0] * b[1] - a[1] * b[0],
-            ];
-            if let Some((other, f, e)) = faces.remove(&key) {
-                let jump: f64 = (0..3).map(|d| (flux[d] - f[d]) * n[d]).sum();
-                let area2 = n.iter().map(|x| x * x).sum::<f64>().sqrt();
-                let value = jump * jump / area2.sqrt() / eps[t].max(e);
-                eta[t] += value;
-                eta[other] += value;
-            } else {
-                faces.insert(key, (t, flux, eps[t]));
-            }
-        }
-    }
-    eta
-}
-
-fn prolong(
-    fields: &[Vec<[f64; 3]>],
-    p: faer::sparse::SparseColMatRef<'_, usize, f64>,
-) -> Vec<Vec<[f64; 3]>> {
-    fields
-        .iter()
-        .map(|field| {
-            let mut fine = vec![[0.0; 3]; p.nrows()];
-            for (col, value) in field.iter().enumerate() {
-                for q in p.col_ptr()[col]..p.col_ptr()[col + 1] {
-                    let row = p.row_idx()[q];
-                    for (d, &v) in value.iter().enumerate() {
-                        fine[row][d] += p.val()[q] * v;
-                    }
-                }
-            }
-            fine
-        })
-        .collect()
-}
-
-fn dorfler(eta: &[f64]) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..eta.len()).collect();
-    order.sort_by(|&a, &b| eta[b].total_cmp(&eta[a]));
-    let threshold = 0.5 * eta.iter().sum::<f64>();
-    let mut sum = 0.0;
-    let mut marked = Vec::new();
-    for t in order {
-        marked.push(t);
-        sum += eta[t];
-        if sum >= threshold {
-            break;
-        }
-    }
-    marked
-}
-
 /// The committed `summary.toml` of a #1058 run: theta and the held-out values.
 struct Committed {
     theta: [f64; 3],
@@ -743,7 +633,7 @@ struct Committed {
 
 fn committed(dir: &Path) -> Committed {
     let text = fs::read_to_string(dir.join("summary.toml")).unwrap();
-    let v: toml::Value = text.parse().unwrap();
+    let v: toml::Value = text.parse::<toml::Table>().map(toml::Value::Table).unwrap();
     let th = v["optimization"]["theta"].as_array().unwrap();
     let theta = std::array::from_fn(|i| th[i].as_float().unwrap());
     let rounds = v["held_out"].as_array().unwrap();
@@ -1168,7 +1058,8 @@ fn grounded(mesh: &TetMesh, sheets: &Sheets, wall: &[[u32; 3]]) -> Sheets {
 fn committed_tensor_uppers(table: &str) -> Vec<(String, f64)> {
     let v: toml::Value = fs::read_to_string(BRACKET_TENSOR_TOML)
         .unwrap()
-        .parse()
+        .parse::<toml::Table>()
+        .map(toml::Value::Table)
         .unwrap();
     v[table]
         .as_array()
@@ -1397,7 +1288,8 @@ fn dressed_band(c_lo: f64, c_hi: f64, fr_ghz: f64) -> ((f64, f64), (f64, f64)) {
 fn write_grounded_box(out: &Path, uni: &[BoxRow], adapt: &[BoxRow], max_rounds: usize) {
     let tv: toml::Value = fs::read_to_string(BRACKET_TENSOR_TOML)
         .unwrap()
-        .parse()
+        .parse::<toml::Table>()
+        .map(toml::Value::Table)
         .unwrap();
     let nb = &tv["bracket_x0_tensor"];
     let nat_lo = nb["lower_ff"].as_float().unwrap();
@@ -1405,7 +1297,8 @@ fn write_grounded_box(out: &Path, uni: &[BoxRow], adapt: &[BoxRow], max_rounds: 
     let nat_lo_from = nb["lower_from"].as_str().unwrap().to_string();
     let xv: toml::Value = fs::read_to_string(CROSSCHECK_RESULTS_TOML)
         .unwrap()
-        .parse()
+        .parse::<toml::Table>()
+        .map(toml::Value::Table)
         .unwrap();
     let st = &xv["static_cross_check"]["initial"];
     let fr = st["resonator_f_r_ghz"].as_float().unwrap();
@@ -1607,7 +1500,7 @@ fn write_grounded_box(out: &Path, uni: &[BoxRow], adapt: &[BoxRow], max_rounds: 
 /// of `tables` in a committed bracket artifact.
 fn committed_family(path: &str, tables: &[&str]) -> (f64, f64) {
     let text = fs::read_to_string(path).unwrap();
-    let v: toml::Value = text.parse().unwrap();
+    let v: toml::Value = text.parse::<toml::Table>().map(toml::Value::Table).unwrap();
     let (mut lo, mut hi) = (f64::NEG_INFINITY, f64::INFINITY);
     for table in tables {
         for r in v[*table].as_array().unwrap() {

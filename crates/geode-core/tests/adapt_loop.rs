@@ -27,11 +27,16 @@
 //! 8. **Tags / ports.** A tagged planar boundary face stays tagged, planar
 //!    and area-conserving on every level.
 //! 9. **Warm start, p=2, multi-frequency** on the smooth cube.
+//! 10. **Interior-sheet lumped port** (#1340): a port tagged on faces shared
+//!     by two tets is accepted, stays conforming and area-conserving, and the
+//!     estimator carries its sheet term.
+
+mod common;
+use common::box_fixtures::{box_mesh_with, fit_slope};
 
 use std::sync::Mutex;
 use std::time::Instant;
 
-use burn::tensor::backend::BackendTypes;
 use faer::c64;
 
 use geode_core::adapt::driver::AdaptError;
@@ -54,13 +59,9 @@ use geode_core::elements::ElementOrder;
 use geode_core::elements::nedelec_p2::{tet_barycentric_gradients, tet_quad_deg4};
 use geode_core::mesh::periodic::{PeriodicMatchOptions, box_periodic_pairs};
 use geode_core::mesh::{TaggedTetMesh, TetMesh, read_spiral_smoke_fixture};
-use geode_core::testing::TestBackend;
+use geode_core::testing::{TestBackend, test_device as device};
 
 type B = TestBackend;
-
-fn device() -> <B as BackendTypes>::Device {
-    <B as BackendTypes>::Device::default()
-}
 
 const ZERO: c64 = c64 { re: 0.0, im: 0.0 };
 const PI: f64 = std::f64::consts::PI;
@@ -80,81 +81,6 @@ const DAUGE_L2: f64 = 3.534_031_366_78;
 // Meshes
 // ---------------------------------------------------------------------------
 
-/// A structured box `origin + [0, len]` with `n` cells per axis, each hex
-/// split into 6 tets, keeping the cells where `keep(i, j, k)` (unused nodes
-/// dropped, relative order kept).
-fn box_mesh(
-    n: [usize; 3],
-    len: [f64; 3],
-    origin: [f64; 3],
-    keep: impl Fn(usize, usize, usize) -> bool,
-) -> TetMesh {
-    let np = [n[0] + 1, n[1] + 1, n[2] + 1];
-    let idx = |i: usize, j: usize, k: usize| (i + j * np[0] + k * np[0] * np[1]) as u32;
-    let mut nodes = Vec::with_capacity(np[0] * np[1] * np[2]);
-    for k in 0..np[2] {
-        for j in 0..np[1] {
-            for i in 0..np[0] {
-                nodes.push([
-                    origin[0] + len[0] * i as f64 / n[0] as f64,
-                    origin[1] + len[1] * j as f64 / n[1] as f64,
-                    origin[2] + len[2] * k as f64 / n[2] as f64,
-                ]);
-            }
-        }
-    }
-    let mut tets = Vec::new();
-    for k in 0..n[2] {
-        for j in 0..n[1] {
-            for i in 0..n[0] {
-                if !keep(i, j, k) {
-                    continue;
-                }
-                let q = [
-                    idx(i, j, k),
-                    idx(i + 1, j, k),
-                    idx(i + 1, j + 1, k),
-                    idx(i, j + 1, k),
-                    idx(i, j, k + 1),
-                    idx(i + 1, j, k + 1),
-                    idx(i + 1, j + 1, k + 1),
-                    idx(i, j + 1, k + 1),
-                ];
-                tets.push([q[0], q[1], q[2], q[6]]);
-                tets.push([q[0], q[2], q[3], q[6]]);
-                tets.push([q[0], q[3], q[7], q[6]]);
-                tets.push([q[0], q[7], q[4], q[6]]);
-                tets.push([q[0], q[4], q[5], q[6]]);
-                tets.push([q[0], q[5], q[1], q[6]]);
-            }
-        }
-    }
-    let mut used = vec![false; nodes.len()];
-    for t in &tets {
-        for &v in t {
-            used[v as usize] = true;
-        }
-    }
-    let mut remap = vec![u32::MAX; nodes.len()];
-    let mut kept = Vec::new();
-    for (i, p) in nodes.iter().enumerate() {
-        if used[i] {
-            remap[i] = kept.len() as u32;
-            kept.push(*p);
-        }
-    }
-    for t in &mut tets {
-        for v in t.iter_mut() {
-            *v = remap[*v as usize];
-        }
-    }
-    TetMesh {
-        nodes: kept,
-        tets,
-        physical_groups: Default::default(),
-    }
-}
-
 fn untagged(mesh: TetMesh) -> TaggedTetMesh {
     let n = mesh.n_tets();
     TaggedTetMesh {
@@ -170,7 +96,7 @@ const THICK: f64 = 0.25;
 /// The thick-L prism `((−1,1)² \ [0,1]×[−1,0]) × (0, THICK)`, `m` cells per
 /// unit length in-plane, `nz` layers.
 fn thick_l(m: usize, nz: usize) -> TaggedTetMesh {
-    untagged(box_mesh(
+    untagged(box_mesh_with(
         [2 * m, 2 * m, nz],
         [2.0, 2.0, THICK],
         [-1.0, -1.0, 0.0],
@@ -179,7 +105,7 @@ fn thick_l(m: usize, nz: usize) -> TaggedTetMesh {
 }
 
 fn unit_cube(n: usize) -> TaggedTetMesh {
-    untagged(box_mesh([n; 3], [1.0; 3], [0.0; 3], |_, _, _| true))
+    untagged(box_mesh_with([n; 3], [1.0; 3], [0.0; 3], |_, _, _| true))
 }
 
 fn pec(_: &FaceCtx) -> FaceBc {
@@ -193,18 +119,6 @@ fn tet_volume(v: &[[f64; 3]; 4]) -> f64 {
 // ---------------------------------------------------------------------------
 // Convergence helpers
 // ---------------------------------------------------------------------------
-
-/// Least-squares slope of `ln y` against `ln x`.
-fn loglog_slope(x: &[f64], y: &[f64]) -> f64 {
-    let lx: Vec<f64> = x.iter().map(|v| v.ln()).collect();
-    let ly: Vec<f64> = y.iter().map(|v| v.ln()).collect();
-    let n = lx.len() as f64;
-    let mx = lx.iter().sum::<f64>() / n;
-    let my = ly.iter().sum::<f64>() / n;
-    let sxx: f64 = lx.iter().map(|v| (v - mx) * (v - mx)).sum();
-    let sxy: f64 = lx.iter().zip(&ly).map(|(a, b)| (a - mx) * (b - my)).sum();
-    sxy / sxx
-}
 
 /// DOFs at which the curve `(n, err)` first reaches `target`, by log-log
 /// interpolation between the bracketing levels.
@@ -344,12 +258,12 @@ fn golden1_thick_l_eigen_adaptive_beats_uniform() {
         .iter()
         .position(|&n| n >= 2000.0)
         .expect("adaptive passes 2000 DOFs");
-    let rate_a = -loglog_slope(&na[a0..], &ea[a0..]);
-    let rate_u = -loglog_slope(&nu[2..], &eu[2..]);
+    let rate_a = -fit_slope(&na[a0..], &ea[a0..]);
+    let rate_u = -fit_slope(&nu[2..], &eu[2..]);
     let eta_a: Vec<f64> = ad.history.iter().map(|h| h.eta_rel).collect();
     let eta_u: Vec<f64> = un.history.iter().map(|h| h.eta_rel).collect();
-    let eta_rate_a = -loglog_slope(&na[a0..], &eta_a[a0..]);
-    let eta_rate_u = -loglog_slope(&nu[2..], &eta_u[2..]);
+    let eta_rate_a = -fit_slope(&na[a0..], &eta_a[a0..]);
+    let eta_rate_u = -fit_slope(&nu[2..], &eta_u[2..]);
     let fine_u = *eu.last().unwrap();
     let n_u = *nu.last().unwrap();
     let n_a = dofs_to_reach(&na, &ea, fine_u).expect("adaptive reaches the uniform error");
@@ -663,8 +577,8 @@ fn golden2_thick_l_driven_singular_adaptive_beats_uniform() {
         .iter()
         .position(|&n| n >= 2000.0)
         .expect("adaptive passes 2000 DOFs");
-    let rate_a = -loglog_slope(&na[a0..], &ea2[a0..]);
-    let rate_u = -loglog_slope(&nu[2..], &eu2[2..]);
+    let rate_a = -fit_slope(&na[a0..], &ea2[a0..]);
+    let rate_u = -fit_slope(&nu[2..], &eu2[2..]);
     let fine_u = *eu2.last().unwrap();
     let n_u = *nu.last().unwrap();
     let n_a = dofs_to_reach(&na, &ea2, fine_u).expect("adaptive reaches the uniform error");
@@ -822,8 +736,8 @@ fn golden3_smooth_cube_adaptive_not_worse_than_uniform() {
         eprintln!("  level {i}: {n} DOFs, rel energy error {e:.4e}");
     }
     let u0 = nu.iter().position(|&n| n >= 1000.0).unwrap();
-    let rate_a = -loglog_slope(&na, &ea);
-    let rate_u = -loglog_slope(&nu[u0..], &eu[u0..]);
+    let rate_a = -fit_slope(&na, &ea);
+    let rate_u = -fit_slope(&nu[u0..], &eu[u0..]);
     eprintln!(
         "golden3: worst adaptive/uniform error ratio at matched DOFs {worst:.3}; rates over \
          [1000, {n_max}] DOFs adaptive {rate_a:.3}, uniform {rate_u:.3} (theory 1/3)"
@@ -1508,9 +1422,12 @@ fn golden6_deterministic_mesh_sequence() {
 #[test]
 fn golden7_periodic_driven_adapts_and_stays_matched() {
     let omega = PI;
-    let mesh = untagged(box_mesh([4, 4, 2], [1.0, 1.0, 0.5], [0.0; 3], |_, _, _| {
-        true
-    }));
+    let mesh = untagged(box_mesh_with(
+        [4, 4, 2],
+        [1.0, 1.0, 0.5],
+        [0.0; 3],
+        |_, _, _| true,
+    ));
     let pairs = box_periodic_pairs(&mesh.mesh, &[0]);
     let eps = |_: &TetCtx| c(1.0);
     let psi = |x: [f64; 3]| (2.0 * PI * x[0]).sin() * (PI * x[1]).sin();
@@ -1592,9 +1509,12 @@ fn golden7_periodic_driven_adapts_and_stays_matched() {
 /// overall reduction.
 #[test]
 fn golden7b_periodic_eigen_adapts_and_tracks_the_mode() {
-    let mesh = untagged(box_mesh([3, 3, 2], [1.0, 1.0, 0.5], [0.0; 3], |_, _, _| {
-        true
-    }));
+    let mesh = untagged(box_mesh_with(
+        [3, 3, 2],
+        [1.0, 1.0, 0.5],
+        [0.0; 3],
+        |_, _, _| true,
+    ));
     let pairs = box_periodic_pairs(&mesh.mesh, &[0]);
     let eps = |_: &TetCtx| 1.0;
     let mut spec = EigenAdaptSpec::new(mesh, 0.8 * PI * PI, 1, &eps, &pec);
@@ -1948,7 +1868,12 @@ fn unsupported_combinations_are_rejected() {
 /// with the shift between them and one tracked mode.
 fn swapping_pair(marking: Marking, extra_candidates: usize) -> AdaptReport {
     let b = 0.99;
-    let mesh = untagged(box_mesh([3, 3, 2], [1.0, b, 0.7], [0.0; 3], |_, _, _| true));
+    let mesh = untagged(box_mesh_with(
+        [3, 3, 2],
+        [1.0, b, 0.7],
+        [0.0; 3],
+        |_, _, _| true,
+    ));
     let eps = |_: &TetCtx| 1.0;
     let l101 = PI * PI * (1.0 + 1.0 / 0.49);
     let l011 = PI * PI * (1.0 / (b * b) + 1.0 / 0.49);
@@ -2027,4 +1952,192 @@ fn golden5e_lost_mode_stops_on_the_level_it_is_lost() {
                 .any(|w| matches!(w, AdaptWarning::ModeTracking { .. }))
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Golden 10: a lumped port realised as an interior sheet (#1340)
+// ---------------------------------------------------------------------------
+
+const SHEET_TAG: i32 = 9;
+
+/// A unit cube (`n` even) with the mid-plane strip `z = 1/2, x ∈ [1/4, 3/4]`
+/// tagged [`SHEET_TAG`]: its triangles are faces shared by two tets.
+fn sheet_cube(n: usize) -> TaggedTetMesh {
+    let mut mesh = unit_cube(n);
+    let boundary: std::collections::BTreeSet<[u32; 3]> =
+        mesh.mesh.boundary_faces().into_iter().collect();
+    for f in mesh.mesh.faces() {
+        let p: [[f64; 3]; 3] = std::array::from_fn(|i| mesh.mesh.nodes[f[i] as usize]);
+        let on_strip = p.iter().all(|q| (q[2] - 0.5).abs() < 1e-12)
+            && p.iter()
+                .all(|q| q[0] >= 0.25 - 1e-12 && q[0] <= 0.75 + 1e-12);
+        if on_strip && !boundary.contains(&f) {
+            mesh.boundary_triangles.push(f);
+            mesh.triangle_physical_tags.push(SHEET_TAG);
+        }
+    }
+    mesh
+}
+
+fn sheet_bc(f: &FaceCtx) -> FaceBc {
+    if f.tag == Some(SHEET_TAG) {
+        FaceBc::LumpedPort(0)
+    } else {
+        FaceBc::Pec
+    }
+}
+
+fn sheet_spec<'a>(
+    mesh: TaggedTetMesh,
+    eps: &'a (dyn Fn(&TetCtx) -> c64 + Sync),
+    bc: &'a (dyn Fn(&FaceCtx) -> FaceBc + Sync),
+    current: &'a (dyn Fn(&TetCtx, [f64; 3]) -> [c64; 3] + Sync),
+    div: &'a (dyn Fn(&TetCtx, [f64; 3]) -> c64 + Sync),
+) -> DrivenAdaptSpec<'a> {
+    let mut spec = DrivenAdaptSpec::new(mesh, 2.0, eps, bc, current, div);
+    spec.lumped_ports = vec![LumpedPortSpec {
+        e_hat: [0.0, 1.0, 0.0],
+        resistance: 1.0,
+        width: 0.5,
+        length: 1.0,
+        v_inc: c(1.0),
+    }];
+    spec
+}
+
+/// Golden 10: `adapt_driven` accepts a lumped port whose faces are all
+/// interior, keeps the sheet tagged, interior, planar and area-conserving
+/// on every level (it is refined), and the estimate is COMPLETE with the
+/// sheet counted as covered `lumped_port` faces and `η` falling.
+#[test]
+fn golden10_interior_sheet_port_adapts_and_stays_conforming() {
+    let eps = |_: &TetCtx| c(1.0);
+    let current = |_: &TetCtx, _: [f64; 3]| [ZERO; 3];
+    let div = |_: &TetCtx, _: [f64; 3]| ZERO;
+    let mesh = sheet_cube(4);
+    let n0 = mesh.triangles_with_tag(SHEET_TAG).len();
+    assert!(n0 > 0, "the fixture has no interior sheet");
+    let rows: Mutex<Vec<(usize, f64, bool)>> = Mutex::new(Vec::new());
+    let observe = |ctx: &LevelContext<'_>, _: &[DrivenSolution]| {
+        let tm = ctx.mesh;
+        let bset: std::collections::BTreeSet<[u32; 3]> =
+            tm.mesh.boundary_faces().into_iter().collect();
+        let fset: std::collections::BTreeSet<[u32; 3]> = tm.mesh.faces().into_iter().collect();
+        let (mut area, mut ok) = (0.0, true);
+        for (t, &tag) in tm.boundary_triangles.iter().zip(&tm.triangle_physical_tags) {
+            if tag != SHEET_TAG {
+                continue;
+            }
+            let mut s = *t;
+            s.sort_unstable();
+            ok &= fset.contains(&s) && !bset.contains(&s);
+            let p: [[f64; 3]; 3] = std::array::from_fn(|i| tm.mesh.nodes[t[i] as usize]);
+            ok &= p.iter().all(|q| (q[2] - 0.5).abs() < 1e-12);
+            let u: [f64; 3] = std::array::from_fn(|d| p[1][d] - p[0][d]);
+            let v: [f64; 3] = std::array::from_fn(|d| p[2][d] - p[0][d]);
+            area += 0.5 * (u[0] * v[1] - u[1] * v[0]).abs();
+        }
+        rows.lock()
+            .unwrap()
+            .push((tm.triangles_with_tag(SHEET_TAG).len(), area, ok));
+    };
+    let mut spec = sheet_spec(mesh, &eps, &sheet_bc, &current, &div);
+    spec.observer = Some(&observe);
+    let opts = AdaptOptions {
+        target_rel_error: 0.0,
+        max_iterations: 4,
+        ..AdaptOptions::default()
+    };
+    let r = adapt_driven::<B>(&spec, &opts, &device()).expect("adapt");
+    let rows = rows.into_inner().unwrap();
+    for (l, row) in rows.iter().enumerate() {
+        eprintln!(
+            "golden10: level {l}: {} sheet triangles, area {:.15}, interior+planar {}",
+            row.0, row.1, row.2
+        );
+        assert!(
+            row.2,
+            "level {l}: a sheet triangle left the plane or became a boundary face"
+        );
+        assert!((row.1 - 0.5).abs() < 1e-12, "level {l}: area {}", row.1);
+    }
+    assert!(rows.last().unwrap().0 > n0, "the sheet was never refined");
+    assert!(r.report.history.iter().all(|h| h.coverage_complete));
+    let cov = &r.estimates[0].coverage;
+    assert!(cov.robin_faces.get("lumped_port").copied().unwrap_or(0) >= rows.last().unwrap().0);
+    let eta: Vec<f64> = r.report.history.iter().map(|h| h.eta_rel).collect();
+    eprintln!("golden10: eta_rel per level {eta:?}");
+    assert!(eta.last().unwrap() < eta.first().unwrap(), "{eta:?}");
+}
+
+/// Golden 10b: the estimator carries the sheet term. On the final mesh and
+/// solution of golden 10, the estimate that treats the sheet faces as a
+/// lumped port differs from the one that leaves them plain interior faces,
+/// and the volume and boundary terms (and the interior-face count) are
+/// unchanged: only the jump terms and the Robin coverage move.
+#[test]
+fn golden10b_estimator_responds_to_the_sheet_term() {
+    let eps = |_: &TetCtx| c(1.0);
+    let current = |_: &TetCtx, _: [f64; 3]| [ZERO; 3];
+    let div = |_: &TetCtx, _: [f64; 3]| ZERO;
+    let spec = sheet_spec(sheet_cube(4), &eps, &sheet_bc, &current, &div);
+    let opts = AdaptOptions {
+        target_rel_error: 0.0,
+        max_iterations: 2,
+        ..AdaptOptions::default()
+    };
+    let r = adapt_driven::<B>(&spec, &opts, &device()).expect("adapt");
+    let mesh = &r.mesh.mesh;
+    let space = HcurlSpace::build(mesh, ElementOrder::P1);
+    let sheet: std::collections::HashSet<[u32; 3]> = r
+        .mesh
+        .triangles_with_tag(SHEET_TAG)
+        .into_iter()
+        .map(|mut t| {
+            t.sort_unstable();
+            t
+        })
+        .collect();
+    let eps_v = vec![c(1.0); mesh.n_tets()];
+    let nu = vec![1.0; mesh.n_tets()];
+    let robin = [RobinBoundary::lumped_port(
+        2.0,
+        [0.0, 1.0, 0.0],
+        1.0,
+        0.5,
+        1.0,
+        c(1.0),
+    )];
+    let with = |f: [u32; 3]| {
+        if sheet.contains(&f) {
+            BoundaryFaceKind::Robin(0)
+        } else {
+            BoundaryFaceKind::Pec
+        }
+    };
+    let without = |_: [u32; 3]| BoundaryFaceKind::Pec;
+    let x = &r.solutions[0].e_edges;
+    let est = |k: &(dyn Fn([u32; 3]) -> BoundaryFaceKind + Sync)| {
+        let input = EstimatorInput::new(mesh, &space, x, c(4.0), &eps_v, &nu, k).with_robin(&robin);
+        estimate_hcurl(&input).expect("estimate")
+    };
+    let (a, b) = (est(&with), est(&without));
+    eprintln!(
+        "golden10b: eta with sheet {:.6e}, without {:.6e}",
+        a.eta, b.eta
+    );
+    assert!(
+        (a.eta - b.eta).abs() > 1e-6 * b.eta,
+        "{} vs {}",
+        a.eta,
+        b.eta
+    );
+    assert_eq!(a.components.volume, b.components.volume);
+    assert_eq!(a.components.boundary, b.components.boundary);
+    assert_eq!(
+        a.coverage.robin_faces.get("lumped_port"),
+        Some(&sheet.len())
+    );
+    assert!(b.coverage.robin_faces.is_empty());
+    assert_eq!(a.coverage.interior_faces, b.coverage.interior_faces);
 }

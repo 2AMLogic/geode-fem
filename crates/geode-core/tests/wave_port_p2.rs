@@ -52,9 +52,11 @@
 //! cargo test -p geode-core --release --test wave_port_p2 -- --nocapture
 //! ```
 
+mod common;
+use common::box_fixtures::fit_slope;
+
 use std::f64::consts::PI;
 
-use burn::tensor::backend::BackendTypes;
 use faer::c64;
 use geode_core::assembly::hcurl_space::HcurlSpace;
 use geode_core::assembly::surface_p2::assemble_p2_surface_mass_triplets;
@@ -80,28 +82,14 @@ use geode_core::eigen::pec_cavity::{
 };
 use geode_core::elements::ElementOrder;
 use geode_core::mesh::TetMesh;
-use geode_core::testing::TestBackend;
+use geode_core::testing::{TestBackend, test_device as device};
 
 type B = TestBackend;
-
-fn device() -> <B as BackendTypes>::Device {
-    <B as BackendTypes>::Device::default()
-}
 
 const ORDERS: [ElementOrder; 2] = [ElementOrder::P1, ElementOrder::P2];
 
 fn one() -> c64 {
     c64::new(1.0, 0.0)
-}
-
-/// Least-squares slope of `log e` against `log h`.
-fn slope(h: &[f64], e: &[f64]) -> f64 {
-    let n = h.len() as f64;
-    let (lx, ly): (Vec<f64>, Vec<f64>) = h.iter().zip(e).map(|(h, e)| (h.ln(), e.ln())).unzip();
-    let (mx, my) = (lx.iter().sum::<f64>() / n, ly.iter().sum::<f64>() / n);
-    let num: f64 = lx.iter().zip(&ly).map(|(x, y)| (x - mx) * (y - my)).sum();
-    let den: f64 = lx.iter().map(|x| (x - mx) * (x - mx)).sum();
-    num / den
 }
 
 /// The space and face-exact PEC mask (side walls only: the port faces stay
@@ -228,7 +216,7 @@ fn p2_face_cutoff_converges_at_order_four() {
         e1.push(r1);
         e2.push(r2);
     }
-    let (s1, s2) = (slope(&h, &e1), slope(&h, &e2));
+    let (s1, s2) = (fit_slope(&h, &e1), fit_slope(&h, &e2));
     eprintln!("k_c² slopes: p=1 {s1:.2}, p=2 {s2:.2}");
     assert!((1.7..2.6).contains(&s1), "p=1 slope {s1}");
     assert!(s2 >= 3.5, "p=2 slope {s2}");
@@ -350,7 +338,7 @@ fn p2_straight_section_s21_phase_converges_faster() {
         }
     }
     let h: Vec<f64> = ks.iter().map(|&k| 1.0 / k as f64).collect();
-    let (s1, s2) = (slope(&h, &err[0]), slope(&h, &err[1]));
+    let (s1, s2) = (fit_slope(&h, &err[0]), fit_slope(&h, &err[1]));
     eprintln!("|S21 − e^(−jβL)| slopes: p=1 {s1:.2}, p=2 {s2:.2}");
     assert!(s2 >= 3.0, "p=2 slope {s2}");
     // The p=1 sequence is erratic (its volume and port β errors partly
@@ -4240,34 +4228,17 @@ impl<'m> DrivenProbe<'m> {
 }
 
 /// `x` with `a x = b` for a small dense complex `n × n` `a` (row-major), by
-/// Gaussian elimination with partial pivoting.
-fn solve_small_complex(mut a: Vec<c64>, mut b: Vec<c64>, n: usize) -> Vec<c64> {
-    for c in 0..n {
-        let p = (c..n)
-            .max_by(|&i, &j| a[i * n + c].norm().total_cmp(&a[j * n + c].norm()))
-            .expect("row");
-        assert!(a[p * n + c].norm() > 0.0, "singular SMW capacitance matrix");
-        if p != c {
-            for j in 0..n {
-                a.swap(c * n + j, p * n + j);
-            }
-            b.swap(c, p);
-        }
-        for r in c + 1..n {
-            let f = a[r * n + c] / a[c * n + c];
-            for j in c..n {
-                let v = a[c * n + j];
-                a[r * n + j] -= f * v;
-            }
-            let v = b[c];
-            b[r] -= f * v;
-        }
-    }
-    let mut x = vec![c64::new(0.0, 0.0); n];
-    for r in (0..n).rev() {
-        let s = (r + 1..n).fold(b[r], |s, j| s - a[r * n + j] * x[j]);
-        x[r] = s / a[r * n + r];
-    }
+/// faer partial-pivot LU.
+fn solve_small_complex(a: Vec<c64>, b: Vec<c64>, n: usize) -> Vec<c64> {
+    use faer::linalg::solvers::Solve;
+    let am = faer::Mat::<c64>::from_fn(n, n, |i, j| a[i * n + j]);
+    let bm = faer::Mat::<c64>::from_fn(n, 1, |i, _| b[i]);
+    let sol = am.partial_piv_lu().solve(&bm);
+    let x: Vec<c64> = (0..n).map(|i| sol[(i, 0)]).collect();
+    assert!(
+        x.iter().all(|v| v.re.is_finite() && v.im.is_finite()),
+        "singular SMW capacitance matrix"
+    );
     x
 }
 
@@ -4920,7 +4891,8 @@ fn long_guide_records() -> Vec<LongGuideRecord> {
         .join("../../benchmarks/tm_guard_955/long_guide_table.toml");
     let doc: toml::Value = std::fs::read_to_string(&path)
         .expect("long_guide_table.toml")
-        .parse()
+        .parse::<toml::Table>()
+        .map(toml::Value::Table)
         .expect("TOML");
     let num = |v: &toml::Value| {
         v.as_float()

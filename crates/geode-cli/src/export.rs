@@ -42,7 +42,7 @@ use std::path::{Path, PathBuf};
 use faer::c64;
 use geode_core::mesh::TetMesh;
 use geode_core::postproc::ntff::PatternCut;
-use geode_core::postproc::viz::write_vtu_cell_data;
+use geode_core::postproc::viz::{write_vtu_cell_data, write_vtu_with_cell_data};
 use geode_util::viz::edge_field_to_nodes;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -91,13 +91,37 @@ impl OutDir {
         let (e_re, e_im) = edge_field_to_nodes(mesh, e_edges);
         let path = self.root.join(name);
         let cells: Vec<(&str, &[f64])> = eta.map(|e| ("eta", e)).into_iter().collect();
-        write_vtu_cell_data(
+        write_vtu_with_cell_data(
             &path,
             mesh,
             &e_re,
             imag.then_some(e_im.as_slice()),
             Some(eps_nodes),
             &cells,
+        )
+        .map_err(|err| CliError::Io {
+            path: path.clone(),
+            err,
+        })?;
+        self.file_ref(name)
+    }
+
+    /// Write per-tet conduction fields as a cell-data `.vtu` named `name`
+    /// (`J` vector, `joule_density` and `sigma` scalars, already in SI).
+    pub fn write_cell_fields(
+        &self,
+        name: &str,
+        mesh: &TetMesh,
+        j: &[[f64; 3]],
+        joule: &[f64],
+        sigma: &[f64],
+    ) -> Result<FileRef, CliError> {
+        let path = self.root.join(name);
+        write_vtu_cell_data(
+            &path,
+            mesh,
+            &[("joule_density", joule), ("sigma", sigma)],
+            &[("J", j)],
         )
         .map_err(|err| CliError::Io {
             path: path.clone(),
@@ -133,7 +157,10 @@ pub fn file_ref_at(on_disk: &Path, reported: String) -> Result<FileRef, CliError
     })?;
     Ok(FileRef {
         path: reported,
-        sha256: format!("{:x}", Sha256::digest(&bytes)),
+        sha256: Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>(),
     })
 }
 
@@ -237,7 +264,13 @@ mod tests {
         let r = out.write_json("x.json", &[1, 2]).unwrap();
         assert_eq!(r.path, "x.json");
         let bytes = std::fs::read(dir.join("nested/x.json")).unwrap();
-        assert_eq!(r.sha256, format!("{:x}", Sha256::digest(&bytes)));
+        assert_eq!(
+            r.sha256,
+            Sha256::digest(&bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
         assert_eq!(r.sha256.len(), 64);
         // Overwrite semantics: same name, new content, new hash.
         let r2 = out.write_json("x.json", &[3]).unwrap();

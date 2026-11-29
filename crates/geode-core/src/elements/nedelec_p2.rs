@@ -107,6 +107,7 @@
 //! (`quadrature_is_exact_to_degree_four`).
 
 use crate::mesh::{TET_LOCAL_EDGES, TET_LOCAL_FACES};
+use crate::vec3::{cross3 as cross, dot3 as dot, sub3 as sub};
 
 /// Number of local DOFs of the second-order Nédélec tet (12 edge + 8 face).
 pub const TET_NEDELEC2_DOFS: usize = 20;
@@ -118,22 +119,6 @@ pub const TET_NEDELEC2_FACE_DOF_BASE: usize = 12;
 // small f64 vector helpers (module-local; the scalar P2 kernel keeps its own)
 // ---------------------------------------------------------------------------
 
-#[inline]
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-#[inline]
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-#[inline]
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
 /// `s·a + t·b`.
 #[inline]
 fn lc(s: f64, a: [f64; 3], t: f64, b: [f64; 3]) -> [f64; 3] {
@@ -266,9 +251,13 @@ pub fn tet_nedelec2_shapes(
 /// Physical barycentric gradients `∇λ_p` (constant on an affine tet) and the
 /// **signed** volume `det(J)/6` for the tet `coords`.
 ///
-/// Mirrors the cofactor construction of [`crate::elements::p2::tet_p2_local`]:
-/// `e_i = v_i − v0`, `g1 = e2×e3`, `g2 = e3×e1`, `g3 = e1×e2`,
-/// `det = e1·g1 = 6V`, `∇λ_i = g_i/det`, `∇λ_0 = −Σ ∇λ_i`.
+/// The single definition of the cofactor construction `e_i = v_i − v0`,
+/// `g1 = e2×e3`, `g2 = e3×e1`, `g3 = e1×e2`, `det = e1·g1 = 6V`,
+/// `∇λ_i = g_i/det`, `∇λ_0 = −Σ ∇λ_i`. The P1 assembly reaches it
+/// through [`crate::assembly::electrostatic::tet_bary_grads`] (gradients
+/// only) and [`crate::elements::p2::tet_p2_local`] through this function
+/// directly; the `Dual` twin in `crate::driven::shape` is deliberately
+/// separate, since it carries derivative arithmetic.
 pub fn tet_barycentric_gradients(coords: &[[f64; 3]; 4]) -> ([[f64; 3]; 4], f64) {
     let v0 = coords[0];
     let e1 = sub(coords[1], v0);

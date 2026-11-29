@@ -167,7 +167,11 @@ fn assert_mode_fields(report: &serde_json::Value, outdir: &std::path::Path) {
         let bytes = std::fs::read(outdir.join(&name)).expect("mode field written");
         assert_eq!(
             m["field_file"]["sha256"],
-            format!("{:x}", Sha256::digest(&bytes)).as_str()
+            Sha256::digest(&bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+                .as_str()
         );
         let vtu = String::from_utf8(bytes).unwrap();
         assert!(vtu.contains(&format!("NumberOfPoints=\"{n_nodes}\"")));
@@ -228,15 +232,7 @@ fn sphere_pec_cavity_sparse_matches_dense_oracle() {
     let edges = mesh.edges();
     let mask = pec_interior_mask_from_triangles(&edges, &[outer_tris.as_slice()]);
 
-    let tet_edges = mesh.tet_edges();
-    let tet_idx: Vec<[u32; 6]> = tet_edges
-        .iter()
-        .map(|r| std::array::from_fn(|i| r[i].0))
-        .collect();
-    let tet_sign: Vec<[i8; 6]> = tet_edges
-        .iter()
-        .map(|r| std::array::from_fn(|i| r[i].1))
-        .collect();
+    let (tet_idx, tet_sign) = mesh.tet_edge_tables();
     let device = <B as BackendTypes>::Device::default();
     let (nodes_t, tets_t) = upload_mesh::<B>(mesh, &device);
     let sys = assemble_global_nedelec_with_epsilon(

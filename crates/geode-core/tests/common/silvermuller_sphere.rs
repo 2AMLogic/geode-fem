@@ -51,8 +51,6 @@
 //! number in the table in CI.
 #![allow(dead_code)] // each test binary uses a subset
 
-use burn::tensor::backend::BackendTypes;
-
 #[allow(unused_imports)] // referenced by the module docs
 use geode_core::analytic::mie::{characteristic_tm_open, open_space_wgm_roots_n15};
 use geode_core::analytic::mie::{psi_c, psi_prime_c, xi_c, xi_prime_c};
@@ -65,13 +63,9 @@ use geode_core::eigen::complex::{ComplexEigenSolver, FaerComplexEigensolver};
 use geode_core::eigen::dense::{EigenError, burn_matrix_to_faer};
 use geode_core::eigen::self_consistent::SelfConsistentEigensolver;
 use geode_core::mesh::{PHYS_OUTER_BOUNDARY, read_sphere_fixture};
-use geode_core::testing::TestBackend;
+use geode_core::testing::{TestBackend, test_device as device};
 
 type B = TestBackend;
-
-fn device() -> <B as BackendTypes>::Device {
-    <B as BackendTypes>::Device::default()
-}
 
 /// Refractive index of the fixture's sphere.
 pub const N_SPHERE: f64 = 1.5;
@@ -129,15 +123,7 @@ pub fn build_sphere_matrices() -> (faer::Mat<f64>, faer::Mat<f64>, faer::Mat<f64
 
     let edges = f.mesh.edges();
     let n_edges = edges.len();
-    let tet_edges = f.mesh.tet_edges();
-    let tet_idx: Vec<[u32; 6]> = tet_edges
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].0))
-        .collect();
-    let tet_sign: Vec<[i8; 6]> = tet_edges
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].1))
-        .collect();
+    let (tet_idx, tet_sign) = f.mesh.tet_edge_tables();
 
     let (nodes_t, tets_t) = upload_mesh::<B>(&f.mesh, &device());
     let sys = assemble_global_nedelec_with_epsilon(

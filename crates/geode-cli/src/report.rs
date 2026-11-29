@@ -76,8 +76,14 @@ pub struct MeshSummary {
     pub n_tets: usize,
     /// Nédélec edge-DOF count before PEC elimination.
     pub n_edges: usize,
-    /// Edge DOFs kept after PEC elimination (the linear-system size).
+    /// DOFs kept after PEC elimination (the linear-system size).
     pub n_interior: usize,
+    /// Nédélec element order actually used (additive in v1, issue #1265):
+    /// `1` or `2`.
+    pub element_order: u8,
+    /// Global H(curl) DOF count before PEC elimination: `n_edges` at order
+    /// 1, `2·n_edges + 2·n_faces` at order 2 (additive in v1, issue #1265).
+    pub n_dofs: usize,
 }
 
 /// One volume region.
@@ -663,7 +669,18 @@ pub struct WarningResult {
     /// `"sensitivity_shape_moves_interface"` (issue #893: the motion's
     /// extension drags a material interface the parameter does not own
     /// along its normal; `physical_group` is `null`, the message names the
-    /// two volume groups).
+    /// two volume groups) and `"sensitivity_wall_saturated"` (issue #1330:
+    /// a wall roughness parameter whose loss factor sits on its plateau, so
+    /// its column is ~0 by saturation; `physical_group` is the wall).
+    /// Under the `sweep.adaptive` bypass on lumped ports (Epic #841 Phase
+    /// 4, issue #1627; report-level, `physical_group` / `wave_port` both
+    /// `null`): `"sensitivity_full_order_gradients"` (the sweep's rows may
+    /// be ROM interpolations; the gradients at the named frequencies are
+    /// full-order solves), `"sensitivity_full_order_cost"` (no
+    /// `sensitivity.frequencies` named: the gradients solve full-order at
+    /// every swept frequency) and `"sensitivity_forward_parity"` (N-port
+    /// path: the ROM-vs-full-order delta reported as
+    /// `sensitivities.forward_parity`).
     pub kind: &'static str,
     /// Wave-port index (spec order), if the warning is about one port.
     pub wave_port: Option<usize>,
@@ -756,6 +773,21 @@ pub struct EigenSettingsSummary {
     pub tol: f64,
     /// Per-mode relative-residual acceptance bound.
     pub residual_tol: f64,
+    /// The Bloch request (`eigen.bloch` specs only; additive in v1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bloch: Option<BlochRequestSummary>,
+}
+
+/// The wave vectors an `eigen.bloch` spec asks for.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct BlochRequestSummary {
+    /// `"point"` or `"path"`.
+    pub mode: &'static str,
+    /// Number of k-points to solve.
+    pub n_k_points: usize,
+    /// The path's vertex labels (path mode).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<Vec<String>>,
 }
 
 /// Echo of a resolved `extract` spec section.
@@ -819,6 +851,10 @@ pub struct CheckReport {
     /// The resolved `inductance` section with its edge-DOF counts, `null`
     /// unless an inductance spec (additive in v1, issue #714).
     pub inductance: Option<InductanceSettingsSummary>,
+    /// The periodic pairing, matched **before** any solve (additive in v1,
+    /// Epic #837 Phase 4a; present only with `boundary_conditions.periodic`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub periodic: Option<PeriodicSummary>,
     /// Up-front memory / cost estimate for the solve (additive in v1;
     /// order-of-magnitude only — see [`ResourceEstimate`]). `null` for a
     /// capacitance spec: the estimate is calibrated on the complex / real
@@ -977,6 +1013,309 @@ pub struct CapacitanceReport {
     /// discretization error.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sensitivities: Option<SensitivityReport>,
+}
+
+/// Echo of a resolved `conduction` spec section plus the size of the
+/// scalar system (additive in v1, issue #1479).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ConductionSettingsSummary {
+    /// Terminals in matrix row/column order.
+    pub terminals: Vec<ConductorSummary>,
+    /// Lumped series resistance (Ω) per terminal, `null` for a pinned
+    /// (ideal Dirichlet) terminal.
+    pub r_ext_ohm: Vec<Option<f64>>,
+    /// Terminal voltages (V) of the reported operating point: the first
+    /// terminal at 1 V, every other terminal at 0 V.
+    pub operating_point_v: Vec<f64>,
+    /// Always `"p1_tet"`.
+    pub element: &'static str,
+    /// Scalar DOFs before Dirichlet elimination (= mesh nodes).
+    pub n_dof: usize,
+    /// Free DOFs after pinning every ideal terminal's nodes.
+    pub n_free_dof: usize,
+    /// Unit-voltage solves (one per terminal), sharing one LU.
+    pub n_solves: usize,
+}
+
+/// Statistics of a `geode conduction` solve.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ConductionSolverStats {
+    /// Always `"gradient_energy"`: `G_ij = Σ σ V ∇φ_i·∇φ_j` element-wise.
+    pub method: &'static str,
+    /// Always `"direct_lu_jacobi_scaled"`.
+    pub inner: &'static str,
+    /// Worst relative residual `‖K u − b‖/‖b‖` over every solve.
+    pub max_rel_residual: f64,
+    /// Wall time of assembly + every solve + post-processing, seconds.
+    pub wall_time_s: f64,
+}
+
+/// One named windowed peak of the conduction observable (issue #1496,
+/// present only with the `--window-edge-m` argument group).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ConductionWindowPeak {
+    /// Which average this entry reports, over candidate windows centred on
+    /// the conducting tets:
+    /// - `"vector_mean"`: magnitude of the volume-averaged current-density
+    ///   vector `|<J>|` (A/m²);
+    /// - `"magnitude_mean"`: volume-averaged current-density magnitude
+    ///   `<|J|>` (A/m²);
+    /// - `"magnitude_rms"`: root-mean-square current-density magnitude
+    ///   `sqrt(<|J|²>)` (A/m²);
+    /// - `"joule_mean"`: volume-averaged Joule density `<σ|∇φ|²>` (W/m³).
+    pub metric: &'static str,
+    /// Peak value of the metric over the candidate windows, in the unit
+    /// named by [`ConductionWindowPeak::metric`].
+    pub value: f64,
+    /// Centre (m) of the winning window.
+    pub location_m: [f64; 3],
+    /// Conducting overlap of the winning window divided by its full box
+    /// volume: `1` when the window sits entirely inside conducting tets,
+    /// smaller when it spills past the conductor surface or into
+    /// insulating tets.
+    pub conducting_volume_fraction: f64,
+    /// `value` divided by the reference of matching units
+    /// (`j_ref_a_m2` for the current-density metrics, `joule_ref_w_m3`
+    /// for `joule_mean`); dimensionless.
+    pub reference_ratio: f64,
+    /// Under-sampling warning: `true` when `window_edge_m` is below the
+    /// largest element edge among the tets whose bounding box intersects
+    /// the winning window — the average then spans fewer than the local
+    /// elements and does not resolve the local field.
+    pub undersampled: bool,
+}
+
+/// Windowed box averages of the current density and Joule density at the
+/// reported operating point (issue #1496; present only with the
+/// `--window-edge-m` argument group).
+///
+/// Per-element maxima are mesh-dependent at a re-entrant corner (`|J| ~
+/// r^(-1/3)`); the windowed averages over a **fixed physical window**
+/// converge under uniform refinement and are the reportable quantities.
+/// Candidate windows are cubes of edge `window_edge_m` centred on the
+/// conducting tets; each metric reports its own winning window (lowest
+/// tet index on ties).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ConductionWindowedPeaks {
+    /// Edge (m) of the cubic averaging window, the same for every
+    /// candidate centre and every refinement.
+    pub window_edge_m: f64,
+    /// Normalization convention, always
+    /// `"conductor_intersection"`: every average's numerator and
+    /// denominator count only exact `tet ∩ window` overlaps with
+    /// positive-conductivity tets, and
+    /// `conducting_volume_fraction` divides that conducting overlap by
+    /// the full window volume (zero outside counts nothing, not zero
+    /// density).
+    pub normalization: &'static str,
+    /// Reference current density (A/m²) for the current-density
+    /// `reference_ratio`s.
+    pub j_ref_a_m2: f64,
+    /// Reference Joule density (W/m³) for the `joule_mean`
+    /// `reference_ratio`.
+    pub joule_ref_w_m3: f64,
+    /// The four named peaks, in the order `vector_mean`, `magnitude_mean`,
+    /// `magnitude_rms`, `joule_mean`.
+    pub peaks: Vec<ConductionWindowPeak>,
+}
+
+/// `geode conduction` report (`kind = "conduction"`, additive in v1).
+///
+/// The conductance matrix is real, in siemens (SI: the mesh length unit is
+/// folded in), row-major `g_siemens[row][col]` in terminal order.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ConductionReport {
+    /// Provenance (flattened).
+    #[serde(flatten)]
+    pub provenance: Provenance,
+    /// Always `"conduction"`.
+    #[schemars(extend("const" = "conduction"))]
+    pub kind: &'static str,
+    /// Always `"ok"` (failures produce an [`ErrorReport`]).
+    #[schemars(extend("const" = "ok"))]
+    pub status: &'static str,
+    /// Mesh summary (the scalar system size is in `conduction`).
+    pub mesh: MeshSummary,
+    /// Volume regions (`eps_r` is unused by a conduction solve).
+    pub regions: Vec<RegionSummary>,
+    /// The conduction settings and system size.
+    pub conduction: ConductionSettingsSummary,
+    /// Terminal names in matrix row/column order.
+    pub terminals: Vec<String>,
+    /// The N×N terminal conductance matrix (S): `I_i = Σ_j G_ij V_j`,
+    /// symmetric; rows sum to zero when no terminal drains to ground.
+    pub g_siemens: Vec<Vec<f64>>,
+    /// `max |G_ij − G_ji| / max(|G_ij|, |G_ji|)` over off-diagonal pairs.
+    pub max_rel_asymmetry: f64,
+    /// `max_i |Σ_j G_ij| / G_ii`.
+    pub max_rel_row_sum: f64,
+    /// Current (A) entering the network at each terminal at the reported
+    /// operating point (first terminal 1 V, the rest 0 V).
+    pub terminal_current_a: Vec<f64>,
+    /// Total dissipated power (W) at the operating point (volume Joule
+    /// heat plus any `r_ext` resistors).
+    pub total_power_w: f64,
+    /// `|P_diss − Σ V_i I_i| / |Σ V_i I_i|`: the power-balance check
+    /// (degrades above ~8 decades of conductivity contrast, see the
+    /// library docs).
+    pub power_balance_rel_error: f64,
+    /// Largest per-element current density `|J|` (A/m²) at the operating
+    /// point. **Mesh-dependent**: at a re-entrant corner the P1 current
+    /// density is singular and this maximum grows without bound under
+    /// refinement; do not read it as a converged peak.
+    pub max_current_density_a_m2: f64,
+    /// Largest per-element Joule density `σ|∇φ|²` (W/m³) at the operating
+    /// point. **Mesh-dependent** in the same way as
+    /// `max_current_density_a_m2`.
+    pub max_joule_density_w_m3: f64,
+    /// Whether per-element `J` / Joule fields are exported: `exported`
+    /// (see `fields_file`) with `--outdir`, otherwise a `not_exported`
+    /// marker.
+    pub per_element_fields: &'static str,
+    /// Cell-data `.vtu` with per-tet `J` (A/m²), `joule_density` (W/m³) and
+    /// `sigma` (S/m) in SI at the reported operating point; points are in
+    /// mesh units. Present only with `--outdir` (additive in v1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fields_file: Option<FileRef>,
+    /// Windowed box averages of the current density and Joule density
+    /// (issue #1496; present only with the `--window-edge-m` argument
+    /// group). The per-element maxima above stay and remain the
+    /// mesh-dependent diagnostics.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub windowed_peaks: Option<ConductionWindowedPeaks>,
+    /// Solver statistics.
+    pub solver: ConductionSolverStats,
+}
+
+/// Echo of a resolved `eqs` spec section plus the size of the scalar system
+/// (additive in v1, issue #1494).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct EqsSettingsSummary {
+    /// Driven terminals in report order.
+    pub terminals: Vec<ConductorSummary>,
+    /// Floating conductors.
+    pub floating: Vec<ConductorSummary>,
+    /// `"transient"` or `"admittance"`.
+    pub mode: &'static str,
+    /// Always `"p1_tet"`.
+    pub element: &'static str,
+    /// Scalar DOFs before elimination (= mesh nodes).
+    pub n_dof: usize,
+}
+
+/// One time level of an `eqs` transient (SI units).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct EqsStepReport {
+    /// Time (s).
+    pub t_s: f64,
+    /// Applied terminal voltages (V), terminal order.
+    pub v: Vec<f64>,
+    /// Potential (V) of each floating conductor.
+    pub floating_phi_v: Vec<f64>,
+    /// Conduction current (A) into the network at each terminal.
+    pub i_cond_a: Vec<f64>,
+    /// Displacement current (A) into the network at each terminal (zero at
+    /// `t = 0`, where it is impulsive).
+    pub i_disp_a: Vec<f64>,
+    /// Total current (A) into each floating conductor (zero up to round-off
+    /// for `t > 0`).
+    pub floating_current_a: Vec<f64>,
+    /// Volume-averaged `E` (V/m) per region (`regions` order).
+    pub region_e_v_m: Vec<[f64; 3]>,
+    /// `|sum of all terminal and floating currents| / max|I|` for `t > 0`;
+    /// `null` at `t = 0`.
+    pub charge_residual: Option<f64>,
+}
+
+/// Time-domain result of `geode eqs`.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct EqsTransientReport {
+    /// Time step (s).
+    pub dt_s: f64,
+    /// Number of steps (`steps` has one more entry, `t = 0` first).
+    pub n_steps: usize,
+    /// θ-method weight.
+    pub theta: f64,
+    /// Region names for `region_e_v_m` (the `materials[]` volume groups).
+    pub regions: Vec<String>,
+    /// Per-step results.
+    pub steps: Vec<EqsStepReport>,
+    /// Energy (J) delivered into the network by each terminal through its
+    /// conduction current, `integral V I_cond dt`.
+    pub delivered_energy_cond_j: Vec<f64>,
+    /// Energy (J) delivered by each terminal through its displacement
+    /// current, `integral V I_disp dt` (stored field energy plus recovered
+    /// charge, so it can be negative on discharge).
+    pub delivered_energy_disp_j: Vec<f64>,
+    /// Quadrature of the two energies. The conduction energy is the
+    /// trapezoid of `V I_cond` over the reported steps; the displacement
+    /// energy is the midpoint form, the mean of the step-end voltages times
+    /// each step's displacement charge increment, so a closed lossless
+    /// pulse nets to round-off even with discontinuous edges. The impulsive
+    /// displacement current at `t = 0` is zero, so a step at `t = 0`
+    /// excludes its initial charging pulse.
+    pub energy_quadrature: &'static str,
+}
+
+/// Small-signal terminal admittance at one frequency (SI units).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct EqsAdmittanceReport {
+    /// Frequency (Hz).
+    pub frequency_hz: f64,
+    /// `omega = 2 pi f` (rad/s).
+    pub omega_rad_s: f64,
+    /// `Re Y` (S), `I_i = sum_j Y_ij V_j`; this is the conductance `G`.
+    pub g_siemens: Vec<Vec<f64>>,
+    /// `Im Y` (S).
+    pub y_im_siemens: Vec<Vec<f64>>,
+    /// `C = Im Y / omega` (F); `null` at `omega = 0`, where it is not
+    /// defined by the admittance (use `geode capacitance`).
+    pub c_farad: Option<Vec<Vec<f64>>>,
+}
+
+/// Statistics of a `geode eqs` solve.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct EqsSolverStats {
+    /// `"theta_method"` (transient) or `"complex_block"` (admittance).
+    pub method: &'static str,
+    /// Always `"direct_lu"`.
+    pub inner: &'static str,
+    /// Wall time of assembly + solve + post-processing, seconds.
+    pub wall_time_s: f64,
+}
+
+/// `geode eqs` report (`kind = "eqs"`, additive in v1). Exactly one of
+/// `transient` and `admittance` is present, matching `eqs.mode`.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct EqsReport {
+    /// Provenance (flattened).
+    #[serde(flatten)]
+    pub provenance: Provenance,
+    /// Always `"eqs"`.
+    #[schemars(extend("const" = "eqs"))]
+    pub kind: &'static str,
+    /// Always `"ok"` (failures produce an [`ErrorReport`]).
+    #[schemars(extend("const" = "ok"))]
+    pub status: &'static str,
+    /// Mesh summary.
+    pub mesh: MeshSummary,
+    /// Volume regions.
+    pub regions: Vec<RegionSummary>,
+    /// The EQS settings and system size.
+    pub eqs: EqsSettingsSummary,
+    /// Terminal names in report row/column order.
+    pub terminals: Vec<String>,
+    /// Floating-conductor names.
+    pub floating: Vec<String>,
+    /// Time-domain result (transient mode).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transient: Option<EqsTransientReport>,
+    /// Admittance per frequency (frequency mode), in `eqs.frequencies`
+    /// order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admittance: Option<Vec<EqsAdmittanceReport>>,
+    /// Solver statistics.
+    pub solver: EqsSolverStats,
 }
 
 /// One current path of an inductance spec.
@@ -1186,6 +1525,48 @@ pub struct ResourceEstimate {
     pub wall_time_confidence: Option<&'static str>,
     /// The calibration anchor, its date and the scaling assumptions.
     pub calibration_basis: &'static str,
+    /// Order-2 vs order-1 comparison on the same mesh (additive in v1,
+    /// issue #1265); present only when `element_order = 2`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order_comparison: Option<OrderComparison>,
+}
+
+/// What `element_order = 2` costs relative to order 1 on the same mesh
+/// (`geode check`, issue #1265). DOF and nnz counts are **exact** (from the
+/// order-2 DOF tables, no assembly); memory is the order-1 anchor's
+/// linear-in-nnz model applied to the order-2 pattern, with no order-2
+/// anchor measurement yet, so it stays `order_of_magnitude`.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct OrderComparison {
+    /// Order-2 global DOFs before PEC elimination, `2·n_edges + 2·n_faces`.
+    pub n_dofs_p2: usize,
+    /// Order-2 DOFs after PEC elimination (the linear-system size).
+    pub n_interior_p2: usize,
+    /// Order-1 DOFs after PEC elimination on the same mesh.
+    pub n_interior_p1: usize,
+    /// `n_interior_p2 / n_interior_p1`.
+    pub dof_ratio: f64,
+    /// Exact order-2 `nnz(A)` before PEC elimination (equals `nnz_a`).
+    pub nnz_p2: usize,
+    /// Exact order-1 `nnz(A)` before PEC elimination.
+    pub nnz_p1: usize,
+    /// `nnz_p2 / nnz_p1`.
+    pub nnz_ratio: f64,
+    /// Order-1 peak-memory estimate on the same mesh (GB).
+    pub peak_memory_gb_p1: f64,
+    /// `peak_memory_gb / peak_memory_gb_p1`.
+    pub memory_ratio: f64,
+    /// Interior DOF count above which direct LU runs out of memory
+    /// (memory-abundance experiment, about 1M DOF).
+    pub direct_lu_dof_limit: usize,
+    /// `false` when the order-2 system is at or above the direct-LU limit
+    /// (or the iterative solver is selected, which has no order-2 path).
+    pub fits_direct_lu: bool,
+    /// Plain-language verdict, including the order-1 numbers when order 2
+    /// will not fit.
+    pub verdict: String,
+    /// `"p1_anchor_linear_in_nnz"`: no order-2 anchor measurement exists.
+    pub memory_model: &'static str,
 }
 
 /// Aggregate solver statistics for a driven sweep.
@@ -1473,6 +1854,147 @@ pub struct DrivenReport {
     /// present only with a spec `adaptive_mesh` section).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adaptive_mesh: Option<AdaptiveMeshReport>,
+    /// Accuracy diagnostics (additive in v1, issue #1265); present only for
+    /// an `element_order = 2` lumped-port sweep.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accuracy: Option<DrivenAccuracy>,
+    /// Floquet-port results (additive in v1, Epic #837 Phase 4b); present
+    /// only for a spec with `floquet_ports`, whose `results` is empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub floquet: Option<FloquetReport>,
+}
+
+/// The Floquet-port analysis of a periodic driven unit cell (Epic #837
+/// Phase 4b).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct FloquetReport {
+    /// The two open faces, in spec order (port index 0 and 1).
+    pub ports: Vec<FloquetPortSummary>,
+    /// Incident polarizations solved at every point (`"TE"` / `"TM"`).
+    pub incident_polarizations: Vec<&'static str>,
+    /// Whether the angles come from a `scan` (else a single `incidence`).
+    pub scan: bool,
+    /// One entry per incidence angle, in spec order.
+    pub angles: Vec<FloquetAngleResult>,
+}
+
+/// One Floquet port.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct FloquetPortSummary {
+    /// Physical group of the open face.
+    pub physical_group: String,
+    /// Relative permittivity of the half-space beyond it.
+    pub eps_r: f64,
+    /// Evanescent termination rings.
+    pub n_evanescent: usize,
+    /// Triangles of the face.
+    pub n_triangles: usize,
+}
+
+/// All frequencies at one incidence angle (or at the fixed `k_t`).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct FloquetAngleResult {
+    /// Polar angle (degrees). Absent for a `fixed_k_t` sweep (the angle
+    /// then moves with frequency; see `k_t`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theta_deg: Option<f64>,
+    /// Azimuth (degrees). Absent for a `fixed_k_t` sweep.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phi_deg: Option<f64>,
+    /// The fixed transverse wave vector (rad per mesh length unit) of a
+    /// `fixed_k_t` sweep; absent for an `incidence` / `scan` angle.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub k_t: Option<[f64; 3]>,
+    /// Per-frequency points, in spec order.
+    pub points: Vec<FloquetPoint>,
+    /// The Touchstone file of this angle (`--touchstone`; channels named
+    /// `P<port>_<m>_<n>_<TE|TM>`, port 1-based).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub touchstone_file: Option<FileRef>,
+}
+
+/// One `(angle, frequency)` solve.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct FloquetPoint {
+    /// Frequency (Hz).
+    pub frequency_hz: f64,
+    /// `k₀ = ω/c` (rad / mesh length unit).
+    pub k0: f64,
+    /// Worst post-solve relative residual.
+    pub residual_rel: f64,
+    /// Propagating channels at this point.
+    pub n_propagating: usize,
+    /// One row per (incident polarization, propagating output channel).
+    pub rows: Vec<FloquetRow>,
+}
+
+/// The response of one output channel to a unit incident wave: the
+/// specular order of port 0 in polarization `incident_pol`.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct FloquetRow {
+    /// Incident polarization (`"TE"` / `"TM"`).
+    pub incident_pol: &'static str,
+    /// Output port index (`0` = the incidence port: reflection).
+    pub port: usize,
+    /// Output order along `b₁`.
+    pub m: i32,
+    /// Output order along `b₂`.
+    pub n: i32,
+    /// Output polarization (`"TE"` / `"TM"`).
+    pub pol: &'static str,
+    /// Whether the order propagates (rows are written for propagating
+    /// channels; evanescent orders carry no power).
+    pub propagating: bool,
+    /// Normal wavenumber `k_z` of the order in the port medium (`Im ≤ 0`
+    /// is the outgoing branch).
+    pub k_z: Complex,
+    /// Power-normalized modal amplitude `S`.
+    pub s: Complex,
+    /// Diffraction efficiency `|S|²`.
+    pub efficiency: f64,
+}
+
+/// Accuracy diagnostics of a driven report (issue #1265).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct DrivenAccuracy {
+    /// Same-mesh order-1 vs order-2 comparison.
+    pub order_estimate: DrivenOrderEstimate,
+}
+
+/// Same-mesh p=1 vs p=2 S-matrix difference (issue #1265): an indicator of
+/// the order-1 discretization error on this mesh, **not** a rigorous bound
+/// on the order-2 error. The goal-oriented DWR estimator of Epic #835
+/// (`adapt/dwr.rs`) needs a goal functional and an adjoint solve per
+/// frequency; the direct order-1 solve of the same operator is the
+/// cheaper indicator the issue asks for, and matches the eigen report's.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct DrivenOrderEstimate {
+    /// The comparison order, always `1`.
+    pub reference_order: u8,
+    /// One entry per frequency, in report order.
+    pub points: Vec<DrivenOrderEstimatePoint>,
+    /// `max` over frequencies of `delta_s_max`.
+    pub delta_s_max: f64,
+    /// Warning threshold on `delta_s_max` (absolute, S is dimensionless).
+    pub threshold: f64,
+    /// `delta_s_max > threshold`.
+    pub above_threshold: bool,
+    /// Human-readable warning (also printed to stderr) when above threshold.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+/// One frequency of a [`DrivenOrderEstimate`].
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct DrivenOrderEstimatePoint {
+    /// Index into the report's `results`.
+    pub index: usize,
+    /// The frequency (Hz).
+    pub frequency_hz: f64,
+    /// `max_ij |S2_ij − S1_ij|` over the S-matrix entries.
+    pub delta_s_max: f64,
+    /// `|S2_11 − S1_11|`, the first port's reflection.
+    pub delta_s11: f64,
 }
 
 /// Adaptive mesh refinement record of a `driven` / `eigen` report (additive
@@ -1688,6 +2210,99 @@ pub struct ModeResult {
     pub field_file: Option<FileRef>,
 }
 
+/// One matched periodic pair (`check` / Bloch `eigen` reports; additive in
+/// v1, Epic #837 Phase 4a).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct PeriodicPairSummary {
+    /// Master surface group.
+    pub master: String,
+    /// Slave surface group.
+    pub slave: String,
+    /// Translation master → slave (mesh length units): the spec's, or the
+    /// one inferred from the mesh.
+    pub translation: [f64; 3],
+    /// `true` if `translation` was inferred (the spec omitted it).
+    pub translation_inferred: bool,
+    /// RMS residual of the inferred-translation fit (`0` for a given
+    /// translation).
+    pub translation_residual: f64,
+    /// Matched node pairs.
+    pub n_nodes: usize,
+    /// Matched edge pairs.
+    pub n_edges: usize,
+    /// Matched face (triangle) pairs.
+    pub n_faces: usize,
+    /// Slave nodes snapped onto the exact translated image of their
+    /// master (a warning when nonzero).
+    pub n_snapped: usize,
+    /// Largest snap displacement (mesh length units).
+    pub max_snap_displacement: f64,
+    /// Edge pairs whose orientation is reversed (`σ = −1`).
+    pub n_orientation_reversed: usize,
+}
+
+/// The periodic pairing report: what `geode check` shows **before** any
+/// solve, and the Bloch `eigen` report echoes (additive in v1, Epic #837
+/// Phase 4a).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct PeriodicSummary {
+    /// The matched pairs, in spec order.
+    pub pairs: Vec<PeriodicPairSummary>,
+    /// The periodic axes (`"x"`, `"y"`, `"z"`).
+    pub axes: Vec<&'static str>,
+    /// Entities chained through two or more pairs (corner nodes / edges).
+    pub n_chained_nodes: usize,
+    /// Edges chained through two or more pairs.
+    pub n_chained_edges: usize,
+    /// Snap / mismatch warnings of the matcher (also in `warnings` of the
+    /// report where it has one).
+    pub warnings: Vec<String>,
+}
+
+/// One row of a Bloch band table: all bands at one wave vector.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct BandRow {
+    /// Row index (k-point index along the path).
+    pub index: usize,
+    /// Wave vector `[kx, ky, kz]` (rad per mesh length unit).
+    pub k: [f64; 3],
+    /// Arc length along the k-path (rad per mesh length unit); `null` for
+    /// a single-`k` request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub s: Option<f64>,
+    /// The path vertex label at this row, if it is a vertex.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Frequency (Hz) of each band: ascending for a single `k`, the
+    /// overlap-tracked bands (band `b` starts as the `b`-th lowest at the
+    /// first point) along a path.
+    pub frequency_hz: Vec<f64>,
+    /// Relative eigen-residual `‖K x − λ M x‖ / (|λ| ‖M x‖)` of each band.
+    pub residual_rel: Vec<f64>,
+    /// Group velocity of each band along the path direction in units of
+    /// `c` (`∂ω/∂k`; `null` for a static `ω = 0` mode). Present for a
+    /// k-path only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub v_g_over_c: Option<Vec<Option<f64>>>,
+}
+
+/// The Bloch band table of an `eigen.bloch` report.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct BlochBands {
+    /// `"point"` or `"path"`.
+    pub mode: &'static str,
+    /// Bands per row.
+    pub n_bands: usize,
+    /// Full DOFs of the unit cell.
+    pub n_full: usize,
+    /// DOFs after the periodic / PEC reduction (the pencil dimension).
+    pub n_reduced: usize,
+    /// One row per wave vector.
+    pub rows: Vec<BandRow>,
+    /// Solver and tracking warnings (also the periodic snap warnings).
+    pub warnings: Vec<String>,
+}
+
 /// `geode eigen` report (`kind = "eigen"`).
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct EigenReport {
@@ -1715,8 +2330,16 @@ pub struct EigenReport {
     pub absorbing_regions: Vec<UpmlSummary>,
     /// Solver statistics.
     pub solver: EigenSolverStats,
-    /// Physical modes, ascending in frequency.
+    /// Physical modes, ascending in frequency (empty for an
+    /// `eigen.bloch` spec: its result is [`EigenReport::bands`]).
     pub modes: Vec<ModeResult>,
+    /// The periodic pairing (`eigen.bloch` specs only; additive in v1,
+    /// Epic #837 Phase 4a).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub periodic: Option<PeriodicSummary>,
+    /// The Bloch band table (`eigen.bloch` specs only; additive in v1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bands: Option<BlochBands>,
     /// `∂f/∂ε_r` of the `sensitivity.modes` resonant frequencies (additive
     /// in v1, issue #707; present only with a spec `sensitivity` section,
     /// lossless pencil only).
@@ -1726,6 +2349,51 @@ pub struct EigenReport {
     /// present only with a spec `adaptive_mesh` section).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adaptive_mesh: Option<AdaptiveMeshReport>,
+    /// Accuracy diagnostics (additive in v1, issue #1265); present only for
+    /// a lossless `element_order = 2` eigen solve.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accuracy: Option<EigenAccuracy>,
+}
+
+/// Accuracy diagnostics of an eigen report (issue #1265).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct EigenAccuracy {
+    /// Same-mesh order-1 vs order-2 comparison.
+    pub order_estimate: OrderEstimate,
+}
+
+/// Same-mesh p=1 vs p=2 resonant-frequency difference (issue #1265): an
+/// indicator of the order-1 discretization error on this mesh, **not** a
+/// rigorous bound on the order-2 error (the p=2 result is only presumed
+/// closer to the truth). Modes are paired by ascending index.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct OrderEstimate {
+    /// The comparison order, always `1`.
+    pub reference_order: u8,
+    /// Per-mode differences.
+    pub modes: Vec<OrderEstimateMode>,
+    /// `max_i |Δf_i| / f_i` (p=2 as the denominator).
+    pub delta_f_rel_max: f64,
+    /// Warning threshold on `delta_f_rel_max`.
+    pub threshold: f64,
+    /// `delta_f_rel_max > threshold`.
+    pub above_threshold: bool,
+    /// Human-readable warning (also printed to stderr) when above threshold.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+/// One mode of an [`OrderEstimate`].
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct OrderEstimateMode {
+    /// Mode index (ascending frequency).
+    pub index: usize,
+    /// The order-1 resonant frequency on the same mesh (Hz).
+    pub frequency_hz_p1: f64,
+    /// `f_p2 − f_p1` (Hz).
+    pub delta_f_hz: f64,
+    /// `|f_p2 − f_p1| / f_p2`.
+    pub delta_f_rel: f64,
 }
 
 /// Material design sensitivities of a report's observable (additive in
@@ -1742,7 +2410,8 @@ pub struct SensitivityReport {
     /// capacitance — distinct from, and about the P1 discretization
     /// error off, the report's own `c_farad`), `"l_henry"`
     /// (inductance-matrix entries), `"frequency_hz"` (eigenmode
-    /// resonant frequency) or `"s11_mag_sq"` (driven: the squared
+    /// resonant frequency; on a lossy / open pencil each entry also carries
+    /// `∂Q/∂parameter`, `q_gradient`) or `"s11_mag_sq"` (driven: the squared
     /// reflection magnitude `|S11|²` of the single lumped port).
     pub observable: &'static str,
     /// Unit of every entry's `value` and `gradient`: `"F"`, `"H"`, `"Hz"`
@@ -1782,14 +2451,21 @@ pub struct SensitivityReport {
     /// (and, for port-mode observables, the forward's `ε_eff` / line
     /// impedance) over the differentiated frequencies — the two are separate
     /// forwards of one operator, and a run above `1e-8` is a `solve_failed`
-    /// error.
+    /// error. Under the `sweep.adaptive` bypass (Epic #841 Phase 4,
+    /// issue #1627) the report's rows are ROM interpolations, so this is
+    /// instead the largest ROM-vs-full-order delta at the differentiated
+    /// frequencies (a non-fatal diagnostic; the full-order parity against a
+    /// freshly solved dense reference still holds at `1e-8` and is the
+    /// hard `solve_failed` bound there).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forward_parity: Option<f64>,
     /// N-port driven path: non-fatal conditions of the gradient (a
     /// near-degenerate face mode of a hybrid port the design touches, an
     /// ill-conditioned bordered solve, a shape parameter that translates
-    /// the whole model rigidly or moves an unpinned wall), each with its
-    /// remedy.
+    /// the whole model rigidly or moves an unpinned wall; under the
+    /// `sweep.adaptive` bypass also which rows carry gradients, their
+    /// full-order cost and the ROM-vs-full-order parity diagnostic), each
+    /// with its remedy.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<WarningResult>,
 }
@@ -1826,11 +2502,13 @@ pub struct SensitivityObservableSummary {
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct SensitivityParameterSummary {
     /// Volume physical-group name (a shape parameter: its moving groups,
-    /// comma-joined).
+    /// comma-joined; a wall parameter: the Leontovich wall's group).
     pub physical_group: String,
     /// `"eps_r"` (real relative permittivity), `"eps_r_imag"` (loss
     /// `ε″ = −Im ε_r`), `"tan_delta"`, `"nu_r"` (relative reluctivity
-    /// `1/μ_r`), `"mu_r"` (relative permeability) or `"shape"`.
+    /// `1/μ_r`), `"mu_r"` (relative permeability), `"shape"`, or (issue
+    /// #1330) a Leontovich wall parameter: `"wall_sigma"`,
+    /// `"wall_rms_roughness"`, `"wall_ball_radius"`, `"wall_ball_density"`.
     pub kind: &'static str,
     /// Parameter value at which the gradient was taken (dimensionless; a
     /// shape parameter in metres: the stretch extent, or `0` for a
@@ -1853,7 +2531,8 @@ pub struct SensitivityParameterSummary {
     /// that no surface you meant to keep fixed is listed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_groups: Option<Vec<String>>,
-    /// Unit of the parameter (`"1"` material, `"m"` shape); present on the
+    /// Unit of the parameter (`"1"` material, `"m"` shape, `"S/m"` / `"m"` /
+    /// `"1/m^2"` wall); present on the
     /// N-port path. Gradients are in observable unit per parameter unit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<&'static str>,
@@ -1892,6 +2571,24 @@ pub struct SensitivityEntry {
     /// central-difference round-off (present only with `fd_check`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fd_rel_error: Option<f64>,
+    /// Lossy / open eigen path (issue #1329): the mode's quality factor
+    /// `Q = Re k₀ / (2|Im k₀|)` at the base point. Absent on every other
+    /// path and for a numerically lossless mode (`Q = ∞`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub q_value: Option<f64>,
+    /// Lossy / open eigen path: `∂Q/∂parameter` (per unit parameter),
+    /// from the unconjugated Hellmann–Feynman `∂λ/∂p` chained through the
+    /// cancellation-free `Im k₀`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub q_gradient: Option<f64>,
+    /// Lossy / open eigen path with `fd_check`: central finite-difference
+    /// estimate of `∂Q/∂parameter`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub q_fd_gradient: Option<f64>,
+    /// Lossy / open eigen path with `fd_check`: relative disagreement of
+    /// `q_gradient` and `q_fd_gradient` (same floor rule as `fd_rel_error`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub q_fd_rel_error: Option<f64>,
 }
 
 /// Finite-difference self-check summary of a [`SensitivityReport`].
@@ -1907,6 +2604,97 @@ pub struct FdCheckSummary {
     /// Extra forward solves the check ran (`2` per parameter; on the
     /// N-port path, `2` full forward sweeps per parameter).
     pub n_forward_solves: usize,
+}
+
+/// `geode optimize` report (`kind = "optimize"`; Epic #841 Phase 6b).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct OptimizeReport {
+    /// Provenance (flattened).
+    #[serde(flatten)]
+    pub provenance: Provenance,
+    /// Always `"optimize"`.
+    #[schemars(extend("const" = "optimize"))]
+    pub kind: &'static str,
+    /// Always `"ok"` (a run that ends unconverged, e.g. at `max_iter`, is
+    /// still a report; see `converged` / `stop_status`).
+    #[schemars(extend("const" = "ok"))]
+    pub status: &'static str,
+    /// `"lbfgsb"` (no constraints) or `"mma"`.
+    pub algorithm: &'static str,
+    /// Whether a convergence criterion was met.
+    pub converged: bool,
+    /// The optimizer's final status (`running` when paused is never
+    /// reported): `converged:<reason>`, `max_iterations`, `max_evaluations`
+    /// or `stalled: <message>`.
+    pub stop_status: String,
+    /// Outer iterations run (including those before a `--resume`).
+    pub iterations: usize,
+    /// Evaluations spent, failed ones included.
+    pub evaluations: usize,
+    /// Of which failed (forward error, passivity tripwire, mesh-quality
+    /// guard); the optimizer backed off each.
+    pub failed_evaluations: usize,
+    /// Re-meshes onto a later rung of `optimize.remesh` (`0` without it).
+    pub remeshes: usize,
+    /// Objective at the starting point.
+    pub objective_initial: f64,
+    /// Objective at the best design (`best_*` artifacts).
+    pub objective_best: f64,
+    /// Largest constraint violation at the best design (`0` = feasible).
+    pub max_violation_best: f64,
+    /// The best design's variables.
+    pub variables: Vec<OptimizeVariableResult>,
+    /// Each objective term's value at the best design (unweighted).
+    pub term_values: Vec<f64>,
+    /// The constraint values `g ≤ 0` at the best design.
+    pub constraint_values: Vec<f64>,
+    /// `σ_max(S)` worst over the best design's differentiated frequencies.
+    pub passivity_sigma_max: f64,
+    /// Smallest tet-volume ratio of the best design's mesh against the
+    /// meshed one.
+    pub min_volume_ratio: f64,
+    /// The per-iteration JSONL history.
+    pub history_file: FileRef,
+    /// The resumable checkpoint (`--resume`).
+    pub checkpoint_file: FileRef,
+    /// The best design as a spec (`optimize.variables[].initial` set).
+    pub best_spec_file: FileRef,
+    /// The best design's mesh (Gmsh MSH 4.1).
+    pub best_mesh_file: FileRef,
+    /// The 5a gradient self-check at the best design, through the shipped
+    /// forward.
+    pub final_fd_check: OptimizeFdCheck,
+    /// Port-accuracy / mode-gap warnings of the best design's forward.
+    pub warnings: Vec<String>,
+    /// Wall time of the run (s).
+    pub wall_time_s: f64,
+}
+
+/// One design variable of an [`OptimizeReport`].
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct OptimizeVariableResult {
+    /// The sensitivity parameter's report name.
+    pub parameter: String,
+    /// Starting value (the parameter's unit).
+    pub initial: f64,
+    /// Value at the best design.
+    pub value: f64,
+    /// Lower bound.
+    pub lower: f64,
+    /// Upper bound.
+    pub upper: f64,
+}
+
+/// The final FD check of an [`OptimizeReport`] (Phase 5a's `fd_check`).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct OptimizeFdCheck {
+    /// Whether every gradient entry agreed with its FD estimate within
+    /// `tolerance`.
+    pub passed: bool,
+    /// The 5a summary when it passed.
+    pub summary: Option<FdCheckSummary>,
+    /// The disagreement (or the error that stopped the check) otherwise.
+    pub detail: Option<String>,
 }
 
 /// Error body.
@@ -1934,4 +2722,193 @@ pub struct ErrorReport {
     pub command: &'static str,
     /// The error.
     pub error: ErrorBody,
+}
+
+/// One volume region of a `thermal` / `self-heating` solve (issue #1804).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct HeatRegionSummary {
+    /// Volume physical-group name.
+    pub physical_group: String,
+    /// Numeric physical tag.
+    pub tag: i32,
+    /// Number of tets in the region.
+    pub n_tets: usize,
+}
+
+/// One fixed-temperature surface of a `thermal` / `self-heating` solve.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct FixedTemperatureSummary {
+    /// Surface physical-group name.
+    pub physical_group: String,
+    /// Numeric physical tag.
+    pub tag: i32,
+    /// Tagged triangles.
+    pub n_triangles: usize,
+    /// Distinct pinned mesh nodes.
+    pub n_nodes: usize,
+    /// Prescribed temperature (K).
+    pub temperature_k: f64,
+}
+
+/// Echo of the resolved `thermal` section and the scalar system size
+/// (issue #1804).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ThermalSettingsSummary {
+    /// Fixed-temperature surfaces in spec order.
+    pub fixed_temperatures: Vec<FixedTemperatureSummary>,
+    /// Always `"p1_tet"`.
+    pub element: &'static str,
+    /// Scalar DOFs before Dirichlet elimination (= mesh nodes).
+    pub n_dof: usize,
+    /// Free DOFs after pinning the fixed-temperature nodes.
+    pub n_free_dof: usize,
+}
+
+/// Statistics of a `geode thermal` / `geode self-heating` solve.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct HeatSolverStats {
+    /// Always `"p1_galerkin"`.
+    pub method: &'static str,
+    /// Always `"direct_lu"`.
+    pub inner: &'static str,
+    /// Relative residual `‖K u − b‖/‖b‖` of the (last) heat solve; `null`
+    /// when no heat solve was completed.
+    pub max_rel_residual: Option<f64>,
+    /// Wall time of assembly + solves + post-processing, seconds.
+    pub wall_time_s: f64,
+}
+
+/// `geode thermal` report (`kind = "thermal"`, additive in v1, issue
+/// #1804).
+///
+/// Everything is SI: the mesh coordinates are converted to metres with
+/// `mesh.length_unit_m` before the solve.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ThermalReport {
+    /// Provenance (flattened).
+    #[serde(flatten)]
+    pub provenance: Provenance,
+    /// Always `"thermal"`.
+    #[schemars(extend("const" = "thermal"))]
+    pub kind: &'static str,
+    /// Always `"ok"` (failures produce an [`ErrorReport`]).
+    #[schemars(extend("const" = "ok"))]
+    pub status: &'static str,
+    /// Mesh summary.
+    pub mesh: MeshSummary,
+    /// Volume regions.
+    pub regions: Vec<HeatRegionSummary>,
+    /// The thermal settings and system size.
+    pub thermal: ThermalSettingsSummary,
+    /// Nodal temperature (K), one entry per mesh node in the mesh file's
+    /// node order (`temperature_k[i]` is the node with 0-based index `i`,
+    /// i.e. MSH node tag order as read).
+    pub temperature_k: Vec<f64>,
+    /// Smallest nodal temperature (K).
+    pub min_temperature_k: f64,
+    /// Largest nodal temperature (K).
+    pub max_temperature_k: f64,
+    /// Total heat generated in the mesh `Σ q V` (W).
+    pub source_power_w: f64,
+    /// Heat leaving the mesh through the fixed-temperature surfaces (W,
+    /// outward positive), from the nodal reactions.
+    pub boundary_power_w: f64,
+    /// `|boundary_power_w − source_power_w| / |source_power_w|`
+    /// (`|difference|` over the smallest positive float when the source
+    /// is zero).
+    pub energy_rel_mismatch: f64,
+    /// Solver statistics.
+    pub solver: HeatSolverStats,
+}
+
+/// Echo of the resolved `self_heating` section (issue #1804).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct SelfHeatingSettingsSummary {
+    /// Voltage-driven terminals in spec order.
+    pub terminals: Vec<ConductorSummary>,
+    /// Terminal voltages (V), parallel to `terminals`.
+    pub voltages_v: Vec<f64>,
+    /// Fixed-temperature surfaces in spec order.
+    pub fixed_temperatures: Vec<FixedTemperatureSummary>,
+    /// Uniform initial temperature (K).
+    pub initial_temperature_k: f64,
+    /// Picard relaxation `ω` actually used.
+    pub relaxation: f64,
+    /// Picard tolerance on `max|ΔT|` (K) actually used.
+    pub tol_k: f64,
+    /// Iteration cap actually used.
+    pub max_iter: usize,
+    /// Consecutive growing updates that declare runaway.
+    pub runaway_growth_iters: usize,
+    /// Temperature ceiling (K) that declares runaway.
+    pub t_max_k: f64,
+    /// Always `"p1_tet"`.
+    pub element: &'static str,
+    /// Scalar DOFs (= mesh nodes).
+    pub n_dof: usize,
+}
+
+/// `geode self-heating` report (`kind = "self_heating"`, additive in v1,
+/// issue #1804).
+///
+/// **Read `termination` first.** The process exits `0` and writes this
+/// report with `status: "ok"` for all three Picard outcomes; a caller that
+/// treats `not_converged` and `runaway` as errors must check
+/// `termination`. Everything is SI (mesh converted to metres).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct SelfHeatingReport {
+    /// Provenance (flattened).
+    #[serde(flatten)]
+    pub provenance: Provenance,
+    /// Always `"self_heating"`.
+    #[schemars(extend("const" = "self_heating"))]
+    pub kind: &'static str,
+    /// Always `"ok"` (failures produce an [`ErrorReport`]).
+    #[schemars(extend("const" = "ok"))]
+    pub status: &'static str,
+    /// Mesh summary.
+    pub mesh: MeshSummary,
+    /// Volume regions.
+    pub regions: Vec<HeatRegionSummary>,
+    /// The self-heating settings.
+    pub self_heating: SelfHeatingSettingsSummary,
+    /// How the Picard loop ended: `"converged"` (`max|ΔT|` fell below
+    /// `tol_k`; the temperatures are the fixed point), `"not_converged"`
+    /// (`max_iter` reached; the temperatures are the last iterate, not a
+    /// fixed point) or `"runaway"` (the update grew for
+    /// `runaway_growth_iters` consecutive iterations, or `T` / `σ` / `k`
+    /// became non-finite or `T` exceeded `t_max_k`; the temperatures are
+    /// the last finite iterate and must not be used as a solution).
+    pub termination: &'static str,
+    /// Picard iterations performed (a runaway detected on the first
+    /// iteration may report `0` or `1`).
+    pub iterations: usize,
+    /// `max|ΔT|` (K) of each completed iteration.
+    pub update_history_k: Vec<f64>,
+    /// Last nodal temperature (K), one entry per mesh node in the mesh
+    /// file's node order. Always present; on `runaway` / `not_converged`
+    /// it is the last finite iterate (the initial temperature field if
+    /// no iteration finished — check `has_thermal_solution`).
+    pub temperature_k: Vec<f64>,
+    /// `true` if at least one full conduction + heat solve finished, so
+    /// the power / energy / current fields below are populated; `false`
+    /// when the first iteration ended before a heat solve (then
+    /// `temperature_k` is only the initial field).
+    pub has_thermal_solution: bool,
+    /// Largest nodal temperature (K) of `temperature_k`.
+    pub peak_temperature_k: f64,
+    /// Joule heat generated `Σ q V` of the last heat solve (W); `null`
+    /// without a thermal solution.
+    pub source_power_w: Option<f64>,
+    /// Heat leaving through the fixed-temperature surfaces (W) of the last
+    /// heat solve; `null` without a thermal solution.
+    pub boundary_power_w: Option<f64>,
+    /// Energy-balance mismatch of the last heat solve; `null` without a
+    /// thermal solution.
+    pub energy_rel_mismatch: Option<f64>,
+    /// Current (A) entering the network at each terminal in the last
+    /// conduction solve; `null` without a thermal solution.
+    pub terminal_current_a: Option<Vec<f64>>,
+    /// Solver statistics.
+    pub solver: HeatSolverStats,
 }

@@ -71,16 +71,48 @@
 //!   quantity here is the minimal junction-energy ratio
 //!   [`ModeReport::participation`] used for mode identification.
 //!
-//! # Opt-in rank-1 port-voltage shunt (issue #1044)
+//! # Junction port models: `S_Γ` (default) and A2 (opt-in)
 //!
-//! [`LumpedPortVoltageShunt`] replaces `S_Γ` by the rank-1 form
-//! `K_port = (1/L̃) b bᵀ`, `M_port = C̃ b bᵀ`, with `b` the uniform
-//! port-voltage functional. It is selected per solve with
-//! [`JunctionPortModel::PortVoltage`] through
-//! [`solve_transmon_eigenmodes_full_with_port_model`] (ungauged) and
+//! Two junction port models are available. The choice is a ruling
+//! (issue #1046, operator decision r7-q32): **`S_Γ` stays the default**
+//! for eigen and driven solves, and A2 stays opt-in.
+//!
+//! | model | selected by | operator | matches Palace |
+//! |-------|-------------|----------|----------------|
+//! | `S_Γ` (default) | [`JunctionPortModel::DistributedSurface`] | distributed surface term `K_port = (ℓ/(w L̃)) S_Γ`, `M_port = (C̃ ℓ/w) S_Γ` ([`LumpedReactiveShunt`]) | yes: `lumpedportoperator.cpp` (`AddStiffnessBdrCoefficients` / `AddMassBdrCoefficients`, Palace `fba6a5b`) |
+//! | A2 (opt-in) | [`JunctionPortModel::PortVoltage`] | rank-1 port-voltage shunt `K_port = (1/L̃) b bᵀ`, `M_port = C̃ b bᵀ` ([`LumpedPortVoltageShunt`]), `b` the uniform port-voltage functional | no, by design |
+//!
+//! ## When to choose which
+//!
+//! - **Use the default `S_Γ`** for any like-for-like comparison with
+//!   Palace (Epics #193, #202, #476). Its spectrum equals Palace's,
+//!   including the zero-voltage patch modes.
+//! - **Use A2** when the physical junction modes are the goal and the
+//!   port-sheet artifacts are in the way. `S_Γ` distributes the junction
+//!   over the whole port sheet, so the sheet has an internal LC resonance
+//!   that carries no port voltage (the 17.49 GHz mode on the committed
+//!   transmon fixture, Palace port EPR `2.49e-8`). A2 couples the junction
+//!   only through the port voltage and so removes those zero-voltage patch
+//!   modes. An A2 spectrum therefore differs from Palace's by exactly those
+//!   modes; the physical modes (the qubit at 3.4528 GHz) agree.
+//!
+//! ## How to enable A2
+//!
+//! A2 is selected per solve, never globally. Pass
+//! [`JunctionPortModel::PortVoltage`] with the port direction `e_hat`
+//! (the fixture's `TransmonPort::e_hat`) to
+//! [`solve_transmon_eigenmodes_full_with_port_model`] (ungauged) or
 //! [`crate::eigen::projection::solve_transmon_eigenmodes_projected_with_port_model`]
-//! (bulk projector, exact under A2). The default stays the distributed
-//! [`LumpedReactiveShunt`].
+//! (bulk projector, exact under A2). The solves without `_with_port_model`
+//! in the name, and `JunctionPortModel::default()`, use `S_Γ`.
+//!
+//! The driven [`crate::driven::ports::LumpedPort`] likewise keeps `S_Γ`
+//! for the resistive `R` term (Palace parity) and uses the rank-1 flux for
+//! excitation and readout. Existing `LumpedReactiveShunt` call sites and
+//! their committed baselines are unchanged.
+//!
+//! Any geode-versus-Palace table must state the port model per row; see
+//! `docs/research/geode-vs-palace-comparison.md`.
 
 use faer::sparse::{SparseColMat, Triplet};
 
@@ -92,6 +124,7 @@ use crate::eigen::dense::EigenPair;
 use crate::eigen::gauge::TreeCotreeGauge;
 use crate::eigen::lanczos::{InnerSolver, SparseShiftInvertLanczos};
 use crate::mesh::TetMesh;
+use crate::sparse_ops::quad_form;
 
 /// Vacuum permeability `μ₀` (H/m), SI.
 pub const MU0_SI: f64 = 4.0 * std::f64::consts::PI * 1e-7;
@@ -541,7 +574,7 @@ pub struct TransmonMode {
 /// column is Dirichlet are dropped (the standard interior reduction). The
 /// `extra` triplets (K_port/M_port over global edge indices) are reindexed
 /// the same way and summed by faer's `try_new_from_triplets`.
-fn assemble_reduced_real(
+pub(crate) fn assemble_reduced_real(
     pattern_rows: &[u32],
     pattern_cols: &[u32],
     vals: &[f64],
@@ -705,6 +738,72 @@ fn ungauged_interior_reindex(
     Ok((interior_index, dim))
 }
 
+/// The reduced real transmon system shared by the ungauged and projected
+/// entry points.
+///
+/// Built by [`reduced_transmon_system`]; the fields are the plain PEC
+/// interior reindex (`interior_index`, `dim`) and the reduced `K + K_port`,
+/// `M + M_port` and `K_port` operators over those DOFs.
+pub(crate) struct ReducedTransmonSystem {
+    pub(crate) interior_index: Vec<Option<usize>>,
+    pub(crate) dim: usize,
+    pub(crate) k_red: SparseColMat<usize, f64>,
+    pub(crate) m_red: SparseColMat<usize, f64>,
+    pub(crate) k_port_red: SparseColMat<usize, f64>,
+}
+
+/// Plain PEC interior reindex ([`ungauged_interior_reindex`]) plus the reduced
+/// `K + K_port`, `M + M_port` and `K_port` under `port_model` — the single
+/// reduction the ungauged and projected transmon paths share.
+///
+/// Every caller that needs this preamble must go through here: the doc comment
+/// on [`assemble_reduced_real`] requires the projected and ungauged paths to
+/// agree bit-for-bit, and routing them through one body makes that structural
+/// rather than a property of hand-copied blocks happening to match.
+///
+/// # Errors
+///
+/// Propagates [`EigenError`] when the PEC reduction leaves no interior DOFs,
+/// or from either reduced assembly.
+pub(crate) fn reduced_transmon_system(
+    pencil: &TransmonPencil<'_>,
+    port_model: JunctionPortModel,
+) -> Result<ReducedTransmonSystem, EigenError> {
+    let (interior_index, dim) = ungauged_interior_reindex(pencil)?;
+
+    let pattern = pencil.scatter.pattern();
+    assert_eq!(pencil.k_vals.len(), pattern.nnz(), "k_vals length mismatch");
+    assert_eq!(pencil.m_vals.len(), pattern.nnz(), "m_vals length mismatch");
+
+    let (k_port, m_port) = port_model.port_triplets(&pencil.shunt, pencil.mesh, pencil.edges);
+
+    let k_red = assemble_reduced_real(
+        &pattern.rows,
+        &pattern.cols,
+        pencil.k_vals,
+        &k_port,
+        &interior_index,
+        dim,
+    )?;
+    let m_red = assemble_reduced_real(
+        &pattern.rows,
+        &pattern.cols,
+        pencil.m_vals,
+        &m_port,
+        &interior_index,
+        dim,
+    )?;
+    let k_port_red = assemble_reduced_real(&[], &[], &[], &k_port, &interior_index, dim)?;
+
+    Ok(ReducedTransmonSystem {
+        interior_index,
+        dim,
+        k_red,
+        m_red,
+        k_port_red,
+    })
+}
+
 /// [`solve_transmon_eigenmodes_with_inner`] returning the full
 /// [`TransmonMode`]s — the mode reports **and** the reduced M-normalized
 /// eigenvectors — through the ungauged PEC-interior reduction.
@@ -834,10 +933,15 @@ pub fn solve_transmon_eigenmodes_full_with_port_model(
 /// ungauged [`solve_transmon_eigenmodes`] remains the committed benchmark
 /// path.
 ///
+/// This is a test-support entry point that pins a superseded negative
+/// result and is hidden from the rendered docs; the physical path is
+/// [`crate::eigen::projection::solve_transmon_eigenmodes_projected`].
+///
 /// # Errors
 ///
 /// Propagates [`EigenError`] from the reduced assembly or the Lanczos
 /// solve; errors if the gauge leaves no cotree DOFs.
+#[doc(hidden)]
 pub fn solve_transmon_eigenmodes_gauged(
     pencil: &TransmonPencil<'_>,
     sigma: f64,
@@ -1121,68 +1225,23 @@ fn matrix_free_inner_iters_impl(
     three_space: bool,
     inner: InnerSolver,
 ) -> Result<(Vec<ModeReport>, usize), EigenError> {
-    let n_edges = pencil.edges.len();
-    assert_eq!(
-        pencil.interior_mask.len(),
-        n_edges,
-        "interior mask length must equal edge count"
-    );
-
-    // Plain PEC interior reindex (identical to the ungauged path).
-    let mut interior_index = vec![None; n_edges];
-    let mut dim = 0usize;
-    for (e, &keep) in pencil.interior_mask.iter().enumerate() {
-        if keep {
-            interior_index[e] = Some(dim);
-            dim += 1;
-        }
-    }
-    if dim == 0 {
-        return Err(EigenError::FaerGevd(
-            "no interior DOFs after PEC reduction".into(),
-        ));
-    }
-
-    let pattern = pencil.scatter.pattern();
-    assert_eq!(pencil.k_vals.len(), pattern.nnz(), "k_vals length mismatch");
-    assert_eq!(pencil.m_vals.len(), pattern.nnz(), "m_vals length mismatch");
-
-    let k_port = pencil.shunt.k_port_triplets(pencil.mesh, pencil.edges);
-    let m_port = pencil.shunt.m_port_triplets(pencil.mesh, pencil.edges);
-
-    let k_red = assemble_reduced_real(
-        &pattern.rows,
-        &pattern.cols,
-        pencil.k_vals,
-        &k_port,
-        &interior_index,
-        dim,
-    )?;
-    let m_red = assemble_reduced_real(
-        &pattern.rows,
-        &pattern.cols,
-        pencil.m_vals,
-        &m_port,
-        &interior_index,
-        dim,
-    )?;
-    let k_port_red = assemble_reduced_real(&[], &[], &[], &k_port, &interior_index, dim)?;
+    let sys = reduced_transmon_system(pencil, JunctionPortModel::DistributedSurface)?;
 
     // G = d⁰_interior — the AMS auxiliary-space prolongation. Only consumed by
     // the AMS preconditioner; the Jacobi path ignores it.
     let mut gradient = crate::eigen::projection::InteriorGradient::build(
         pencil.edges,
         pencil.interior_mask,
-        &interior_index,
+        &sys.interior_index,
         pencil.mesh.n_nodes(),
-        dim,
+        sys.dim,
     );
     if three_space {
         // Per-reduced-edge-row edge vectors d_e = p_b − p_a (edges[e] = [a,b],
         // the same −1@a/+1@b orientation G encodes) — the geometry the
         // vector-nodal Π interpolation needs (issue #550).
-        let mut edge_vectors = vec![[0.0_f64; 3]; dim];
-        for (e, &row) in interior_index.iter().enumerate() {
+        let mut edge_vectors = vec![[0.0_f64; 3]; sys.dim];
+        for (e, &row) in sys.interior_index.iter().enumerate() {
             if let Some(row) = row {
                 let [a, b] = pencil.edges[e];
                 let pa = pencil.mesh.nodes[a as usize];
@@ -1201,8 +1260,8 @@ fn matrix_free_inner_iters_impl(
         precond,
     };
     let (pairs, inner_iters) = solver.smallest_eigenpairs_inner_iters(
-        k_red.as_ref(),
-        m_red.as_ref(),
+        sys.k_red.as_ref(),
+        sys.m_red.as_ref(),
         n_modes,
         Some(&gradient),
     )?;
@@ -1212,7 +1271,7 @@ fn matrix_free_inner_iters_impl(
         .map(|pair| ModeReport {
             lambda: pair.lambda,
             frequency_hz: frequency_hz_from_lambda(pair.lambda, m_per_unit),
-            participation: junction_participation(&k_red, &k_port_red, &pair.vector),
+            participation: junction_participation(&sys.k_red, &sys.k_port_red, &pair.vector),
         })
         .collect();
     Ok((modes, inner_iters))
@@ -1223,35 +1282,17 @@ fn matrix_free_inner_iters_impl(
 /// Both quadratic forms are evaluated on the reduced interior-DOF vector.
 /// Clamped to `[0, 1]` against rounding noise. Returns `0` if the
 /// denominator is non-positive (degenerate).
-fn junction_participation(
+pub(crate) fn junction_participation(
     k_total: &SparseColMat<usize, f64>,
     k_port: &SparseColMat<usize, f64>,
     x: &[f64],
 ) -> f64 {
-    let num = quad_form(k_port, x);
-    let den = quad_form(k_total, x);
+    let num = quad_form(k_port.as_ref(), x);
+    let den = quad_form(k_total.as_ref(), x);
     if den <= 0.0 {
         return 0.0;
     }
     (num / den).clamp(0.0, 1.0)
-}
-
-/// Quadratic form `xᵀ A x` for a CSC sparse matrix.
-fn quad_form(a: &SparseColMat<usize, f64>, x: &[f64]) -> f64 {
-    let col_ptr = a.col_ptr();
-    let row_idx = a.row_idx();
-    let val = a.val();
-    let mut acc = 0.0;
-    for j in 0..a.ncols() {
-        let xj = x[j];
-        if xj == 0.0 {
-            continue;
-        }
-        for k in col_ptr[j]..col_ptr[j + 1] {
-            acc += x[row_idx[k]] * val[k] * xj;
-        }
-    }
-    acc
 }
 
 #[cfg(test)]

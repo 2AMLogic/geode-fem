@@ -21,6 +21,8 @@
 //!   geometry too; the uncapped support of the committed re-based runs drags
 //!   the `+y` edge, and the resulting re-base drift is pinned.
 
+mod common;
+use common::repo_root as repo;
 use std::path::PathBuf;
 
 use geode_core::mesh::patch::{
@@ -112,16 +114,8 @@ fn copper_morph_with(fixture: &PatchFixture, air: AirMotion) -> (ChartMorph, Con
 
 /// xorshift64* in [-1, 1).
 fn rand_vec(seed: u64, n: usize, amp: f64) -> Vec<f64> {
-    let mut st = seed;
-    (0..n)
-        .map(|_| {
-            st ^= st >> 12;
-            st ^= st << 25;
-            st ^= st >> 27;
-            let v = st.wrapping_mul(0x2545_F491_4F6C_DD1D);
-            amp * (2.0 * ((v >> 11) as f64 / (1u64 << 53) as f64) - 1.0)
-        })
-        .collect()
+    let mut rng = geode_util::rng::Xorshift64Star(seed);
+    (0..n).map(|_| amp * rng.next_signed()).collect()
 }
 
 fn port_nodes(fixture: &PatchFixture) -> Vec<u32> {
@@ -426,10 +420,6 @@ fn feed_dofs_move_only_the_probe() {
 // Artifact pins (benchmarks/patch_antenna_conformal/copper/).
 // ─────────────────────────────────────────────────────────────────────────
 
-fn repo() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 fn copper_dir() -> PathBuf {
     repo().join("benchmarks/patch_antenna_conformal/copper")
 }
@@ -438,7 +428,8 @@ fn load(rel: &str) -> toml::Value {
     let p = copper_dir().join(rel);
     std::fs::read_to_string(&p)
         .unwrap_or_else(|e| panic!("read {}: {e}", p.display()))
-        .parse()
+        .parse::<toml::Table>()
+        .map(toml::Value::Table)
         .unwrap_or_else(|e| panic!("parse {}: {e}", p.display()))
 }
 
@@ -578,7 +569,12 @@ fn tomls(sub: &str) -> Vec<(String, toml::Value)> {
         .filter(|p| p.file_stem().unwrap() != "g2_summary")
         .map(|p| {
             let stem = p.file_stem().unwrap().to_string_lossy().into_owned();
-            let v = std::fs::read_to_string(&p).unwrap().parse().unwrap();
+            let v = toml::Value::Table(
+                std::fs::read_to_string(&p)
+                    .unwrap()
+                    .parse::<toml::Table>()
+                    .unwrap(),
+            );
             (stem, v)
         })
         .collect();

@@ -123,7 +123,7 @@ per-repo list extends the roster and neither can remove the other. The
 association, Apps and self rules are unchanged.
 
 - Source: `fleet/admins.json` in the store named by `fleet.repo` /
-  `LOOM_FLEET_REPO` (proposed contract; fleet-gitops publishes it).
+  `LOOM_FLEET_REPO` (proposed contract; the fleet state store publishes it).
 - Cache: resolved once per process per store and kept for
   `forge.fleetAdminsTtlSecs` (default 300). A stale on-disk snapshot is served
   only while younger than 24h, else the roster is unavailable.
@@ -166,7 +166,7 @@ unavailable:
 
 | Reader | Markers / phrases | Filter unavailable |
 |---|---|---|
-| `claim-staleness.sh` | `loom:claim-activity`, `loom:standdown` | `unknown` (never stomp) |
+| `claim-staleness.sh` | `loom:claim-activity`, `loom:standdown`, `loom:reclaim` (#15044) | `unknown` (never stomp) |
 | `sweep-lease-fence.sh` | `loom:lease`, `loom:lease-yield` | fails open, as on an unreadable listing |
 | `sweep-lease-publish.sh` | same | publishes anyway, as on an unreadable listing |
 | `sweep-lease-renew.sh` | same | exit 1, nothing patched |

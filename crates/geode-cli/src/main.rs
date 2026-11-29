@@ -9,8 +9,14 @@
 //! geode extract <spec.json|spec.toml> [-o report.json] [--threads N] [--backend ndarray] [--outdir DIR]
 //!                   [--touchstone PATH] [--jobs N] [--progress]
 //! geode capacitance <spec.json|spec.toml> [-o report.json] [--threads N] [--spice PATH [--spice-ret-pin]]
+//! geode conduction <spec.json|spec.toml> [-o report.json] [--threads N] [--outdir DIR]
+//! geode eqs <spec.json|spec.toml> [-o report.json] [--threads N]
+//! geode thermal <spec.json|spec.toml> [-o report.json] [--threads N]
+//! geode self-heating <spec.json|spec.toml> [-o report.json] [--threads N]
 //! geode inductance <spec.json|spec.toml> [-o report.json] [--threads N]
 //!                   [--spice PATH [--spice-ret-pin] [--spice-positive-k]]
+//! geode optimize <spec.json|spec.toml> [-o report.json] [--outdir DIR] [--resume CHECKPOINT]
+//!                   [--threads N] [--backend ndarray] [--jobs N]
 //! geode mesh   <layout.json|layout.toml> [--analysis driven|capacitance|inductance] [--mesh-out mesh.msh] [--spec-out spec.json] [--gmsh PATH] [-o report.json]
 //! geode schema spec|report|layout [-o schema.json]   # JSON Schema (draft 2020-12)
 //! geode --version   # "geode <crate-version> (<git-sha>[-dirty])"
@@ -29,17 +35,23 @@
 
 mod adaptive;
 mod backend;
+mod bloch;
 mod capacitance;
 mod check;
+mod conduction;
+mod dataset;
 mod dispersion;
 mod driven;
 mod eigen;
+mod eqs;
 mod error;
 mod export;
 mod extract;
+mod floquet;
 mod hybrid;
 mod inductance;
 mod mesh_cmd;
+mod optimize;
 mod port_solves;
 mod problem;
 mod progress;
@@ -49,6 +61,7 @@ mod schema;
 mod sensitivity;
 mod spec;
 mod spice;
+mod thermal;
 mod touchstone;
 
 /// The integration tests' Gmsh writer, for the in-process tests (#952).
@@ -63,7 +76,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
-use geode_app::{App, Verbosity};
+use geode_app::App;
 use geode_core::eigen::parallel::{NUM_THREADS_ENV, ParallelismGuard};
 use serde::Serialize;
 
@@ -80,9 +93,6 @@ const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("GEODE_GIT_S
 struct Cli {
     #[command(subcommand)]
     command: Command,
-
-    #[command(flatten)]
-    verbose: Verbosity,
 }
 
 #[derive(Subcommand)]
@@ -114,6 +124,46 @@ enum Command {
     /// `inductance` section, `boundary_conditions.pec`, and no ports or
     /// frequencies.
     Inductance(InductanceArgs),
+    /// DC terminal conductance matrix (S) between named terminal surfaces:
+    /// one conduction solve (`div(sigma grad phi) = 0`, per-region
+    /// `conductivity_s_m`, insulating elsewhere) per terminal at 1 V with
+    /// every other terminal at 0 V; optional per-terminal series `r_ext`.
+    /// The reported currents / power are for the first terminal at 1 V,
+    /// the rest at 0 V. Needs a spec with a `conduction` section and no
+    /// ports or frequencies.
+    Conduction(ConductionArgs),
+    /// Steady heat conduction `div(k grad T) = -q` (P1, per-region
+    /// `thermal.regions[].conductivity_w_m_k` / `source_w_m3`) with
+    /// fixed-temperature surfaces and adiabatic elsewhere. Reports nodal
+    /// temperatures (K), the generated power and the heat leaving through
+    /// the fixed surfaces (W). Needs a spec with a `thermal` section and no
+    /// `materials`, ports or frequencies.
+    Thermal(StaticArgs),
+    /// Electro-thermal Joule self-heating: a relaxed Picard iteration
+    /// between the DC conduction solve and the steady heat solve with
+    /// `sigma(T) = sigma_ref / (1 + alpha (T - T_ref))`. The report's
+    /// `termination` is `converged`, `not_converged` or `runaway`; the exit
+    /// status is 0 for all three. Needs a spec with a `self_heating` section
+    /// and no `materials`, ports or frequencies.
+    #[command(name = "self-heating")]
+    SelfHeating(StaticArgs),
+    /// Electro-quasi-static solve (`div(sigma grad phi + d/dt(eps grad phi))
+    /// = 0`) between named terminals with optional floating conductors:
+    /// either a transient under per-terminal waveforms (step / pulse /
+    /// piecewise-linear; terminal currents split into conduction and
+    /// displacement, floating potentials, region-mean E, delivered energy)
+    /// or the small-signal admittance `Y = G + jwC` per frequency. Needs a
+    /// spec with an `eqs` section (exactly one of `transient` /
+    /// `frequencies`), materials with `eps_r` and `conductivity_s_m`, and
+    /// no ports.
+    Eqs(StaticArgs),
+    /// Gradient-based design loop (L-BFGS-B, or MMA with constraints) over
+    /// the spec's `optimize` section: design variables, a weighted objective
+    /// and constraints on the `sensitivity` section's parameters and
+    /// observables. Writes a JSONL history, a resumable checkpoint and the
+    /// best-so-far spec and mesh, and ends with the Phase 5a gradient
+    /// self-check at the best design. Needs a driven spec.
+    Optimize(OptimizeArgs),
     /// Layout (2-D rectilinear polygons + layer stack, JSON/TOML) → tagged
     /// Gmsh mesh + starter problem spec, via the external `gmsh` binary.
     Mesh(mesh_cmd::MeshArgs),
@@ -133,6 +183,35 @@ struct CheckArgs {
     output: Option<PathBuf>,
 }
 
+/// `geode optimize` arguments.
+#[derive(Args)]
+struct OptimizeArgs {
+    /// Problem spec with an `optimize` section (`.toml` → TOML, else JSON).
+    spec: PathBuf,
+    /// Write the JSON report here instead of stdout.
+    #[arg(short = 'o', long = "output", value_name = "PATH")]
+    output: Option<PathBuf>,
+    /// Directory for `history.jsonl`, `checkpoint.json`, `best_spec.json`
+    /// and `best_mesh.msh` (created if missing; same-named files are
+    /// overwritten). Default: the directory of `-o`, else `./geode-optimize`.
+    #[arg(long, value_name = "DIR")]
+    outdir: Option<PathBuf>,
+    /// Continue from a checkpoint written by an earlier run of this spec
+    /// (the run's `checkpoint.json`). A resumed run reproduces the
+    /// uninterrupted one bit for bit.
+    #[arg(long, value_name = "CHECKPOINT")]
+    resume: Option<PathBuf>,
+    /// Confirm the compute backend (see `geode driven --backend`).
+    #[arg(long, value_enum, value_name = "BACKEND")]
+    backend: Option<BackendChoice>,
+    /// Cap worker threads (sets `GEODE_NUM_THREADS`).
+    #[arg(long, value_name = "N")]
+    threads: Option<NonZeroUsize>,
+    /// Concurrent frequencies of the final FD check's forward sweeps.
+    #[arg(long, value_name = "N")]
+    jobs: Option<NonZeroUsize>,
+}
+
 #[derive(Args)]
 struct StaticArgs {
     /// Problem spec (`.toml` → TOML, anything else → JSON).
@@ -144,6 +223,71 @@ struct StaticArgs {
     /// `GEODE_NUM_THREADS`). Default: the library defaults.
     #[arg(long, value_name = "N")]
     threads: Option<NonZeroUsize>,
+}
+
+/// `geode conduction` arguments: the shared static-solve arguments plus
+/// `--outdir` for the per-element field export and the optional
+/// `--window-edge-m` group for the windowed peak averages.
+#[derive(Args)]
+struct ConductionArgs {
+    #[command(flatten)]
+    base: StaticArgs,
+    /// Write the per-element `J` / Joule density / sigma cell-data `.vtu`
+    /// (`conduction_fields.vtu`) here (created if missing; an existing
+    /// file of that name is overwritten). The report's `fields_file`
+    /// references it. Default: nothing is written.
+    #[arg(long, value_name = "DIR")]
+    outdir: Option<PathBuf>,
+    /// Edge (m) of the cubic averaging window for the windowed peak
+    /// observable (issue #1496): the report adds `windowed_peaks` — the
+    /// box averages `|<J>|`, `<|J|>`, `sqrt(<|J|²>)` and `<σ|∇φ|²>` over
+    /// candidate windows centred on the conducting tets, each with its
+    /// location, conducting volume fraction and ratio to the two
+    /// `--*-ref` densities. The window is physical and stays fixed across
+    /// mesh refinements. Requires `--j-ref-a-m2` and `--joule-ref-w-m3`.
+    #[arg(
+        long,
+        value_name = "M",
+        requires = "j_ref_a_m2",
+        requires = "joule_ref_w_m3",
+        value_parser = positive_f64
+    )]
+    window_edge_m: Option<f64>,
+    /// Reference current density (A/m²) the windowed current-density
+    /// peaks are reported against (dimensionless `reference_ratio`).
+    /// Requires `--window-edge-m` and `--joule-ref-w-m3`.
+    #[arg(
+        long,
+        value_name = "A/M2",
+        requires = "window_edge_m",
+        requires = "joule_ref_w_m3",
+        value_parser = positive_f64
+    )]
+    j_ref_a_m2: Option<f64>,
+    /// Reference Joule density (W/m³) the windowed Joule peak is reported
+    /// against (dimensionless `reference_ratio`). Requires
+    /// `--window-edge-m` and `--j-ref-a-m2`.
+    #[arg(
+        long,
+        value_name = "W/M3",
+        requires = "window_edge_m",
+        requires = "j_ref_a_m2",
+        value_parser = positive_f64
+    )]
+    joule_ref_w_m3: Option<f64>,
+}
+
+/// Positive, finite `f64` value parser (shared by the windowed-peak
+/// arguments).
+fn positive_f64(s: &str) -> Result<f64, String> {
+    let v: f64 = s
+        .parse()
+        .map_err(|e| format!("`{s}` is not a number: {e}"))?;
+    if v.is_finite() && v > 0.0 {
+        Ok(v)
+    } else {
+        Err(format!("must be finite and > 0, got {v}"))
+    }
 }
 
 /// `geode capacitance` arguments: the shared static-solve arguments plus
@@ -232,6 +376,16 @@ struct RunArgs {
     /// specs and for eigen.
     #[arg(long, value_name = "PATH")]
     touchstone: Option<PathBuf>,
+    /// driven / eigen with a `sensitivity` section: also write one
+    /// gradient-labelled dataset sample (Zarr v2 directory store: mesh,
+    /// parameters, edge-DOF and cell-centre field, observables, gradients
+    /// of every observable w.r.t. every parameter, provenance) to DIR
+    /// (created if missing; same-named files are overwritten). Layout:
+    /// docs/dataset-schema.md. Rejected before solving without a
+    /// `sensitivity` section, for wave-port or adaptive-sweep driven specs
+    /// and for extract. Without this flag nothing extra is written.
+    #[arg(long, value_name = "DIR")]
+    dataset: Option<PathBuf>,
 }
 
 /// `geode driven` / `geode extract` arguments: the shared run arguments
@@ -376,7 +530,8 @@ impl App for Cli {
                 let _par = threads.map(apply_thread_cap);
                 let result = backend::confirm(a.backend).and_then(|()| {
                     let (out, ts) = (a.outdir.as_deref(), a.touchstone.as_deref());
-                    driven::run(&a.spec, prov.clone(), out, ts, opts, check_gradient)
+                    let ds = a.dataset.as_deref();
+                    driven::run(&a.spec, prov.clone(), out, ts, opts, check_gradient, ds)
                 });
                 finish("driven", prov, a.output.as_deref(), result)
             }
@@ -391,8 +546,14 @@ impl App for Cli {
                     )),
                     None => backend::confirm(a.backend),
                 };
-                let result =
-                    result.and_then(|()| eigen::run(&a.spec, prov.clone(), a.outdir.as_deref()));
+                let result = result.and_then(|()| {
+                    eigen::run(
+                        &a.spec,
+                        prov.clone(),
+                        a.outdir.as_deref(),
+                        a.dataset.as_deref(),
+                    )
+                });
                 finish("eigen", prov, a.output.as_deref(), result)
             }
             Command::Extract(sa) => {
@@ -402,6 +563,11 @@ impl App for Cli {
                 let prov = Self::provenance(&a.spec, threads);
                 let _par = threads.map(apply_thread_cap);
                 let result = backend::confirm(a.backend).and_then(|()| {
+                    if a.dataset.is_some() {
+                        return Err(CliError::InvalidSpec(
+                            "--dataset is supported by geode driven and geode eigen only".into(),
+                        ));
+                    }
                     let (out, ts) = (a.outdir.as_deref(), a.touchstone.as_deref());
                     extract::run(&a.spec, prov.clone(), out, ts, opts)
                 });
@@ -422,6 +588,50 @@ impl App for Cli {
                 let result = capacitance::run(&a.spec, prov.clone(), spice.as_deref(), opts);
                 finish("capacitance", prov, a.output.as_deref(), result)
             }
+            Command::Conduction(ConductionArgs {
+                base: a,
+                outdir,
+                window_edge_m,
+                j_ref_a_m2,
+                joule_ref_w_m3,
+            }) => {
+                let threads = a.threads.map(NonZeroUsize::get);
+                let prov = Self::provenance(&a.spec, threads);
+                let _par = threads.map(apply_thread_cap);
+                let window = match (window_edge_m, j_ref_a_m2, joule_ref_w_m3) {
+                    (Some(edge_m), Some(j_ref_a_m2), Some(joule_ref_w_m3)) => {
+                        Some(conduction::WindowOpts {
+                            edge_m,
+                            j_ref_a_m2,
+                            joule_ref_w_m3,
+                        })
+                    }
+                    _ => None,
+                };
+                let result = conduction::run(&a.spec, prov.clone(), outdir.as_deref(), window);
+                finish("conduction", prov, a.output.as_deref(), result)
+            }
+            Command::Thermal(a) => {
+                let threads = a.threads.map(NonZeroUsize::get);
+                let prov = Self::provenance(&a.spec, threads);
+                let _par = threads.map(apply_thread_cap);
+                let result = thermal::run(&a.spec, prov.clone());
+                finish("thermal", prov, a.output.as_deref(), result)
+            }
+            Command::SelfHeating(a) => {
+                let threads = a.threads.map(NonZeroUsize::get);
+                let prov = Self::provenance(&a.spec, threads);
+                let _par = threads.map(apply_thread_cap);
+                let result = thermal::run_self_heating(&a.spec, prov.clone());
+                finish("self-heating", prov, a.output.as_deref(), result)
+            }
+            Command::Eqs(a) => {
+                let threads = a.threads.map(NonZeroUsize::get);
+                let prov = Self::provenance(&a.spec, threads);
+                let _par = threads.map(apply_thread_cap);
+                let result = eqs::run(&a.spec, prov.clone());
+                finish("eqs", prov, a.output.as_deref(), result)
+            }
             Command::Inductance(InductanceArgs {
                 base: a,
                 spice,
@@ -438,13 +648,26 @@ impl App for Cli {
                 let result = inductance::run(&a.spec, prov.clone(), spice.as_deref(), opts);
                 finish("inductance", prov, a.output.as_deref(), result)
             }
+            Command::Optimize(a) => {
+                let threads = a.threads.map(NonZeroUsize::get);
+                let prov = Self::provenance(&a.spec, threads);
+                let _par = threads.map(apply_thread_cap);
+                let jobs = a.jobs.map_or(1, NonZeroUsize::get);
+                let result = backend::confirm(a.backend).and_then(|()| {
+                    optimize::run(
+                        &a.spec,
+                        prov.clone(),
+                        a.outdir.as_deref(),
+                        a.output.as_deref(),
+                        a.resume.as_deref(),
+                        jobs,
+                    )
+                });
+                finish("optimize", prov, a.output.as_deref(), result)
+            }
             Command::Mesh(a) => mesh_cmd::dispatch(a),
             Command::Schema(a) => schema::run(a),
         }
-    }
-
-    fn verbosity(&self) -> Verbosity {
-        self.verbose
     }
 }
 

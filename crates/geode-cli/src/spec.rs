@@ -147,6 +147,25 @@ pub struct ProblemSpec {
     /// inductance`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inductance: Option<InductanceSpec>,
+    /// Steady DC current-conduction settings (additive in v1, issue #1479).
+    /// Its presence makes this a **conduction spec** (for `geode
+    /// conduction`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conduction: Option<ConductionSpec>,
+    /// Electro-quasi-static transient / admittance settings (additive in
+    /// v1, issue #1494). Its presence makes this an **eqs spec** (for
+    /// `geode eqs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eqs: Option<EqsSpec>,
+    /// Steady heat-conduction settings (additive in v1, issue #1804). Its
+    /// presence makes this a **thermal spec** (for `geode thermal`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thermal: Option<ThermalSpec>,
+    /// Electro-thermal (Joule) self-heating settings (additive in v1, issue
+    /// #1804). Its presence makes this a **self-heating spec** (for `geode
+    /// self-heating`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_heating: Option<SelfHeatingSpec>,
     /// Design sensitivities of the analysis's observable (additive in v1,
     /// issues #707 / #739 / #883). Not an analysis section: it rides on a
     /// `capacitance` (two-terminal), `inductance`, lossless `eigen` or
@@ -155,6 +174,22 @@ pub struct ProblemSpec {
     /// `sensitivities` block to that report. Extract specs reject it in v1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sensitivity: Option<SensitivitySpec>,
+    /// Gradient-based design loop for `geode optimize` (additive in v1,
+    /// Epic #841 Phase 6b, issue #1261). Not an analysis section: it rides
+    /// on a `driven` spec whose `sensitivity` section (N-port observables)
+    /// defines the design parameters and observables it references by name.
+    /// The other subcommands ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optimize: Option<OptimizeSpec>,
+    /// Nédélec element order of the H(curl) space (additive in v1, issue
+    /// #1265, Epic #836 Phase 5a): `1` (default, lowest-order edge
+    /// elements) or `2` (second-order, `2·n_edges + 2·n_faces` DOFs).
+    /// Order 2 is supported by lossless / lossy `eigen` specs and by `driven`
+    /// specs with lumped ports, a direct solver and a dense sweep; every
+    /// other combination is rejected with `invalid_spec` naming the feature
+    /// (never solved at order 1 and reported as order 2).
+    #[serde(default, skip_serializing_if = "ElementOrderSpec::is_default")]
+    pub element_order: ElementOrderSpec,
     /// Adaptive mesh refinement (additive in v1, issue #1267, Epic #835
     /// Phase 6): solve → estimate → mark → bisect until `target_error`,
     /// then run the normal analysis on the refined mesh. `driven` (lumped
@@ -162,6 +197,372 @@ pub struct ProblemSpec {
     /// `sweep.adaptive`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adaptive_mesh: Option<AdaptiveMeshSpec>,
+    /// The two Floquet ports (the open faces) of a periodic driven unit
+    /// cell (additive in v1, Epic #837 Phase 4b). Needs
+    /// `boundary_conditions.periodic` (the two lattice vectors) and exactly
+    /// one of `incidence` / `scan` / `fixed_k_t`; cannot be combined with lumped or wave
+    /// ports.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub floquet_ports: Vec<FloquetPortSpec>,
+    /// A single plane-wave incidence (Floquet-port specs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incidence: Option<IncidenceSpec>,
+    /// A scan over incidence angles (Floquet-port specs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan: Option<ScanSpec>,
+    /// A sweep at a fixed transverse wave vector `k_t` (Floquet-port specs,
+    /// issue #1521): the Bloch phase does not move with frequency, so
+    /// `sweep.adaptive` uses a reduced-order model here. Excludes
+    /// `incidence` / `scan`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_k_t: Option<FixedKtSpec>,
+}
+
+/// A fixed transverse wave vector for a Floquet-port frequency sweep.
+///
+/// Unlike an `incidence` / `scan` (a fixed *angle*, where `k_t = k₀ √ε_r
+/// sin θ (…)` moves with frequency), the Bloch phase is the same at every
+/// frequency. This is the case in which `sweep.adaptive` applies: it builds
+/// a reduced-order model over the band (a band over which the set of
+/// diffraction orders in the channel list changes falls back to the dense
+/// sweep, with a `floquet` warning).
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FixedKtSpec {
+    /// The transverse wave vector `(k_x, k_y, k_z)` in rad per mesh length
+    /// unit, in the lattice plane (its component along the lattice normal
+    /// must be zero).
+    pub k_t: [f64; 3],
+    /// Incident polarization (default `"both"`).
+    #[serde(default = "default_polarization")]
+    pub polarization: IncidencePolarization,
+}
+
+/// One Floquet port: the open cell face and the medium beyond it.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FloquetPortSpec {
+    /// Dimension-2 physical-group name of the open face.
+    pub physical_group: String,
+    /// Evanescent termination rings: every order with
+    /// `max(|m|, |n|) <= n_evanescent` is a channel (default `4`).
+    #[serde(default = "default_n_evanescent")]
+    pub n_evanescent: usize,
+    /// Physical-group name of the volume `materials` entry that fills the
+    /// half-space beyond this port (homogeneous, isotropic, real `eps_r`).
+    /// Default: vacuum.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub medium: Option<String>,
+}
+
+pub(crate) fn default_n_evanescent() -> usize {
+    4
+}
+
+/// Incident polarization of a Floquet-port analysis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum IncidencePolarization {
+    /// Transverse electric.
+    Te,
+    /// Transverse magnetic.
+    Tm,
+    /// Both (two incident columns per point).
+    Both,
+}
+
+fn default_polarization() -> IncidencePolarization {
+    IncidencePolarization::Both
+}
+
+/// One plane-wave incidence, from the first Floquet port.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IncidenceSpec {
+    /// Polar angle from the lattice normal, degrees, in `[0, 90)`.
+    pub theta_deg: f64,
+    /// Azimuth from the first lattice vector, degrees.
+    #[serde(default)]
+    pub phi_deg: f64,
+    /// Incident polarization (default `"both"`).
+    #[serde(default = "default_polarization")]
+    pub polarization: IncidencePolarization,
+}
+
+/// A linear angle range `start..=stop` with `count` samples.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AngleRangeSpec {
+    /// First angle (degrees).
+    pub start: f64,
+    /// Last angle (degrees).
+    pub stop: f64,
+    /// Number of samples (`>= 1`; `1` uses `start`).
+    pub count: usize,
+}
+
+/// A scan over incidence angles: every `theta_deg` at every `phi_deg`.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScanSpec {
+    /// Polar angles.
+    pub theta_deg: AngleRangeSpec,
+    /// Azimuths (degrees; default `[0]`).
+    #[serde(default = "default_scan_phi")]
+    pub phi_deg: Vec<f64>,
+    /// Incident polarization (default `"both"`).
+    #[serde(default = "default_polarization")]
+    pub polarization: IncidencePolarization,
+}
+
+fn default_scan_phi() -> Vec<f64> {
+    vec![0.0]
+}
+
+/// The `optimize` section (Epic #841 Phase 6b): design variables, a
+/// weighted objective and constraints, over the parameters and observables
+/// of the spec's `sensitivity` section (no second parameter vocabulary).
+///
+/// Variables are named as the sensitivity parameter's report name: a shape
+/// parameter's `name`, or `kind(physical_group)` for a material one, e.g.
+/// `eps_r(substrate)`. Observables are named by their report `label`, e.g.
+/// `real(z0[port_in, mode 0])` as listed by `geode check`'s sensitivity
+/// summary. Values are in the parameter's own unit (metres for a shape
+/// parameter). With no `constraints` the loop runs L-BFGS-B; with any, MMA
+/// (which needs finite variable bounds).
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OptimizeSpec {
+    /// The design variables (`≥ 1`, distinct). Sensitivity parameters not
+    /// listed here stay at their spec value.
+    pub variables: Vec<OptimizeVariableSpec>,
+    /// Weighted objective terms (`≥ 1`); the objective is their weighted sum.
+    pub objective: Vec<ObjectiveTermSpec>,
+    /// Observable inequality constraints (default none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<ConstraintSpec>,
+    /// Mesh-quality guard: a trial design whose morphed mesh has a tet
+    /// whose volume falls below this fraction of its meshed volume (the
+    /// `geode-core` `min_tet_volume_ratio`) is a failed evaluation (the
+    /// optimizer backs off and the history records it). Default `0.1`;
+    /// `0 ≤ r < 1`. Without a `remesh` section the run only backs off at the
+    /// guard; with one, the iteration ends in a re-mesh onto the next rung.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_volume_ratio: Option<f64>,
+    /// Re-mesh policy: a ladder of pre-meshed specs to continue on when the
+    /// mesh-quality guard trips or every `every` iterations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remesh: Option<OptimizeRemeshSpec>,
+    /// Passivity tripwire tolerance: `σ_max(S) ≤ 1 + tol` at every
+    /// evaluation (default `1e-6`). A violation is a failed evaluation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passivity_tol: Option<f64>,
+    /// Stopping criteria and L-BFGS memory (defaults of `geode-optimize`
+    /// except `max_iter = 50`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<OptimizeStopSpec>,
+}
+
+/// One design variable of an [`OptimizeSpec`].
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OptimizeVariableSpec {
+    /// The sensitivity parameter's report name (see [`OptimizeSpec`]).
+    pub parameter: String,
+    /// Lower bound, in the parameter's unit (`< upper`).
+    pub lower: f64,
+    /// Upper bound, in the parameter's unit.
+    pub upper: f64,
+    /// Starting value (default: the parameter's value at the spec's
+    /// geometry / materials); within the bounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial: Option<f64>,
+    /// Length of one optimizer unit in the parameter's unit (default:
+    /// `upper − lower`); the optimizer works on `(p − initial) / scale`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+}
+
+/// How a term's per-frequency residuals become one number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OptimizeAggregate {
+    /// `Σ r²` over the band.
+    SumSq,
+    /// `(1/N) Σ r²` over the band.
+    Mean,
+    /// The worst squared residual `max r²`, smoothed by the
+    /// Kreisselmeier–Steinhauser function (`ks_rho`).
+    Max,
+}
+
+/// Which side of the target is penalized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetMode {
+    /// `r = max(0, v − target)`: the value should be at most the target.
+    Below,
+    /// `r = max(0, target − v)`: at least the target.
+    Above,
+    /// `r = v − target`.
+    Equal,
+}
+
+/// One term of the objective: `weight · aggregate(r(observable, band))`.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectiveTermSpec {
+    /// The sensitivity observable's report `label`.
+    pub observable: String,
+    /// `[lo_hz, hi_hz]`: the differentiated frequencies inside the band
+    /// (inclusive). Default: all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band_hz: Option<[f64; 2]>,
+    /// Default `sum_sq`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aggregate: Option<OptimizeAggregate>,
+    /// Default `equal`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<TargetMode>,
+    /// The target value, in the observable's unit.
+    pub target: f64,
+    /// Term weight (default `1`, `≥ 0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<f64>,
+    /// KS sharpness for `max` (default `50`, in 1 / (squared-residual unit)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ks_rho: Option<f64>,
+}
+
+/// An observable inequality `max over the band of (v − bound) ≤ 0`
+/// (`below`) or `max over the band of (bound − v) ≤ 0` (`above`), the max
+/// smoothed by KS.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConstraintSpec {
+    /// The sensitivity observable's report `label`.
+    pub observable: String,
+    /// `[lo_hz, hi_hz]` (default: all differentiated frequencies).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band_hz: Option<[f64; 2]>,
+    /// `below` or `above` (`equal` is not an inequality).
+    pub mode: TargetMode,
+    /// The bound, in the observable's unit.
+    pub bound: f64,
+    /// KS sharpness (default `50`, in 1 / (observable unit)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ks_rho: Option<f64>,
+}
+
+/// Re-mesh policy of an [`OptimizeSpec`]: the spec's own mesh is rung 0 and
+/// `rungs` are the following ones, in order. Within an outer iteration (and
+/// its line search) the topology stays frozen; at the iteration boundary the
+/// run moves to the rung whose meshed parameter values are nearest (in
+/// optimizer units) to the current design among the later rungs that accept
+/// it under `min_volume_ratio`, re-baselines the objective there and starts
+/// a fresh L-BFGS-B / MMA state at the current design.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OptimizeRemeshSpec {
+    /// Also re-mesh after every this many iterations on a rung (`≥ 1`;
+    /// default: only when the guard trips). Once no later rung is usable the
+    /// cadence is skipped; a guard breach then fails the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every: Option<usize>,
+    /// Complete geode specs (a mesh and the parameter values it was meshed
+    /// at), later rungs after earlier ones; relative paths resolve against
+    /// the directory of the spec. Each must have the same `sensitivity`
+    /// parameters, observables and frequencies as the spec.
+    pub rungs: Vec<PathBuf>,
+}
+
+/// Stopping criteria of an [`OptimizeSpec`].
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OptimizeStopSpec {
+    /// Maximum iterations (default 50).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_iter: Option<usize>,
+    /// Maximum evaluations, failed ones included (default 5000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_evals: Option<usize>,
+    /// Projected-gradient / KKT tolerance, in optimizer units (default `1e-6`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pg_tol: Option<f64>,
+    /// Relative objective change (default `1e-12`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub f_rel_tol: Option<f64>,
+}
+
+/// `element_order`: `1` or `2` (any other value is a `spec_parse` error).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(into = "u8")]
+pub enum ElementOrderSpec {
+    /// Order 1 (default).
+    #[default]
+    P1,
+    /// Order 2.
+    P2,
+}
+
+impl ElementOrderSpec {
+    /// `true` for the default (order 1), so it is not serialized.
+    pub fn is_default(&self) -> bool {
+        *self == Self::P1
+    }
+
+    /// The order as an integer (`1` / `2`).
+    pub fn as_u8(self) -> u8 {
+        self.into()
+    }
+}
+
+impl<'de> Deserialize<'de> for ElementOrderSpec {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl serde::de::Visitor<'_> for V {
+            type Value = ElementOrderSpec;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("element_order: the integer 1 or 2")
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                match v {
+                    1 => Ok(ElementOrderSpec::P1),
+                    2 => Ok(ElementOrderSpec::P2),
+                    _ => Err(E::custom(format!("element_order must be 1 or 2 (got {v})"))),
+                }
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                i64::try_from(v)
+                    .map_err(|_| E::custom(format!("element_order must be 1 or 2 (got {v})")))
+                    .and_then(|v| self.visit_i64(v))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+impl From<ElementOrderSpec> for u8 {
+    fn from(o: ElementOrderSpec) -> u8 {
+        match o {
+            ElementOrderSpec::P1 => 1,
+            ElementOrderSpec::P2 => 2,
+        }
+    }
+}
+
+impl JsonSchema for ElementOrderSpec {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "ElementOrderSpec".into()
+    }
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "Nédélec element order: 1 (default) or 2.",
+            "type": "integer",
+            "enum": [1, 2],
+            "default": 1
+        })
+    }
 }
 
 /// Adaptive **mesh** refinement of a `driven` or `eigen` spec (issue
@@ -253,6 +654,14 @@ pub enum Analysis {
     Capacitance,
     /// Static Maxwell inductance matrix (`geode inductance`).
     Inductance,
+    /// DC terminal conductance matrix (`geode conduction`).
+    Conduction,
+    /// EQS transient / admittance (`geode eqs`).
+    Eqs,
+    /// Steady heat conduction (`geode thermal`).
+    Thermal,
+    /// Electro-thermal Joule self-heating (`geode self-heating`).
+    SelfHeating,
 }
 
 impl Analysis {
@@ -264,6 +673,10 @@ impl Analysis {
             Analysis::Extract => "extract",
             Analysis::Capacitance => "capacitance",
             Analysis::Inductance => "inductance",
+            Analysis::Conduction => "conduction",
+            Analysis::Eqs => "eqs",
+            Analysis::Thermal => "thermal",
+            Analysis::SelfHeating => "self-heating",
         }
     }
 }
@@ -282,6 +695,14 @@ impl ProblemSpec {
             Analysis::Capacitance
         } else if self.inductance.is_some() {
             Analysis::Inductance
+        } else if self.conduction.is_some() {
+            Analysis::Conduction
+        } else if self.eqs.is_some() {
+            Analysis::Eqs
+        } else if self.thermal.is_some() {
+            Analysis::Thermal
+        } else if self.self_heating.is_some() {
+            Analysis::SelfHeating
         } else {
             Analysis::Driven
         }
@@ -326,17 +747,26 @@ pub struct EigenSpec {
     /// unconverged and fails the run with `solve_failed`.
     #[serde(default = "default_eigen_residual_tol")]
     pub residual_tol: f64,
+    /// Bloch (unit-cell band) analysis (additive in v1, Epic #837 Phase
+    /// 4a): solve the periodic unit cell named by
+    /// `boundary_conditions.periodic` at one wave vector `k`, or along a
+    /// k-path, instead of the PEC cavity modes. Needs at least one
+    /// `periodic` pair and a lossless spec (real `eps_r`, no
+    /// `absorbing_regions`). `shift` / `unit` give the target frequency
+    /// of the shift-invert solve, as for a cavity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bloch: Option<BlochSpec>,
 }
 
-fn default_eigen_max_iters() -> usize {
+pub(crate) fn default_eigen_max_iters() -> usize {
     geode_core::eigen::pec_cavity::PecCavitySettings::DEFAULT_MAX_ITERS
 }
 
-fn default_eigen_tol() -> f64 {
+pub(crate) fn default_eigen_tol() -> f64 {
     geode_core::eigen::pec_cavity::PecCavitySettings::DEFAULT_TOL
 }
 
-fn default_eigen_residual_tol() -> f64 {
+pub(crate) fn default_eigen_residual_tol() -> f64 {
     geode_core::eigen::pec_cavity::PecCavitySettings::DEFAULT_RESIDUAL_TOL
 }
 
@@ -400,6 +830,299 @@ pub struct CapacitanceSpec {
     /// shield, enclosure. At least one is required in v1.
     #[serde(default)]
     pub ground: Vec<String>,
+}
+
+/// Steady DC current-conduction settings (`geode conduction`, issue
+/// #1479).
+///
+/// Solves `∇·(σ∇φ) = 0` (P1 on the tets, per-region `σ` from
+/// `materials[].conductivity_s_m`, S/m) with every terminal a Dirichlet
+/// surface and all other boundaries insulating
+/// ([`geode_core::assembly::conduction`]). The terminal conductance matrix
+/// `G` (`I_i = Σ_j G_ij V_j`) comes from one unit-voltage solve per
+/// terminal. The reported operating point (per-terminal currents, total
+/// power, power balance) drives the **first terminal at 1 V and every
+/// other terminal at 0 V**.
+///
+/// Every `materials` entry of a conduction spec must give
+/// `conductivity_s_m`; tets in unlisted regions are insulating (`σ = 0`).
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConductionSpec {
+    /// Dimension-2 physical-group names, one per terminal, in matrix
+    /// row/column order (`≥ 1`, distinct).
+    pub terminals: Vec<String>,
+    /// Optional lumped series resistance (Ω, finite, `> 0`) per terminal,
+    /// keyed by terminal name: the terminal's surface is then held at its
+    /// applied voltage through that resistor instead of being pinned.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub r_ext: std::collections::BTreeMap<String, f64>,
+}
+
+/// A fixed-temperature (Dirichlet) surface of a `thermal` / `self_heating`
+/// section (issue #1804).
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FixedTemperatureSpec {
+    /// Dimension-2 physical-group name; every node of its triangles is
+    /// held at `temperature_k`. Every other boundary is adiabatic.
+    pub surface: String,
+    /// Prescribed temperature (K, finite, `> 0`).
+    pub temperature_k: f64,
+}
+
+/// One volume region of a `thermal` spec (issue #1804).
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ThermalRegionSpec {
+    /// Dimension-3 physical-group name.
+    pub physical_group: String,
+    /// Thermal conductivity `k` in W/(m·K) (finite, `> 0`).
+    pub conductivity_w_m_k: f64,
+    /// Volumetric heat source `q` in W/m³ (finite; default `0`).
+    #[serde(default)]
+    pub source_w_m3: f64,
+}
+
+/// Steady heat conduction (`geode thermal`, issue #1804).
+///
+/// Solves `∇·(k∇T) = −q` (P1 on the tets) with per-region `k` and `q`,
+/// fixed-temperature surfaces and adiabatic elsewhere
+/// ([`geode_core::assembly::thermal::solve_thermal`]). Every volume region
+/// of the mesh must be listed in `regions`; `materials` must be empty.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ThermalSpec {
+    /// Volume regions with their conductivity and source (cover every tet).
+    pub regions: Vec<ThermalRegionSpec>,
+    /// Fixed-temperature surfaces (`≥ 1`, distinct).
+    pub fixed_temperatures: Vec<FixedTemperatureSpec>,
+}
+
+/// A voltage-driven terminal of a `self_heating` spec (issue #1804).
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SelfHeatingTerminalSpec {
+    /// Dimension-2 physical-group name; its nodes are held at `voltage_v`.
+    pub surface: String,
+    /// Terminal voltage (V, finite).
+    pub voltage_v: f64,
+}
+
+/// One volume region of a `self_heating` spec (issue #1804).
+///
+/// The electrical conductivity follows
+/// `σ(T) = sigma_ref_s_m / (1 + alpha_per_k · (T − t_ref_k))` evaluated on
+/// the per-tet mean temperature; the thermal conductivity is constant.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SelfHeatingRegionSpec {
+    /// Dimension-3 physical-group name.
+    pub physical_group: String,
+    /// Electrical conductivity at `t_ref_k`, S/m (finite, `≥ 0`; `0` makes
+    /// the region insulating).
+    pub sigma_ref_s_m: f64,
+    /// Temperature coefficient `α` of the resistivity, 1/K (finite;
+    /// default `0`).
+    #[serde(default)]
+    pub alpha_per_k: f64,
+    /// Reference temperature `T_ref` of the law, K (finite; default `300`).
+    #[serde(default = "default_t_ref_k")]
+    pub t_ref_k: f64,
+    /// Thermal conductivity `k` in W/(m·K) (finite, `> 0`).
+    pub conductivity_w_m_k: f64,
+}
+
+fn default_t_ref_k() -> f64 {
+    300.0
+}
+
+/// Overrides of the Picard loop controls; every omitted field keeps the
+/// core default ([`geode_core::assembly::thermal::PicardOptions`]).
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PicardSpec {
+    /// Relaxation `ω ∈ (0, 1]` (core default `1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relaxation: Option<f64>,
+    /// Convergence tolerance on `max|ΔT|` in K (core default `1e-8`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tol_k: Option<f64>,
+    /// Iteration cap (core default `50`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_iter: Option<usize>,
+    /// Consecutive growing updates that declare runaway (core default `4`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runaway_growth_iters: Option<usize>,
+    /// Temperature ceiling in K; exceeding it declares runaway (core
+    /// default `1e5`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_max_k: Option<f64>,
+}
+
+/// Electro-thermal self-heating (`geode self-heating`, issue #1804).
+///
+/// Couples the DC conduction solve (Joule heat `σ|∇φ|²`) with the steady
+/// heat solve through the core's relaxed Picard iteration
+/// ([`geode_core::assembly::thermal::solve_self_heating`]). `materials`
+/// must be empty; every volume region must be listed in `regions`.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SelfHeatingSpec {
+    /// Voltage-driven terminal surfaces (`≥ 1`, distinct). A terminal may
+    /// also appear in `fixed_temperatures`.
+    pub terminals: Vec<SelfHeatingTerminalSpec>,
+    /// Fixed-temperature surfaces (`≥ 1`, distinct).
+    pub fixed_temperatures: Vec<FixedTemperatureSpec>,
+    /// Uniform initial temperature (K, finite, `> 0`).
+    pub initial_temperature_k: f64,
+    /// Volume regions with their material laws (cover every tet).
+    pub regions: Vec<SelfHeatingRegionSpec>,
+    /// Picard loop overrides (default: the core defaults).
+    #[serde(default)]
+    pub picard: PicardSpec,
+}
+
+/// A terminal drive waveform `V(t)` (volts, `t` in seconds), a pure
+/// function of time (`geode eqs`, issue #1494).
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WaveformSpec {
+    /// `0` before `t0`, `v` from `t0` on.
+    Step {
+        /// Step time (s, finite, `>= 0`).
+        t0: f64,
+        /// Level after the step (V).
+        v: f64,
+    },
+    /// SPICE-style trapezoidal pulse from 0 to `v`: `0` until `delay`,
+    /// linear rise over `rise`, flat for `width`, linear fall over `fall`,
+    /// then `0`. A zero `rise` / `fall` is an instantaneous edge.
+    Pulse {
+        /// Start of the rising edge (s, `>= 0`).
+        delay: f64,
+        /// Rise time (s, `>= 0`).
+        rise: f64,
+        /// Flat-top width (s, `>= 0`).
+        width: f64,
+        /// Fall time (s, `>= 0`).
+        fall: f64,
+        /// Pulse level (V).
+        v: f64,
+    },
+    /// Piecewise-linear `[[t, v], ...]` (`t` strictly increasing); the
+    /// first / last value is held before / after the table.
+    Pl {
+        /// `(t_s, v)` points, at least one.
+        points: Vec<[f64; 2]>,
+    },
+}
+
+impl WaveformSpec {
+    /// Value (V) at time `t` (s).
+    pub fn eval(&self, t: f64) -> f64 {
+        match self {
+            WaveformSpec::Step { t0, v } => {
+                if t >= *t0 {
+                    *v
+                } else {
+                    0.0
+                }
+            }
+            WaveformSpec::Pulse {
+                delay,
+                rise,
+                width,
+                fall,
+                v,
+            } => {
+                let u = t - delay;
+                if u < 0.0 {
+                    0.0
+                } else if u < *rise {
+                    v * u / rise
+                } else if u <= rise + width {
+                    *v
+                } else if u < rise + width + fall {
+                    v * (1.0 - (u - rise - width) / fall)
+                } else {
+                    0.0
+                }
+            }
+            WaveformSpec::Pl { points } => {
+                let first = points[0];
+                let last = points[points.len() - 1];
+                if t <= first[0] {
+                    return first[1];
+                }
+                if t >= last[0] {
+                    return last[1];
+                }
+                let k = points.partition_point(|p| p[0] <= t);
+                let (a, b) = (points[k - 1], points[k]);
+                a[1] + (b[1] - a[1]) * (t - a[0]) / (b[0] - a[0])
+            }
+        }
+    }
+}
+
+/// One driven terminal of an `eqs` spec.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EqsTerminalSpec {
+    /// Dimension-2 physical-group name of the terminal surface.
+    pub name: String,
+    /// Drive waveform; required with `transient`, forbidden with
+    /// `frequencies` (the admittance uses a unit drive per terminal).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waveform: Option<WaveformSpec>,
+}
+
+/// θ-method time stepping of an `eqs` transient.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EqsTransientSpec {
+    /// Time step (s, `> 0`). Give exactly one of `dt` and `n_steps`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dt: Option<f64>,
+    /// Number of steps (`>= 1`); `dt = t_end / n_steps`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n_steps: Option<usize>,
+    /// End time (s, `> 0`).
+    pub t_end: f64,
+    /// θ-method weight in `[0.5, 1]` (default `1`, backward Euler;
+    /// `0.5` is Crank-Nicolson).
+    #[serde(default = "default_eqs_theta")]
+    pub theta: f64,
+}
+
+fn default_eqs_theta() -> f64 {
+    1.0
+}
+
+/// Electro-quasi-static settings (`geode eqs`, issue #1494).
+///
+/// Solves `div(sigma grad phi + d/dt(eps grad phi)) = 0`
+/// ([`geode_core::assembly::eqs_transient`]) with per-region `eps_r` and
+/// `conductivity_s_m` from `materials[]` (every material needs
+/// `conductivity_s_m`; unlisted regions are vacuum, `sigma = 0`). Exactly
+/// one of `transient` (time-domain response to the terminal waveforms) and
+/// `frequencies` (small-signal admittance) must be given.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EqsSpec {
+    /// Driven terminals (dimension-2 physical groups), in report order.
+    pub terminals: Vec<EqsTerminalSpec>,
+    /// Floating conductors (dimension-2 physical groups): equipotential,
+    /// zero net current, initially uncharged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub floating: Vec<String>,
+    /// Time-domain mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transient: Option<EqsTransientSpec>,
+    /// Frequency-domain mode: frequencies in Hz (finite, `>= 0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequencies: Option<Vec<f64>>,
 }
 
 /// Static inductance-extraction settings (`geode inductance`, issue
@@ -608,8 +1331,9 @@ impl ObservableForm {
 }
 
 /// One design parameter of a [`SensitivitySpec`]: a material property of
-/// one volume group (`physical_group`), or (`kind = "shape"`, driven only,
-/// issue #883) a motion of named geometry groups.
+/// one volume group (`physical_group`), (`kind = "shape"`, driven only,
+/// issue #883) a motion of named geometry groups, or (`kind = "wall_*"`,
+/// driven only, issue #1330) a parameter of one Leontovich wall.
 ///
 /// A shape parameter binds to **group names**, never node ids, so it
 /// survives re-meshing: the groups' nodes move as `motion` prescribes, the
@@ -627,7 +1351,10 @@ pub struct SensitivityParameterSpec {
     pub kind: SensitivityParameterKind,
     /// Material kinds: name of a dimension-3 physical group (need not be
     /// listed in `materials`: an unlisted group is differentiated at its
-    /// vacuum default). Shape: one moving group (2-D or 3-D), the same as a
+    /// vacuum default). Wall kinds: the dimension-2 group of a
+    /// `boundary_conditions.leontovich` wall (SI units: `wall_sigma` S/m,
+    /// `wall_rms_roughness` / `wall_ball_radius` m, `wall_ball_density`
+    /// 1/m²). Shape: one moving group (2-D or 3-D), the same as a
     /// one-element `physical_groups`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub physical_group: Option<String>,
@@ -650,6 +1377,54 @@ pub struct SensitivityParameterSpec {
     /// Shape only: 2-D / 3-D physical groups whose nodes stay fixed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<Vec<String>>,
+    /// `kind = "dispersion"` only (required): the parameter of the group's
+    /// `materials[].dispersion` model to differentiate — `eps_r` /
+    /// `tan_delta` (`djordjevic_sarkar`), `eps_inf` / `delta_eps` / `tau_s`
+    /// (`debye`), `eps_inf` / `omega_p_rad_s` / `gamma_rad_s` (`drude`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_parameter: Option<DispersionParameter>,
+    /// `kind = "dispersion"` with a `debye` model, `delta_eps` / `tau_s`
+    /// only (required there): the 0-based index of the relaxation pole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pole: Option<usize>,
+}
+
+/// A differentiable parameter of a [`DispersionSpec`] model (Epic #841
+/// Phase 2a, issue #1259): the `model_parameter` of a
+/// [`SensitivityParameterKind::Dispersion`] parameter. Units are the
+/// model's own (`tau_s` s, `omega_p_rad_s` / `gamma_rad_s` rad/s).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DispersionParameter {
+    /// Djordjevic–Sarkar datasheet `ε′` at `f_ref_hz` (`tan δ` held).
+    EpsR,
+    /// Djordjevic–Sarkar datasheet `tan δ` at `f_ref_hz` (`ε′` held).
+    TanDelta,
+    /// Debye / Drude high-frequency permittivity `ε∞`.
+    EpsInf,
+    /// Debye pole step `Δε_k` (needs `pole`).
+    DeltaEps,
+    /// Debye pole relaxation time `τ_k` in s (needs `pole`).
+    TauS,
+    /// Drude plasma angular frequency `ω_p` (rad/s).
+    OmegaPRadS,
+    /// Drude collision rate `γ` (rad/s).
+    GammaRadS,
+}
+
+impl DispersionParameter {
+    /// Snake-case name, as in the spec.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::EpsR => "eps_r",
+            Self::TanDelta => "tan_delta",
+            Self::EpsInf => "eps_inf",
+            Self::DeltaEps => "delta_eps",
+            Self::TauS => "tau_s",
+            Self::OmegaPRadS => "omega_p_rad_s",
+            Self::GammaRadS => "gamma_rad_s",
+        }
+    }
 }
 
 /// The motion of a shape [`SensitivityParameterSpec`].
@@ -689,6 +1464,10 @@ pub enum SensitivityParameterKind {
     /// Loss tangent `tan δ = ε″/ε′`, `ε′` held (driven, issue #883):
     /// `∂/∂tan δ = ε′·∂/∂ε″`.
     TanDelta,
+    /// Volumetric conductivity `σ` in S/m (driven N-port S sensitivity,
+    /// issue #1254): `∂A/∂σ = jωM`. The region's `conductivity_s_m` is the
+    /// design point (absent = 0).
+    Sigma,
     /// Relative reluctivity `ν_r = 1/μ_r` (inductance) — the parameter
     /// the inductance energy form is linear in.
     NuR,
@@ -698,6 +1477,23 @@ pub enum SensitivityParameterKind {
     /// A geometry parameter (driven, issue #883): see
     /// [`SensitivityParameterSpec`].
     Shape,
+    /// Conductivity `σ` (S/m) of a Leontovich wall (driven, issue #1330):
+    /// `physical_group` names the wall's dimension-2 group.
+    WallSigma,
+    /// Hammerstad–Jensen RMS roughness `Δ` (m) of a Leontovich wall.
+    WallRmsRoughness,
+    /// Huray sphere radius `a` (m) of a Leontovich wall, at fixed sphere
+    /// density `N/A_tile`.
+    WallBallRadius,
+    /// Huray sphere density `N/A_tile` (1/m²) of a Leontovich wall, at
+    /// fixed sphere radius.
+    WallBallDensity,
+    /// A parameter of the group's `materials[].dispersion` model (driven
+    /// N-port S sensitivity, Epic #841 Phase 2a, issue #1259): see
+    /// [`SensitivityParameterSpec::model_parameter`]. Costs zero extra
+    /// solves: `∂ε(ω)/∂θ` is contracted with the region's mass at every
+    /// frequency.
+    Dispersion,
 }
 
 impl SensitivityParameterKind {
@@ -707,15 +1503,38 @@ impl SensitivityParameterKind {
             SensitivityParameterKind::EpsR => "eps_r",
             SensitivityParameterKind::EpsRImag => "eps_r_imag",
             SensitivityParameterKind::TanDelta => "tan_delta",
+            SensitivityParameterKind::Sigma => "sigma",
             SensitivityParameterKind::NuR => "nu_r",
             SensitivityParameterKind::MuR => "mu_r",
             SensitivityParameterKind::Shape => "shape",
+            SensitivityParameterKind::WallSigma => "wall_sigma",
+            SensitivityParameterKind::WallRmsRoughness => "wall_rms_roughness",
+            SensitivityParameterKind::WallBallRadius => "wall_ball_radius",
+            SensitivityParameterKind::WallBallDensity => "wall_ball_density",
+            SensitivityParameterKind::Dispersion => "dispersion",
         }
     }
 
     /// A material kind (bound to one volume group).
     pub fn is_material(self) -> bool {
-        self != SensitivityParameterKind::Shape
+        !self.is_shape() && !self.is_wall()
+    }
+
+    /// The geometry kind.
+    pub fn is_shape(self) -> bool {
+        self == SensitivityParameterKind::Shape
+    }
+
+    /// A Leontovich-wall kind (bound to one dimension-2 group, issue
+    /// #1330).
+    pub fn is_wall(self) -> bool {
+        matches!(
+            self,
+            SensitivityParameterKind::WallSigma
+                | SensitivityParameterKind::WallRmsRoughness
+                | SensitivityParameterKind::WallBallRadius
+                | SensitivityParameterKind::WallBallDensity
+        )
     }
 }
 
@@ -817,6 +1636,15 @@ pub struct MaterialSpec {
     /// an isotropic `μ_r ≠ 1` there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mu_r_diag: Option<MuDiagSpec>,
+    /// Volumetric electrical conductivity `σ` in S/m (additive in v1, issue
+    /// #1254; finite, `≥ 0`). Omit (or `null`) for a non-conducting region —
+    /// existing specs are unchanged. It adds the conduction term `jωσM` to
+    /// the driven operator (`exp(+jωt)`: `Im ε_eff = −σ/ω`), in `driven`,
+    /// `extract` and a `driven` `sensitivity` (a `kind: "sigma"` parameter).
+    /// Rejected by `eigen`, `capacitance` and `inductance`, which have no
+    /// conduction term.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conductivity_s_m: Option<f64>,
 }
 
 /// Diagonal complex relative-permittivity tensor `diag(ε_xx, ε_yy, ε_zz)`
@@ -975,6 +1803,83 @@ pub struct BoundaryConditionsSpec {
     /// only.
     #[serde(default)]
     pub silver_muller: Vec<String>,
+    /// Periodic master/slave surface pairs (additive in v1, Epic #837
+    /// Phase 4a). The two groups must be conforming translates of each
+    /// other (Gmsh `Periodic Surface` or `geode mesh` with `periodic`);
+    /// an `eigen.bloch` analysis is the only consumer in this phase. A
+    /// group may not also be PEC (or carry any other boundary condition).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub periodic: Vec<PeriodicSpec>,
+}
+
+/// One periodic boundary pair: the slave surface is the master translated
+/// by `translation`.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PeriodicSpec {
+    /// Dimension-2 physical-group name of the master face.
+    pub master: String,
+    /// Dimension-2 physical-group name of the slave face.
+    pub slave: String,
+    /// Translation `slave − master` in mesh length units. Optional: when
+    /// omitted it is inferred from the two faces (a least-squares fit
+    /// over the matched nodes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation: Option<[f64; 3]>,
+}
+
+/// The Bloch wave vector(s) of an `eigen.bloch` analysis: one point, or a
+/// path through the Brillouin zone.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum BlochSpec {
+    /// A single wave vector.
+    Point(BlochPointSpec),
+    /// A labelled polyline through k-space, sampled and band-tracked.
+    Path(BlochPathSpec),
+}
+
+/// `eigen.bloch` at a single wave vector.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlochPointSpec {
+    /// `[kx, ky, kz]` in rad per mesh length unit.
+    pub k: [f64; 3],
+}
+
+/// `eigen.bloch` along a k-path.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlochPathSpec {
+    /// Vertex labels (`G`/`Γ`, `X`, `Y`, `Z`, `M`, `R`), `≥ 2`; their
+    /// coordinates come from `lattice`.
+    pub path: Vec<String>,
+    /// The orthogonal lattice the labels refer to.
+    pub lattice: LatticeSpec,
+    /// Samples per segment (default `16`, `≥ 1`).
+    #[serde(default = "default_points_per_segment")]
+    pub points_per_segment: usize,
+}
+
+fn default_points_per_segment() -> usize {
+    16
+}
+
+/// An orthogonal lattice with periods `a`, `b`, `c` (mesh length units).
+/// The high-symmetry points are `Γ = 0`, `X = (π/a, 0, 0)`,
+/// `Y = (0, π/b, 0)`, `Z = (0, 0, π/c)`, `M = (π/a, π/b, 0)` and
+/// `R = (π/a, π/b, π/c)`.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LatticeSpec {
+    /// Period along `x` (`> 0`).
+    pub a: f64,
+    /// Period along `y` (default `a`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub b: Option<f64>,
+    /// Period along `z` (default `a`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub c: Option<f64>,
 }
 
 /// A matched (full Sacks) box-UPML absorbing shell on one volume physical
@@ -1716,10 +2621,17 @@ mod tests {
         assert!(s.modes.is_none() && s.min_rel_gap.is_none());
         let fd = s.fd_check.as_ref().unwrap();
         assert_eq!((fd.relative_step, fd.tolerance), (1e-4, 1e-4));
+        // `sigma` is a valid kind (issue #1254).
+        let sigma = serde_json::from_str::<SensitivityParameterSpec>(
+            r#"{"kind":"sigma","physical_group":"d"}"#,
+        )
+        .unwrap();
+        assert_eq!(sigma.kind, SensitivityParameterKind::Sigma);
+        assert_eq!(sigma.kind.name(), "sigma");
         // Unknown kinds / keys are parse errors.
         assert!(
             serde_json::from_str::<SensitivityParameterSpec>(
-                r#"{"kind":"sigma","physical_group":"d"}"#
+                r#"{"kind":"bogus","physical_group":"d"}"#
             )
             .is_err()
         );
@@ -1731,10 +2643,77 @@ mod tests {
         assert!(
             !serde_json::to_string(&ProblemSpec {
                 sensitivity: None,
+                optimize: None,
                 ..spec
             })
             .unwrap()
             .contains("sensitivity")
+        );
+    }
+
+    #[test]
+    fn periodic_and_bloch_sections_parse_round_trip_and_default_absent() {
+        let point: ProblemSpec = serde_json::from_str(
+            r#"{"schema_version":1,"mesh":{"path":"m.msh","length_unit_m":1},
+                "boundary_conditions":{"periodic":[
+                    {"master":"x_lo","slave":"x_hi"},
+                    {"master":"y_lo","slave":"y_hi","translation":[0,2,0]}]},
+                "eigen":{"n_modes":3,"unit":"k0","shift":1.5,"bloch":{"k":[0.5,0,0]}}}"#,
+        )
+        .unwrap();
+        let bc = &point.boundary_conditions;
+        assert_eq!(bc.periodic.len(), 2);
+        assert_eq!(bc.periodic[0].translation, None);
+        assert_eq!(bc.periodic[1].translation, Some([0.0, 2.0, 0.0]));
+        assert!(matches!(
+            point.eigen.as_ref().unwrap().bloch,
+            Some(BlochSpec::Point(BlochPointSpec { k })) if k == [0.5, 0.0, 0.0]
+        ));
+        let again: ProblemSpec =
+            serde_json::from_str(&serde_json::to_string(&point).unwrap()).unwrap();
+        assert_eq!(again.boundary_conditions.periodic.len(), 2);
+
+        let path: EigenSpec = serde_json::from_str(
+            r#"{"n_modes":4,"unit":"ghz","shift":1,
+                "bloch":{"path":["G","X","M","G"],"lattice":{"a":0.5}}}"#,
+        )
+        .unwrap();
+        match path.bloch.unwrap() {
+            BlochSpec::Path(p) => {
+                assert_eq!(p.path, ["G", "X", "M", "G"]);
+                assert_eq!(p.points_per_segment, 16);
+                assert_eq!((p.lattice.a, p.lattice.b, p.lattice.c), (0.5, None, None));
+            }
+            other => panic!("{other:?}"),
+        }
+
+        // Existing specs are unchanged: no periodic, no bloch, and neither
+        // is serialized when absent.
+        let plain: ProblemSpec = serde_json::from_str(
+            r#"{"schema_version":1,"mesh":{"path":"m.msh","length_unit_m":1}}"#,
+        )
+        .unwrap();
+        assert!(plain.boundary_conditions.periodic.is_empty());
+        let text = serde_json::to_string(&plain).unwrap();
+        assert!(
+            !text.contains("periodic") && !text.contains("bloch"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn bloch_rejects_unknown_and_mixed_keys() {
+        for bad in [
+            r#"{"n_modes":1,"unit":"k0","shift":1,"bloch":{"k":[0,0,0],"path":["G","X"]}}"#,
+            r#"{"n_modes":1,"unit":"k0","shift":1,"bloch":{"kk":[0,0,0]}}"#,
+            r#"{"n_modes":1,"unit":"k0","shift":1,"bloch":{"path":["G","X"]}}"#,
+            r#"{"n_modes":1,"unit":"k0","shift":1,"bloch":{"path":["G","X"],"lattice":{"a":1,"d":2}}}"#,
+        ] {
+            assert!(serde_json::from_str::<EigenSpec>(bad).is_err(), "{bad}");
+        }
+        assert!(
+            serde_json::from_str::<PeriodicSpec>(r#"{"master":"a","slave":"b","shift":[1,0,0]}"#)
+                .is_err()
         );
     }
 }
