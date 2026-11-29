@@ -753,50 +753,6 @@ pub struct ModeFieldShape {
     pub core_energy: f64,
 }
 
-/// Evaluate the 8 p=2 vector basis functions at a barycentric point — the
-/// field-evaluation companion to [`tri_nedelec2_local`]'s internal `eval`
-/// (kept in sync with it). Returns the basis **values** only (curls are not
-/// needed for energy integration), in local DOF order
-/// `[W₀, Q₀, W₁, Q₁, W₂, Q₂, I₀, I₁]`.
-pub(super) fn tri_nedelec2_basis_values(coords: &[[f64; 2]; 3], lam: [f64; 3]) -> [[f64; 2]; 8] {
-    let det = {
-        let e1 = [coords[1][0] - coords[0][0], coords[1][1] - coords[0][1]];
-        let e2 = [coords[2][0] - coords[0][0], coords[2][1] - coords[0][1]];
-        e1[0] * e2[1] - e1[1] * e2[0]
-    };
-    let g = [
-        [
-            (coords[1][1] - coords[2][1]) / det,
-            (coords[2][0] - coords[1][0]) / det,
-        ],
-        [
-            (coords[2][1] - coords[0][1]) / det,
-            (coords[0][0] - coords[2][0]) / det,
-        ],
-        [
-            (coords[0][1] - coords[1][1]) / det,
-            (coords[1][0] - coords[0][0]) / det,
-        ],
-    ];
-    let (l0, l1, l2) = (lam[0], lam[1], lam[2]);
-    let whitney = |a: usize, b: usize, la: f64, lb: f64| -> [f64; 2] {
-        [la * g[b][0] - lb * g[a][0], la * g[b][1] - lb * g[a][1]]
-    };
-    let qgrad = |a: usize, b: usize, la: f64, lb: f64| -> [f64; 2] {
-        [la * g[b][0] + lb * g[a][0], la * g[b][1] + lb * g[a][1]]
-    };
-    let w0 = whitney(0, 1, l0, l1);
-    let w1 = whitney(0, 2, l0, l2);
-    let w2 = whitney(1, 2, l1, l2);
-    let q0 = qgrad(0, 1, l0, l1);
-    let q1 = qgrad(0, 2, l0, l2);
-    let q2 = qgrad(1, 2, l1, l2);
-    // I₀ = λ₂ W₀, I₁ = λ₀ W₂.
-    let i0 = [l2 * w0[0], l2 * w0[1]];
-    let i1 = [l0 * w2[0], l0 * w2[1]];
-    [w0, q0, w1, q1, w2, q2, i0, i1]
-}
-
 /// Triangle integration loop shared by [`dielectric_mode_field_shape`] and
 /// [`dielectric_mode_field_shape_pml`]: reconstruct the transverse field on
 /// every triangle from a mode's p=2 `e_edges` DOFs (the DOF numbering of
@@ -889,6 +845,44 @@ pub(super) fn integrate_mode_field_energy<S: Copy>(
     }
 }
 
+/// Compute the [`ModeFieldShape`] (core-energy fraction) of a **real**
+/// transverse field given by full-length p=2 `e_edges` DOFs (the DOF
+/// numbering of [`assemble_2d_nedelec2_with_epsilon`]), splitting the energy
+/// integral by the mesh region tags (tag [`REGION_CORE`] = core, anything
+/// else = cladding).
+///
+/// The transverse field is reconstructed per triangle from the `e_edges`
+/// p=2 DOFs and `|E|² = Eₓ² + E_y²` is integrated in real arithmetic by the
+/// shared `integrate_mode_field_energy` loop. This is the real-arithmetic
+/// core of [`dielectric_mode_field_shape`], shared with the mixed pencil's
+/// confinement classifier (`crate::analytic::mixed_pencil`).
+///
+/// # Panics
+///
+/// Panics if `region_tags.len() != mesh.n_tris()` or if `e_edges` is not the
+/// p=2 DOF length for `mesh`.
+pub(crate) fn real_mode_field_shape(
+    mesh: &TriMesh,
+    region_tags: &[i32],
+    e_edges: &[f64],
+) -> ModeFieldShape {
+    integrate_mode_field_energy(
+        mesh,
+        region_tags,
+        e_edges,
+        |si, v| si * v,
+        |coef, vals| {
+            let mut ex = 0.0_f64;
+            let mut ey = 0.0_f64;
+            for k in 0..8 {
+                ex += coef[k] * vals[k][0];
+                ey += coef[k] * vals[k][1];
+            }
+            ex * ex + ey * ey
+        },
+    )
+}
+
 /// Compute the [`ModeFieldShape`] (core-energy fraction) of a recovered p=2
 /// dielectric mode on a disk mesh, splitting the energy integral by the
 /// `disk_tri_mesh` region tags (tag [`REGION_CORE`] = core, anything else =
@@ -911,21 +905,7 @@ pub fn dielectric_mode_field_shape(
     region_tags: &[i32],
     mode: &DielectricMode,
 ) -> ModeFieldShape {
-    integrate_mode_field_energy(
-        mesh,
-        region_tags,
-        &mode.e_edges,
-        |si, v| si * v,
-        |coef, vals| {
-            let mut ex = 0.0_f64;
-            let mut ey = 0.0_f64;
-            for k in 0..8 {
-                ex += coef[k] * vals[k][0];
-                ey += coef[k] * vals[k][1];
-            }
-            ex * ex + ey * ey
-        },
-    )
+    real_mode_field_shape(mesh, region_tags, &mode.e_edges)
 }
 
 /// p=2 analogue of [`dielectric_raw_candidates_with_target`]: assemble the
