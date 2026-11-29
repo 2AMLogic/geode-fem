@@ -63,17 +63,15 @@ use std::sync::Arc;
 
 use faer::c64;
 
-use super::hybrid::{
-    HybridModalFlux, HybridWavePort, check_lossy_eps, cluster_warning, multiplicity_warning,
-};
+use super::hybrid::{HybridModalFlux, HybridWavePort, SweepAcc, check_lossy_eps};
 use super::hybrid_report::{
     HybridChannelReport, HybridComplexLineReport, HybridPortPointReport, HybridPortReport,
     PortAccuracyOpts, PortWarning, PortWarningKind,
 };
 use super::hybrid_state::{ChanAt, ChanOrigin, FaceCtx, FaceModeSet, sym_eig};
 use super::hybrid_z::{
-    ImpedanceAccuracy, LineGeom, LineLevel, ZOutcome, ZWarnings, impedance_accuracy, line_complex,
-    line_z_c, observed_rates,
+    ImpedanceAccuracy, LineGeom, LineLevel, LineZ, ZOutcome, channel_z_outcomes, line_complex,
+    line_z_c, observed_rates, unavailable_z,
 };
 use super::wave::invert_complex_dense;
 use crate::analytic::lossy_port_modes::{
@@ -95,25 +93,17 @@ pub(super) struct LossyState {
     prev: Vec<LossyHybridMode>,
     refined: Option<LossyRefinement>,
     refined2: Option<LossyRefinement>,
-    rates: Option<Vec<f64>>,
     /// Line operators of the `h/2` face (`Some(None)`: they failed to
     /// assemble) for the impedance estimate.
     z_h2: Option<Option<LineGeom>>,
     /// Observed per-channel impedance rates at the first frequency.
     z_rates: Option<Vec<[Option<f64>; 3]>>,
-    z_warn: ZWarnings,
-    points: Vec<Option<HybridPortPointReport>>,
     dropped_warn: Vec<PortWarningKind>,
-    acc_warn: Vec<Option<PortWarningKind>>,
-    /// Worst [`PortWarningKind::AttenuationAccuracyAboveThreshold`] per channel.
-    alpha_warn: Vec<Option<PortWarningKind>>,
-    acc_unavail: Vec<Option<PortWarningKind>>,
     /// `k₀²ε′_max` at the previous frequency.
     prev_scale: f64,
-    /// `(first ω, count, verified)` of uncertified multiplicity solves.
-    mult_warn: Option<(f64, usize, bool)>,
-    /// Cluster splits and non-canonical cluster bases.
-    cluster_warn: Vec<PortWarningKind>,
+    /// The sweep's point reports and the warnings it shares with the real
+    /// path.
+    acc: SweepAcc,
 }
 
 /// The face `ε` at this frequency: from the dispersive volume vector through
@@ -222,18 +212,11 @@ impl LossyState {
             prev: Vec::new(),
             refined: None,
             refined2: None,
-            rates: None,
             z_h2: None,
             z_rates: None,
-            z_warn: ZWarnings::new(port.n_modes()),
-            points: vec![None; n_omegas],
             dropped_warn: Vec::new(),
-            acc_warn: vec![None; port.n_modes()],
-            alpha_warn: vec![None; port.n_modes()],
-            acc_unavail: vec![None; port.n_modes()],
             prev_scale: 0.0,
-            mult_warn: None,
-            cluster_warn: Vec::new(),
+            acc: SweepAcc::new_lossy(n_omegas, port.n_modes()),
         }
     }
 
@@ -263,10 +246,8 @@ impl LossyState {
         let n_prop = set.n_propagating;
         let scale = omega * omega * self.ctx.eps_max;
         if !set.diagnostics.multiplicity_certified {
-            match &mut self.mult_warn {
-                Some(w) => w.1 += 1,
-                None => self.mult_warn = Some((omega, 1, port.opts.verify_multiplicity)),
-            }
+            self.acc
+                .record_uncertified(omega, port.opts.verify_multiplicity);
         }
 
         // Units: exactly degenerate clusters (#817).
@@ -428,7 +409,7 @@ impl LossyState {
             .collect();
         for (c, l) in lines.iter().enumerate() {
             if l.as_ref().is_some_and(|l| l.no_net_current) {
-                self.z_warn.record_no_current(c, omega);
+                self.acc.record_no_current(c, omega);
             }
         }
         let mut accuracy: Vec<Option<ModeAccuracy>> = vec![None; k];
@@ -445,107 +426,56 @@ impl LossyState {
                 first,
                 acc,
             );
-            for (c, z) in z_out.iter().enumerate() {
-                self.z_warn
-                    .record(c, omega, z, &acc, self.ctx.h, self.ctx.h_min);
-                z_acc[c] = z.accuracy();
-            }
-            for (c, a) in accuracy.iter().enumerate() {
-                match a {
-                    None => {
-                        if self.acc_unavail[c].is_none() {
-                            self.acc_unavail[c] =
-                                Some(PortWarningKind::AccuracyUnavailable { channel: c, omega });
-                        }
-                    }
-                    Some(a) if tracked[c].is_propagating() && a.estimate > acc.threshold => {
-                        let worse = match &self.acc_warn[c] {
-                            Some(PortWarningKind::AccuracyAboveThreshold { estimate, .. }) => {
-                                a.estimate > *estimate
-                            }
-                            _ => true,
-                        };
-                        if worse {
-                            self.acc_warn[c] = Some(PortWarningKind::AccuracyAboveThreshold {
-                                channel: c,
-                                omega,
-                                estimate: a.estimate,
-                                threshold: acc.threshold,
-                                h: self.ctx.h,
-                                h_required: a.required_h(self.ctx.h, acc.threshold),
-                                ez_energy_fraction: a.ez_energy_fraction,
-                            });
-                        }
-                    }
-                    Some(_) => {}
-                }
-                // The attenuation estimate (#819 review), opt-in.
-                if let (Some(a), Some(thr)) = (a, acc.alpha_threshold)
-                    && tracked[c].is_propagating()
-                    && let Some(est) = lossy_alpha_estimate(a)
-                    && est > thr
-                {
-                    let worse = match &self.alpha_warn[c] {
-                        Some(PortWarningKind::AttenuationAccuracyAboveThreshold {
-                            estimate,
-                            ..
-                        }) => est > *estimate,
-                        _ => true,
-                    };
-                    if worse {
-                        let h = self.ctx.h;
-                        self.alpha_warn[c] =
-                            Some(PortWarningKind::AttenuationAccuracyAboveThreshold {
-                                channel: c,
-                                omega,
-                                estimate: est,
-                                threshold: thr,
-                                h,
-                                h_required: h * (thr / est).powf(1.0 / a.rate),
-                            });
-                    }
-                }
-            }
+            z_acc = self
+                .acc
+                .record_impedance(omega, &acc, self.ctx.h, self.ctx.h_min, &z_out);
+            self.acc
+                .record_beta(omega, &acc, self.ctx.h, &accuracy, |c| {
+                    tracked[c].is_propagating()
+                });
         }
 
         let tol = port.opts.residual_tol;
-        self.points[input_index] = Some(HybridPortPointReport {
-            omega,
-            channels: tracked
-                .iter()
-                .zip(&overlaps)
-                .zip(accuracy)
-                .zip(&cluster_sizes)
-                .zip(lines.into_iter().zip(z_acc))
-                .map(
-                    |((((m, &ov), a), &g), (line_lossy, za))| HybridChannelReport {
-                        beta: m.beta,
-                        beta_sq: m.beta_sq.re,
-                        beta_sq_im: m.beta_sq.im,
-                        ez_energy_fraction: 1.0 - m.transverse_fraction,
-                        track_overlap: ov,
-                        alpha_accuracy: a.as_ref().and_then(lossy_alpha_estimate),
-                        accuracy: a,
-                        impedance_accuracy: za,
-                        residual: m.residual,
-                        residual_floor: m.residual_floor,
-                        floor_accepted: m.residual > tol && m.residual <= m.residual_floor,
-                        cluster_size: g,
-                        // A lossy line's impedance is complex: `line_lossy`.
-                        line: None,
-                        line_lossy,
-                    },
-                )
-                .collect(),
-            n_propagating: n_prop,
-            termination_real: term_real,
-            termination_pairs: 0,
-            multiplicity_certified: set.diagnostics.multiplicity_certified,
-            multiplicity_retried: retried,
-            repeated_copies: set.diagnostics.repeated_copies,
-            degenerate_clusters: set.diagnostics.degenerate_clusters,
-            floor_accepted: set.diagnostics.floor_accepted,
-        });
+        self.acc.record_point(
+            input_index,
+            HybridPortPointReport {
+                omega,
+                channels: tracked
+                    .iter()
+                    .zip(&overlaps)
+                    .zip(accuracy)
+                    .zip(&cluster_sizes)
+                    .zip(lines.into_iter().zip(z_acc))
+                    .map(
+                        |((((m, &ov), a), &g), (line_lossy, za))| HybridChannelReport {
+                            beta: m.beta,
+                            beta_sq: m.beta_sq.re,
+                            beta_sq_im: m.beta_sq.im,
+                            ez_energy_fraction: 1.0 - m.transverse_fraction,
+                            track_overlap: ov,
+                            alpha_accuracy: a.as_ref().and_then(lossy_alpha_estimate),
+                            accuracy: a,
+                            impedance_accuracy: za,
+                            residual: m.residual,
+                            residual_floor: m.residual_floor,
+                            floor_accepted: m.residual > tol && m.residual <= m.residual_floor,
+                            cluster_size: g,
+                            // A lossy line's impedance is complex: `line_lossy`.
+                            line: None,
+                            line_lossy,
+                        },
+                    )
+                    .collect(),
+                n_propagating: n_prop,
+                termination_real: term_real,
+                termination_pairs: 0,
+                multiplicity_certified: set.diagnostics.multiplicity_certified,
+                multiplicity_retried: retried,
+                repeated_copies: set.diagnostics.repeated_copies,
+                degenerate_clusters: set.diagnostics.degenerate_clusters,
+                floor_accepted: set.diagnostics.floor_accepted,
+            },
+        );
         self.prev = tracked;
         self.prev_scale = scale;
         Ok((reported, termination))
@@ -563,8 +493,8 @@ impl LossyState {
         let channels: Vec<usize> = unit.claimed.iter().map(|&(_, c)| c).collect();
         let n_c = self.ctx.conductors.len();
         let mut fail = |reason: String| {
-            self.cluster_warn
-                .push(PortWarningKind::NonCanonicalClusterBasis {
+            self.acc
+                .record_cluster(PortWarningKind::NonCanonicalClusterBasis {
                     channels: channels.clone(),
                     omega,
                     reason,
@@ -753,7 +683,7 @@ impl LossyState {
                 )));
             }
             if own.len() > 1 {
-                self.cluster_warn.push(PortWarningKind::ClusterSplit {
+                self.acc.record_cluster(PortWarningKind::ClusterSplit {
                     channels: grp.clone(),
                     omega,
                     min_cosine: min_cos,
@@ -819,15 +749,11 @@ impl LossyState {
         first: bool,
         acc: PortAccuracyOpts,
     ) -> (Vec<Option<ModeAccuracy>>, Vec<ZOutcome>) {
-        let unavailable = |why: &str| -> Vec<ZOutcome> {
-            lines
-                .iter()
-                .map(|l| match l {
-                    Some(l) if !l.no_net_current => ZOutcome::Unavailable(why.to_string()),
-                    _ => ZOutcome::NotApplicable,
-                })
-                .collect()
-        };
+        // No net conductor current (#953): no line impedance.
+        let coarse_z: Vec<Option<LineZ>> = lines
+            .iter()
+            .map(|l| l.as_ref().filter(|l| !l.no_net_current).map(line_z_c))
+            .collect();
         let want_z = lines.iter().any(Option::is_some);
         let f = &port.face;
         let refined = self.refined.get_or_insert_with(|| {
@@ -849,7 +775,7 @@ impl LossyState {
         let Ok(set_h2) = refined.solve(omega, &opts) else {
             return (
                 vec![None; tracked.len()],
-                unavailable("the refined (h/2) lossy solve failed"),
+                unavailable_z(&coarse_z, "the refined (h/2) lossy solve failed"),
             );
         };
         let coarse: Vec<&LossyHybridMode> = tracked.iter().collect();
@@ -860,7 +786,7 @@ impl LossyState {
             self.z_h2 = Some(LineGeom::new(&r.mesh, &r.eps_r, &level_h2()));
         }
         let matched = match_refined_lossy_modes(refined, &coarse, &set_h2);
-        if first && acc.observe_rate && self.rates.is_none() {
+        if first && acc.observe_rate && self.acc.rates().is_none() {
             let base = lossy_mode_accuracy(refined, &coarse, &set_h2, None);
             let refined2 = self.refined2.get_or_insert_with(|| refined.refine());
             let mut rates = vec![NOMINAL_RATE; tracked.len()];
@@ -901,156 +827,55 @@ impl LossyState {
                     }
                 }
             }
-            self.rates = Some(rates);
+            self.acc.record_rates(rates);
             self.z_rates = Some(z_rates);
         }
-        let beta_acc = lossy_mode_accuracy(refined, &coarse, &set_h2, self.rates.as_deref());
-        let z = (0..tracked.len())
-            .map(|c| {
-                // No net conductor current (#953): no line impedance.
-                let Some(l1) = lines[c].as_ref().filter(|l| !l.no_net_current) else {
-                    return ZOutcome::NotApplicable;
-                };
-                let Some(Some(g2)) = &self.z_h2 else {
-                    return ZOutcome::Unavailable(
-                        "the refined (h/2) line operators did not assemble".into(),
-                    );
-                };
-                if cluster_sizes[c] > 1 {
-                    return ZOutcome::Unavailable(format!(
-                        "the channel is one of an exactly degenerate cluster of {} modes, whose \
-                         refined counterpart is not unique",
-                        cluster_sizes[c]
-                    ));
-                }
-                let Some((j, _)) = matched[c] else {
-                    return ZOutcome::Unavailable("no refined (h/2) counterpart matched".into());
-                };
-                let Some(l2) = g2.line_lossy(&set_h2.modes[j], omega, &refined.eps_r) else {
-                    return ZOutcome::Unavailable(
-                        "the refined (h/2) counterpart is not propagating".into(),
-                    );
-                };
-                let rates = self.z_rates.as_ref().map_or([None; 3], |r| r[c]);
-                match impedance_accuracy(&line_z_c(l1), &line_z_c(&l2), &rates) {
-                    Some(a) => ZOutcome::Estimate(a),
-                    None => ZOutcome::Unavailable("a refined line impedance is not finite".into()),
-                }
-            })
-            .collect();
+        let beta_acc = lossy_mode_accuracy(refined, &coarse, &set_h2, self.acc.rates());
+        let z = channel_z_outcomes(
+            &coarse_z,
+            cluster_sizes,
+            &matched,
+            self.z_h2.as_ref().and_then(|g| g.as_ref()),
+            self.z_rates.as_deref(),
+            |g2, j| {
+                g2.line_lossy(&set_h2.modes[j], omega, &refined.eps_r)
+                    .as_ref()
+                    .map(line_z_c)
+            },
+        );
         (beta_acc, z)
     }
 
     /// The port's report and warnings at the end of the sweep.
     pub(super) fn into_report(self, p_idx: usize) -> (HybridPortReport, Vec<PortWarning>) {
         let h = self.ctx.h;
-        let mut warnings = Vec::new();
-        for kind in self.dropped_warn {
-            let PortWarningKind::ComplexPairDropped {
-                mode_indices,
-                omega,
-                unfilled_slots,
-            } = &kind
-            else {
-                unreachable!()
-            };
-            warnings.push(PortWarning {
-                port: p_idx,
-                message: format!(
-                    "hybrid wave port {p_idx}: lossy mode {} at ω = {omega} has a degenerate \
-                     self-pairing zᵀBz ≈ 0 and cannot be terminated; the evanescent termination \
-                     window stops above it ({unfilled_slots} slot(s) unfilled). Refine the port \
-                     face below h = {h:.4e}",
-                    mode_indices[0]
-                ),
-                kind,
-            });
-        }
-        for kind in self.acc_warn.into_iter().flatten() {
-            let PortWarningKind::AccuracyAboveThreshold {
-                channel,
-                omega,
-                estimate,
-                threshold,
-                h,
-                h_required,
-                ez_energy_fraction,
-            } = &kind
-            else {
-                unreachable!()
-            };
-            warnings.push(PortWarning {
-                port: p_idx,
-                message: format!(
-                    "hybrid wave port {p_idx} channel {channel}: estimated β error {:.3} % at \
-                     ω = {omega} exceeds {:.3} % (E_z energy fraction {:.2}); refine the port \
-                     face to h ≤ {h_required:.4e} (now {h:.4e})",
-                    100.0 * estimate,
-                    100.0 * threshold,
-                    ez_energy_fraction
-                ),
-                kind,
-            });
-        }
-        for kind in self.alpha_warn.into_iter().flatten() {
-            let PortWarningKind::AttenuationAccuracyAboveThreshold {
-                channel,
-                omega,
-                estimate,
-                threshold,
-                h,
-                h_required,
-            } = &kind
-            else {
-                unreachable!()
-            };
-            warnings.push(PortWarning {
-                port: p_idx,
-                message: format!(
-                    "hybrid wave port {p_idx} channel {channel}: estimated attenuation (α) error \
-                     {:.3} % at ω = {omega} exceeds {:.3} %; refine the port face to h ≤ \
-                     {h_required:.4e} (now {h:.4e})",
-                    100.0 * estimate,
-                    100.0 * threshold,
-                ),
-                kind,
-            });
-        }
-        for kind in self.acc_unavail.into_iter().flatten() {
-            let PortWarningKind::AccuracyUnavailable { channel, omega } = &kind else {
-                unreachable!()
-            };
-            warnings.push(PortWarning {
-                port: p_idx,
-                message: format!(
-                    "hybrid wave port {p_idx} channel {channel}: no refined (h/2) counterpart \
-                     matched (or the refined lossy solve failed) at ω = {omega}; accuracy \
-                     estimate unavailable"
-                ),
-                kind,
-            });
-        }
-        warnings.extend(self.z_warn.into_warnings(p_idx));
-        if let Some((omega, n_omegas, verified)) = self.mult_warn {
-            warnings.push(multiplicity_warning(p_idx, omega, n_omegas, verified));
-        }
-        warnings.extend(
-            self.cluster_warn
-                .into_iter()
-                .map(|kind| cluster_warning(p_idx, kind)),
-        );
-        let report = HybridPortReport {
-            port: p_idx,
-            n_conductors: self.ctx.conductors.len(),
-            mesh_size: h,
-            points: self
-                .points
-                .into_iter()
-                .map(|p| p.expect("every frequency visited"))
-                .collect(),
-            observed_rates: self.rates,
-        };
-        (report, warnings)
+        let head = self
+            .dropped_warn
+            .into_iter()
+            .map(|kind| {
+                let PortWarningKind::ComplexPairDropped {
+                    mode_indices,
+                    omega,
+                    unfilled_slots,
+                } = &kind
+                else {
+                    unreachable!()
+                };
+                PortWarning {
+                    port: p_idx,
+                    message: format!(
+                        "hybrid wave port {p_idx}: lossy mode {} at ω = {omega} has a degenerate \
+                         self-pairing zᵀBz ≈ 0 and cannot be terminated; the evanescent termination \
+                         window stops above it ({unfilled_slots} slot(s) unfilled). Refine the port \
+                         face below h = {h:.4e}",
+                        mode_indices[0]
+                    ),
+                    kind,
+                }
+            })
+            .collect();
+        self.acc
+            .into_report(p_idx, self.ctx.conductors.len(), h, head)
     }
 }
 
@@ -1435,7 +1260,11 @@ mod tests {
         let ctx = FaceCtx::new(mesh, &edges, &port, 0).unwrap();
         let mut st = LossyState::new(ctx, &port, 2);
         st.channels_at(&port, 0, 0.1, 0, true, None).unwrap();
-        assert!(st.cluster_warn.is_empty(), "{:?}", st.cluster_warn);
+        assert!(
+            st.acc.cluster_kinds().is_empty(),
+            "{:?}",
+            st.acc.cluster_kinds()
+        );
         let cur: Vec<Vec<c64>> = st
             .prev
             .iter()
@@ -1476,7 +1305,7 @@ mod tests {
                 .all(|&o| o >= crate::driven::ports::DEFAULT_MIN_TRACK_OVERLAP)
         );
         st.channels_at(&port, 0, 0.12, 1, false, None).unwrap();
-        let pt = st.points[1].as_ref().unwrap();
+        let pt = st.acc.point(1).unwrap();
         for ch in &pt.channels {
             assert!(ch.track_overlap.unwrap() >= 1.0 - 1e-9);
             assert_eq!(ch.cluster_size, 2);
@@ -1491,7 +1320,7 @@ mod tests {
                 "{i:?} vs {iw:?}"
             );
         }
-        assert!(st.cluster_warn.is_empty());
+        assert!(st.acc.cluster_kinds().is_empty());
     }
 
     /// `ClusterSplit` on the lossy path: the inhomogeneous lossy coupled
@@ -1544,7 +1373,11 @@ mod tests {
         let mut st = LossyState::new(ctx, &port, 2);
         st.channels_at(&port, 0, 0.1, 0, true, None).unwrap();
         assert_eq!(st.prev.len(), 2);
-        assert!(st.cluster_warn.is_empty(), "{:?}", st.cluster_warn);
+        assert!(
+            st.acc.cluster_kinds().is_empty(),
+            "{:?}",
+            st.acc.cluster_kinds()
+        );
         assert!(
             (st.prev[0].beta_sq - st.prev[1].beta_sq).norm() > DEGENERATE_REL_TOL * st.prev_scale
         );
@@ -1563,9 +1396,9 @@ mod tests {
             vec![vec![0, 1]]
         );
         st.channels_at(&port, 0, 0.12, 1, false, None).unwrap();
-        println!("lossy cluster_warn: {:?}", st.cluster_warn);
-        assert_eq!(st.cluster_warn.len(), 1);
-        match &st.cluster_warn[0] {
+        println!("lossy cluster_warn: {:?}", st.acc.cluster_kinds());
+        assert_eq!(st.acc.cluster_kinds().len(), 1);
+        match &st.acc.cluster_kinds()[0] {
             PortWarningKind::ClusterSplit {
                 channels,
                 omega,
@@ -1581,7 +1414,7 @@ mod tests {
             }
             w => panic!("expected ClusterSplit, got {w:?}"),
         }
-        let pt = st.points[1].as_ref().unwrap();
+        let pt = st.acc.point(1).unwrap();
         assert_eq!(pt.channels.len(), 2);
         for ch in &pt.channels {
             let ovl = ch.track_overlap.unwrap();
