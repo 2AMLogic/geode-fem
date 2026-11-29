@@ -890,6 +890,10 @@ pub struct Problem {
     pub self_heating: Option<SelfHeatingTarget>,
     /// The resolved `sensitivity` section, if present (issue #707).
     pub sensitivity: Option<SensitivityTarget>,
+    /// Final-level per-tet error indicator `η_T`, parallel to
+    /// `tagged.mesh.tets`, set only by an `adaptive_mesh` driven run
+    /// (issue #1267); exported as the `eta` cell array of the field `.vtu`.
+    pub adaptive_eta: Option<Vec<f64>>,
     /// The resolved periodic boundary pairs (`boundary_conditions.periodic`;
     /// `None` when the spec lists none).
     pub periodic: Option<PeriodicSetup>,
@@ -2499,6 +2503,7 @@ pub fn load_parsed(
         thermal,
         self_heating,
         sensitivity,
+        adaptive_eta: None,
         periodic,
         bloch,
         floquet,
