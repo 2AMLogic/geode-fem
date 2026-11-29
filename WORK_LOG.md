@@ -3,6 +3,23 @@
 Chronological record of merged pull requests and closed issues, newest first.
 Maintained automatically by the Loom Guide role; entries are appended, never edited.
 
+### 2026-11-29
+
+- **PR #1841**: refactor: deduplicate with_peak_rss across patch_conformal examples
+- **PR #1840**: docs(ci): remove obsolete Flex exclusion from example compile workflow
+- **PR #1839**: ci: bound m-z integration tests and retain the cargo log
+- **PR #1825**: test: share 5x5 Krylov fixture and merge Chebyshev kind comparison
+- **Issue #1842** (closed): CI: core-tests-b's 45-min job bound forces the m-z watchdog to 18m, ~27% over the modal step time
+- **Issue #1838** (closed): Consolidate triplicated with_peak_rss helper across patch_conformal examples
+- **Issue #1823** (closed): Share the 5×5 Krylov test fixture and consolidate Chebyshev comparison solves
+- **Issue #1794** (closed): ci-example-compile.yml: stale comment block about the removed flex_precision_spike example
+
+### 2026-11-28
+
+- **PR #1837**: chore: resync installed Loom surfaces
+- **PR #1835**: refactor: share Floquet volume contractions across element orders
+- **Issue #1834** (closed): Share order-generic volume_terms across p=1 and p=2 in driven::floquet_sensitivity (~120 LOC)
+
 ### 2026-11-27
 
 - **Issue #1833** (closed): Resync installed Loom roles: Guide emits no #14204 WORK_PLAN check receipt, so every Guide docs PR is docs-only-fast-path ineligible
