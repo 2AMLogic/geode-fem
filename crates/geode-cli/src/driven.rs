@@ -117,8 +117,8 @@ use geode_core::driven::extraction::{
 };
 use geode_core::driven::ports::{
     CandidateConfirmation, DegenerateCandidate, LumpedPort, MixedPortSweepPoint, PortFaceError,
-    PortFaceProjection, WavePort, WavePortSweepPoint, solve_mixed_port_sweep_with_mode,
-    solve_wave_port_sweep_with_mode,
+    PortFaceProjection, WavePort, WavePortSweepPoint, invert_complex_dense,
+    solve_mixed_port_sweep_with_mode, solve_wave_port_sweep_with_mode,
 };
 use geode_core::driven::rom::{
     DrivenRom, RomDrive, RomError, RomExcitationPoint, RomScatteringPoint, RomSettings,
@@ -140,9 +140,10 @@ use crate::port_solves::PortSolves;
 use crate::problem::{self, Problem, UpmlRegion};
 use crate::progress::{Progress, SweepOptions, par_map};
 use crate::report::{
-    AdaptiveSweepStats, Complex, DrivenReport, FarFieldResult, FrequencyResult, MaterialEpsResult,
-    PortResult, Provenance, RoughnessKResult, SensitivityReport, SolverStats, WarningResult,
-    WaveChannelResult, WaveModeSummary, WavePortSummary,
+    AdaptiveSweepStats, Complex, DrivenAccuracy, DrivenOrderEstimate, DrivenOrderEstimatePoint,
+    DrivenReport, FarFieldResult, FrequencyResult, MaterialEpsResult, PortResult, Provenance,
+    RoughnessKResult, SensitivityReport, SolverStats, WarningResult, WaveChannelResult,
+    WaveModeSummary, WavePortSummary,
 };
 use crate::spec::{AdaptiveSweepSpec, Analysis, SolverSpec};
 use serde_json::json;
@@ -232,6 +233,18 @@ pub fn run(
         ));
     }
     let p = p;
+    if p.floquet.is_some() {
+        if dataset.is_some() || check_gradient {
+            return Err(CliError::InvalidSpec(
+                "`--dataset` / `--check-gradient` are not supported with `floquet_ports`".into(),
+            ));
+        }
+        if outdir.is_some() {
+            eprintln!("note: --outdir: field export is not supported for Floquet-port specs");
+        }
+        p.print_load_warnings();
+        return crate::floquet::run(&p, provenance, touchstone, opts);
+    }
     if dataset.is_some() {
         validate_dataset(&p)?;
     }
@@ -287,10 +300,12 @@ pub fn run(
     };
     warnings.splice(0..0, preconditioner_warnings);
     // `∂|S11|²/∂ε_r` per frequency (issue #739); `problem::load` admitted
-    // the `sensitivity` section only for a one-lumped-port direct dense
-    // sweep without UPML.
+    // the `sensitivity` section only for a one-lumped-port direct sweep
+    // without UPML — dense, or under the `sweep.adaptive` bypass with
+    // full-order gradients (Epic #841 Phase 4, issue #1627).
     // The N-port S-matrix sensitivity (issue #883) differentiates the
-    // forward just reported (it checks its own S against `results`).
+    // forward just reported (it checks its own S against `results`; under
+    // the bypass, against a freshly solved dense reference instead).
     let sensitivities = p
         .sensitivity
         .as_ref()
@@ -317,6 +332,17 @@ pub fn run(
             }
         })
         .transpose()?;
+    let accuracy = if p.hcurl_space.is_some() && p.wave_ports.is_empty() {
+        let est = order_estimate(&p, &results, opts)?;
+        if let Some(w) = &est.warning {
+            eprintln!("warning: {w}");
+        }
+        Some(DrivenAccuracy {
+            order_estimate: est,
+        })
+    } else {
+        None
+    };
     Ok(DrivenReport {
         provenance,
         kind: "driven",
@@ -332,7 +358,83 @@ pub fn run(
         sensitivities,
         warnings,
         adaptive_mesh,
+        accuracy,
+        floquet: None,
     })
+}
+
+/// Warning threshold on the same-mesh p=1 vs p=2 S-matrix difference
+/// `max |ΔS|` (`accuracy.order_estimate`, issue #1265).
+const ORDER_ESTIMATE_S_THRESHOLD: f64 = 0.02;
+
+/// Re-solve the lumped-port sweep at order 1 on the same mesh
+/// (`p.pec_mask_p1`) and compare S with the order-2 `results`.
+fn order_estimate(
+    p: &Problem,
+    results: &[FrequencyResult],
+    opts: SweepOptions,
+) -> Result<DrivenOrderEstimate, CliError> {
+    type B = CompiledBackend;
+    let lumped = lumped_ports(p);
+    let surfaces = impedance_walls(p);
+    let bcs = DrivenBcs {
+        pec_interior_mask: &p.pec_mask_p1,
+    };
+    let binding = FrequencyMaterials::constant(p);
+    let device = <B as BackendTypes>::Device::default();
+    let op = s_parameter_operator::<B>(
+        &p.tagged.mesh,
+        binding.materials(),
+        p.sigma(),
+        &bcs,
+        &lumped,
+        &surfaces,
+        &device,
+    )?;
+    let mode = solver_mode(p);
+    let n = p.ports.len();
+    let points = par_map(results.len(), opts.jobs, |index| {
+        let device = <B as BackendTypes>::Device::default();
+        let pt = s_parameter_point::<B>(&op, p.frequencies[index].k0, mode, &device)?;
+        let diff = |i: usize, j: usize| {
+            let [re, im] = results[index].s[i][j];
+            (c64::new(re, im) - pt.s.entry(i, j)).norm()
+        };
+        let delta_s_max = (0..n)
+            .flat_map(|i| (0..n).map(move |j| (i, j)))
+            .map(|(i, j)| diff(i, j))
+            .fold(0.0, f64::max);
+        Ok::<_, CliError>(DrivenOrderEstimatePoint {
+            index,
+            frequency_hz: p.frequencies[index].hz,
+            delta_s_max,
+            delta_s11: diff(0, 0),
+        })
+    })?;
+    Ok(order_estimate_from(points, ORDER_ESTIMATE_S_THRESHOLD))
+}
+
+fn order_estimate_from(
+    points: Vec<DrivenOrderEstimatePoint>,
+    threshold: f64,
+) -> DrivenOrderEstimate {
+    let delta_s_max = points.iter().map(|q| q.delta_s_max).fold(0.0, f64::max);
+    let above_threshold = delta_s_max > threshold;
+    let warning = above_threshold.then(|| {
+        format!(
+            "order-1 and order-2 S-matrices differ by up to {delta_s_max:.4} (> {threshold}) on \
+             this mesh: the order-1 discretization error is large here (the order-2 result is \
+             presumed closer, not certified); refine the mesh to confirm"
+        )
+    });
+    DrivenOrderEstimate {
+        reference_order: 1,
+        points,
+        delta_s_max,
+        threshold,
+        above_threshold,
+        warning,
+    }
 }
 
 /// `--dataset` preconditions, checked before any solve: a `sensitivity`
@@ -685,7 +787,7 @@ pub fn sweep(
             solved: pt.solved,
             iterations: pt.iters_per_rhs.clone(),
             z_ohm: matrix(&z, n),
-            y_s: invert(&z, n).map(|y| matrix(&y, n)),
+            y_s: invert_complex_dense(&z, n).map(|y| matrix(&y, n)),
             s: matrix(&pt.s.s, n),
             ports,
             sigma_max: None,
@@ -1929,54 +2031,26 @@ fn matrix(m: &[c64], n: usize) -> Vec<Vec<Complex>> {
         .collect()
 }
 
-/// Inverse of a row-major `n × n` complex matrix by Gauss–Jordan with
-/// partial pivoting; `None` if (numerically) singular.
-pub(crate) fn invert(a: &[c64], n: usize) -> Option<Vec<c64>> {
-    let zero = c64::new(0.0, 0.0);
-    let one = c64::new(1.0, 0.0);
-    let mut m = a.to_vec();
-    let mut inv = vec![zero; n * n];
-    for i in 0..n {
-        inv[i * n + i] = one;
-    }
-    let scale = a.iter().map(|z| z.norm()).fold(0.0, f64::max);
-    for col in 0..n {
-        let piv = (col..n)
-            .max_by(|&r1, &r2| m[r1 * n + col].norm().total_cmp(&m[r2 * n + col].norm()))?;
-        if m[piv * n + col].norm() <= 1e-14 * scale {
-            return None;
-        }
-        if piv != col {
-            for c in 0..n {
-                m.swap(piv * n + c, col * n + c);
-                inv.swap(piv * n + c, col * n + c);
-            }
-        }
-        let d = one / m[col * n + col];
-        for c in 0..n {
-            m[col * n + c] *= d;
-            inv[col * n + c] *= d;
-        }
-        for r in 0..n {
-            if r != col {
-                let f = m[r * n + col];
-                if f != zero {
-                    for c in 0..n {
-                        let (mc, ic) = (m[col * n + c], inv[col * n + c]);
-                        m[r * n + c] -= f * mc;
-                        inv[r * n + c] -= f * ic;
-                    }
-                }
-            }
-        }
-    }
-    Some(inv)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use geode_core::driven::extraction::PortCircuit;
+
+    #[test]
+    fn driven_order_estimate_trips_the_threshold_warning() {
+        let pt = |index, d| DrivenOrderEstimatePoint {
+            index,
+            frequency_hz: 1.0e9,
+            delta_s_max: d,
+            delta_s11: d,
+        };
+        let est = order_estimate_from(vec![pt(0, 0.001), pt(1, 0.05)], 0.02);
+        assert!(est.above_threshold);
+        assert_eq!(est.delta_s_max, 0.05);
+        assert!(est.warning.is_some());
+        let calm = order_estimate_from(vec![pt(0, 0.001)], 0.02);
+        assert!(!calm.above_threshold && calm.warning.is_none());
+    }
 
     fn circuit(v: f64, i: f64) -> PortCircuit {
         let (v, i) = (c64::new(v, 0.0), c64::new(i, 0.0));
@@ -2208,7 +2282,7 @@ mod tests {
             c64::new(0.5, 0.0),
             c64::new(3.0, -1.0),
         ];
-        let inv = invert(&a, 2).unwrap();
+        let inv = invert_complex_dense(&a, 2).unwrap();
         for r in 0..2 {
             for c in 0..2 {
                 let mut acc = c64::new(0.0, 0.0);
@@ -2219,7 +2293,17 @@ mod tests {
                 assert!((acc - c64::new(want, 0.0)).norm() < 1e-12);
             }
         }
-        assert!(invert(&[c64::new(0.0, 0.0)], 1).is_none());
+        // One test per singularity case (issue #1791): exactly singular
+        // (all-zero) and near-singular relative to max|a| — the relative
+        // rule that keeps `y_s: None` for near-singular port Z.
+        assert!(invert_complex_dense(&[c64::new(0.0, 0.0)], 1).is_none());
+        let near_singular = [
+            c64::new(1.0, 0.0),
+            c64::new(0.0, 0.0),
+            c64::new(0.0, 0.0),
+            c64::new(1e-15, 0.0),
+        ];
+        assert!(invert_complex_dense(&near_singular, 2).is_none());
     }
 
     /// A shell whose inner wall is the box `[-10, 10]³`.

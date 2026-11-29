@@ -209,6 +209,7 @@
 //! The adaptive PROM is never used here: sensitivities are always
 //! full-order (the bypass default of Epic #841 Phase 4).
 
+use crate::vec3::sorted3;
 use std::collections::HashMap;
 
 use burn::tensor::backend::Backend;
@@ -224,13 +225,12 @@ use crate::driven::ports::{
     ChanAt, ChanOrigin, FaceModeSet, HybridWavePort, LumpedPort, WavePort, WavePortSpec,
     assemble_modal_flux, assemble_port_flux, hybrid_port_channel_sweep,
 };
-use crate::driven::shape::{
-    Dual, nedelec_local_dual, nedelec_local_dual_tensor, wall_face_mass_dual,
-};
+use crate::driven::shape::{nedelec_local_dual, nedelec_local_dual_tensor, wall_face_mass_dual};
 use crate::driven::solve::{
     CurrentSource, DrivenBcs, DrivenError, DrivenMaterials, DrivenOperator, DrivenSource,
     ElementOrder, SolverMode, SurfaceImpedanceBc, WallParam, validate_driven_surfaces,
 };
+use crate::dual::Dual;
 use crate::mesh::{TET_LOCAL_FACES, TaggedTetMesh, TetMesh};
 use crate::shape::{BoundaryMotionDof, FreeformBoundaryMorph};
 
@@ -417,11 +417,6 @@ impl EpsDirection {
             axis: Some(axis),
             ..Self::new(region, name, d_eps)
         }
-    }
-
-    /// The diagonal component this direction acts on (`None`: isotropic).
-    pub fn axis_index(&self) -> Option<usize> {
-        self.axis
     }
 
     /// `tan δ` of a region at **fixed `ε′`**: `ε = ε′(1 − j tan δ)`, so
@@ -628,23 +623,6 @@ impl ShapeDesign {
             )));
         }
         Ok(Self { columns, names })
-    }
-
-    /// The columns of a [`FreeformBoundaryMorph`], one name per column.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::from_columns`].
-    pub fn from_morph(
-        morph: &FreeformBoundaryMorph,
-        names: Vec<String>,
-    ) -> Result<Self, SSensitivityError> {
-        Self::from_columns(
-            (0..morph.n_dofs())
-                .map(|i| morph.velocity(i).to_vec())
-                .collect(),
-            names,
-        )
     }
 
     /// One column per [`GroupTranslation`]: the named 2-D physical groups'
@@ -1675,12 +1653,6 @@ fn check_drive(
     Ok(())
 }
 
-fn sorted3(t: [u32; 3]) -> [u32; 3] {
-    let mut t = t;
-    t.sort_unstable();
-    t
-}
-
 /// Every tet bounding one of `faces`.
 fn tets_on_faces(face_tets: &HashMap<[u32; 3], Vec<usize>>, faces: &[[u32; 3]]) -> Vec<usize> {
     let mut out: Vec<usize> = faces
@@ -2396,7 +2368,6 @@ impl<'n> Prepared<'n> {
 
         let shape = match (&design.shape, moving) {
             (Some(s), Some(mv)) => {
-                let tet_edges = mesh.tet_edges();
                 let lookup = crate::elements::whitney::edge_lookup(&edges);
                 let mut wall_faces = Vec::new();
                 for (wall, bc) in net.surfaces.iter().enumerate() {
@@ -2415,18 +2386,13 @@ impl<'n> Prepared<'n> {
                         });
                     }
                 }
+                let (tet_idx, tet_sign) = mesh.tet_edge_tables();
                 Some(ShapeData {
                     wall_faces,
                     columns: s.columns.clone(),
                     moving: mv,
-                    tet_idx: tet_edges
-                        .iter()
-                        .map(|row| std::array::from_fn(|i| row[i].0))
-                        .collect(),
-                    tet_sign: tet_edges
-                        .iter()
-                        .map(|row| std::array::from_fn(|i| row[i].1))
-                        .collect(),
+                    tet_idx,
+                    tet_sign,
                 })
             }
             _ => None,
@@ -3462,10 +3428,9 @@ impl<'n> Prepared<'n> {
     fn mode_notes(&self, at: &NetAt<'_>) -> Vec<HybridModeNote> {
         let mut out = Vec::new();
         let mut local = vec![0usize; self.ports.len()];
-        let chans_of_port = |c: usize| -> Option<usize> { at.hyb[c].as_ref().map(|h| h.port) };
-        for c in 0..at.n_ch {
-            let Some(p) = chans_of_port(c) else { continue };
-            let h = at.hyb[c].as_ref().expect("checked");
+        for hc in at.hyb.iter().take(at.n_ch) {
+            let Some(h) = hc.as_ref() else { continue };
+            let p = h.port;
             for w in h.deriv.warnings() {
                 out.push(HybridModeNote {
                     port: p,

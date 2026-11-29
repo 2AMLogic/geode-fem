@@ -24,7 +24,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 use serde_json::Value;
 
@@ -114,6 +114,11 @@ const EXAMPLES: &[(&str, Option<&str>, Input)] = &[
         Some("sphere_lossy_pec_golden.json"),
         Input::Spec("eigen"),
     ),
+    // The same vacuum PEC box at order 1 (finest mesh) and order 2
+    // (coarsest mesh), issue #1265; `p2_box_cavity_beats_p1_at_equal_accuracy`
+    // pins the accuracy ordering against the analytic modes.
+    ("eigen/box_cavity_p1.json", None, Input::Spec("eigen")),
+    ("eigen/box_cavity_p2.json", None, Input::Spec("eigen")),
     (
         "capacitance/coax.json",
         Some("capacitance_coax_smoke.json"),
@@ -131,6 +136,9 @@ const EXAMPLES: &[(&str, Option<&str>, Input)] = &[
         Some("capacitance_triax_smoke.toml"),
         Input::Spec("capacitance"),
     ),
+    // The Maxwell-Wagner two-layer bar of `tests/eqs_golden.rs` (issue
+    // #1494); its mesh is checked byte-identical there.
+    ("eqs/eqs_two_layer.json", None, Input::Spec("eqs")),
     (
         "inductance/coax.json",
         Some("inductance_coax_smoke.json"),
@@ -192,19 +200,15 @@ const EXAMPLES: &[(&str, Option<&str>, Input)] = &[
     ),
 ];
 
-fn manifest_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
+#[path = "support/cli.rs"]
+mod cli_support;
+#[path = "support/gmsh.rs"]
+mod gmsh;
+use cli_support::{geode, manifest_dir};
+use gmsh::gmsh_or_skip;
 
 fn examples() -> PathBuf {
     manifest_dir().join("examples")
-}
-
-fn geode(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_geode"))
-        .args(args)
-        .output()
-        .expect("spawn geode")
 }
 
 /// Require success; return the report.
@@ -245,35 +249,6 @@ fn assert_schema_valid(v: &jsonschema::Validator, doc: &Value, what: &str) {
         .map(|e| format!("{e} (at `{}`)", e.instance_path()))
         .collect();
     assert!(errs.is_empty(), "{what}:\n{}", errs.join("\n"));
-}
-
-/// `true` if a Gmsh binary is runnable. Otherwise skip loudly — or fail
-/// when `GEODE_REQUIRE_GMSH=1` (CI).
-fn gmsh_or_skip(test: &str) -> bool {
-    let bin = std::env::var_os("GEODE_GMSH")
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "gmsh".into());
-    let found = Command::new(&bin)
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success());
-    if found {
-        return true;
-    }
-    let msg = format!(
-        "gmsh ({}) is not runnable: install Gmsh (`apt-get install gmsh` / `brew install gmsh`) \
-         or set GEODE_GMSH",
-        bin.to_string_lossy()
-    );
-    if std::env::var("GEODE_REQUIRE_GMSH").is_ok_and(|v| v == "1") {
-        panic!("GEODE_REQUIRE_GMSH=1 but {msg}");
-    }
-    eprintln!(
-        "\n########################################################################\n\
-         ## SKIPPING {test}: {msg}\n\
-         ########################################################################\n"
-    );
-    false
 }
 
 /// Every `.json` / `.toml` under `dir`, as `/`-separated paths relative to
@@ -501,4 +476,49 @@ fn every_cookbook_layout_meshes_to_a_checked_starter_spec() {
             );
         }
     }
+}
+
+/// Issue #1265: at equal accuracy p=2 on the coarsest box mesh beats p=1 on
+/// the finest, against the analytic `k = π·sqrt((m/a)² + (n/b)² + (p/d)²)`
+/// of the `2 × 0.9 × 1.0` box (the two README-quoted bounds).
+#[test]
+fn p2_box_cavity_beats_p1_at_equal_accuracy() {
+    let analytic = std::f64::consts::PI * (1.0f64 / 4.0 + 1.0).sqrt();
+    let lowest = |name: &str| -> f64 {
+        let spec = examples().join("eigen").join(name);
+        let v = ok(geode(&["eigen", s(&spec)]), name);
+        v["modes"][0]["k0"].as_f64().unwrap()
+    };
+    let err = |k: f64| (k - analytic).abs() / analytic;
+    let (e1, e2) = (
+        err(lowest("box_cavity_p1.json")),
+        err(lowest("box_cavity_p2.json")),
+    );
+    assert!(e2 < 1e-3, "p=2 error {e2:.5}");
+    assert!(e1 > 3e-3, "p=1 error {e1:.5}");
+    assert!(e2 * 5.0 < e1, "p=2 {e2:.5} vs p=1 {e1:.5}");
+}
+
+/// Issue #1265: `accuracy.order_estimate` — the coarse-mesh p=2 cookbook box
+/// trips the same-mesh p=1 vs p=2 warning; a p=1 report carries no `accuracy`.
+#[test]
+fn p2_eigen_reports_same_mesh_order_estimate() {
+    let run = |name: &str| {
+        ok(
+            geode(&["eigen", s(&examples().join("eigen").join(name))]),
+            name,
+        )
+    };
+    let p2 = run("box_cavity_p2.json");
+    let est = &p2["accuracy"]["order_estimate"];
+    assert_eq!(est["reference_order"], 1);
+    assert_eq!(
+        est["modes"].as_array().unwrap().len(),
+        p2["modes"].as_array().unwrap().len()
+    );
+    let max = est["delta_f_rel_max"].as_f64().unwrap();
+    assert!(max > 5e-3 && max < 0.1, "delta_f_rel_max {max}");
+    assert_eq!(est["above_threshold"], true);
+    assert!(est["warning"].as_str().unwrap().contains("order-1"));
+    assert!(run("box_cavity_p1.json").get("accuracy").is_none());
 }

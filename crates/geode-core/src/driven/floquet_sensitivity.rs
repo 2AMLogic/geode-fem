@@ -64,19 +64,61 @@
 //! `dg/dθ = −2 Re Σ_q Λ_qᵀ (∂A) R_q` with `Λ_q = Σ_p C_pq √(y_p/y_q) L_p`
 //! the folded adjoint, so the cost is `n_p` contractions and not `n_p²`.
 //!
+//! # The lumped delta-gap feed
+//!
+//! [`floquet_edge_gamma_vjp`] (Epic #1252 Phase 4c, issue #1578) is the
+//! same identity for the **lumped delta-gap** figure of merit, the one the
+//! TCDA baseline and the Phase-4 kill criterion are defined on: the scan
+//! impedance `Z` of [`FloquetCell::edge_scan_impedance`] and
+//! `Γ = (Z − z_ref)/(Z + z_ref)` at a real feed-line impedance `z_ref`.
+//! The forward is one solve against the delta-gap drive,
+//!
+//! ```text
+//! A_r x = b,   b = −iω Pᴴ e_feed,   Z = −e_feedᵀ P x,
+//! ```
+//!
+//! and neither `b` nor the read-out depends on θ: `edge_current_rhs` and
+//! `edge_voltage` use only `ω`, the prolongation and the edge DOF itself,
+//! never a node coordinate, so a shape column that moves the feed-edge
+//! nodes adds no extra term (the edge DOF *is* `∫E·dl` along the edge,
+//! whatever the edge's length). Differentiating `A_r x = b` gives
+//!
+//! ```text
+//! ∂Z = μᵀ Pᴴ (∂A) P x,          A_rᵀ μ = Pᵀ e_feed,
+//! ∂|Γ|² = 2 Re( conj(Γ) · 2 z_ref/(Z + z_ref)² · ∂Z ),
+//! ```
+//!
+//! one [`FactoredFloquetCell::back_solve_transpose`] on the forward LU, so
+//! again exactly one factorization per `(ω, θ, φ)`. The adjoint right-hand
+//! side is read back off the forward drive, `Pᵀ e_feed = conj(b)/(iω)`,
+//! and the full-space adjoint field is `conj(P) μ` for the same reason as
+//! above. Unlike the S-matrix identity there is **no leading minus sign**:
+//! `Z` is read from `x` and not from a port scattering ratio, so
+//! `∂Z/∂θ = lᵀ (∂A) r` directly.
+//!
+//! Every fence of the S-matrix path applies unchanged, including
+//! [`FloquetSensitivityError::ShapeMovesPinnedNode`] for a column that
+//! moves a port-face or periodic-face node; the *feed* edge is interior,
+//! so moving it is allowed and differentiated.
+//!
 //! # Scope
 //!
-//! p=1, direct LU, one `(ω, k_t)` per call, scalar per-tet `ε` (complex
-//! allowed) and optional `σ`, as the forward. Moving port or periodic
-//! faces is a later phase.
+//! Both element orders (p=1 and p=2, issue #1683), direct LU, one
+//! `(ω, k_t)` per call, scalar per-tet `ε` (complex allowed) and optional
+//! `σ`, as the forward. Moving port or periodic faces is a later phase.
 
 use faer::c64;
 
+use crate::assembly::hcurl_space::{HcurlSpace, TetOrientation};
 use crate::driven::floquet::{
-    FactoredFloquetCell, FloquetCell, FloquetChannel, FloquetError, FloquetSolution,
+    FactoredFloquetCell, FloquetCell, FloquetChannel, FloquetError, FloquetIncidence,
+    FloquetSolution,
 };
 use crate::driven::s_sensitivity::{MaterialDesign, SParam, ShapeDesign};
-use crate::driven::shape::{Dual, nedelec_local_dual};
+use crate::driven::shape::{nedelec_local_dual, nedelec2_local_dual};
+use crate::dual::Dual;
+use crate::elements::ElementOrder;
+use crate::elements::nedelec_p2::TET_NEDELEC2_DOFS;
 use crate::mesh::TetMesh;
 use crate::mesh::periodic::PeriodicMap;
 
@@ -404,11 +446,131 @@ where
     })
 }
 
+/// The [`floquet_s_vjp`] objective `g = |S_ff|² = |Γ_active|²` for the feed
+/// channel at position `feed` of the propagating set (see
+/// [`FloquetCell::feed_propagating_index`]), with the Wirtinger cotangent
+/// `∂g/∂S_ff = conj(S_ff)` and zero elsewhere (Epic #1252 Phase 3, #1515).
+pub fn gamma_sq_objective(feed: usize) -> impl Fn(&[Vec<c64>]) -> (f64, Vec<Vec<c64>>) {
+    move |s: &[Vec<c64>]| {
+        let np = s.len();
+        let mut cot = vec![vec![c64::new(0.0, 0.0); np]; np];
+        let g = s[feed][feed];
+        cot[feed][feed] = g.conj();
+        (g.norm_sqr(), cot)
+    }
+}
+
+/// Result of [`floquet_edge_gamma_vjp`]: the lumped-feed scan impedance,
+/// its reflection on a real feed line and the gradient of `|Γ|²`.
+#[derive(Debug, Clone)]
+pub struct FloquetEdgeVjp {
+    /// Angular frequency.
+    pub omega: f64,
+    /// Transverse wave vector of the scan (from `(theta, phi)`).
+    pub k_t: [f64; 3],
+    /// The scan impedance `Z` ([`FloquetCell::edge_scan_impedance`]).
+    pub z: c64,
+    /// The feed-line reference impedance the reflection is taken against.
+    pub z_ref: f64,
+    /// `Γ = (Z − z_ref)/(Z + z_ref)`.
+    pub gamma: c64,
+    /// The objective `g = |Γ|²`.
+    pub objective: f64,
+    /// `∂Z/∂θ`, in [`Self::params`] order (the complex derivative the FD
+    /// check is most sensitive on; `grad` is a contraction of it).
+    pub dz: Vec<c64>,
+    /// `dg/dθ = d|Γ|²/dθ`, in [`Self::params`] order.
+    pub grad: Vec<f64>,
+    /// The parameters: every region's `ε′` (if selected), then every
+    /// region's `ε″` (if selected), then the shape columns.
+    pub params: Vec<SParam>,
+    /// Sparse LU factorizations this call performed (1: the adjoint shares
+    /// the forward LU).
+    pub n_factorizations: usize,
+    /// Transpose back-substitutions on that LU (1).
+    pub n_adjoint_solves: usize,
+}
+
+/// `d|Γ|²/dθ` of the **lumped delta-gap feed** of a [`FloquetCell`] at one
+/// scan point, with `Γ = (Z − z_ref)/(Z + z_ref)` and `Z` the scan
+/// impedance of [`FloquetCell::edge_scan_impedance`] on the full edge DOF
+/// `edge` (module docs: the identity, the parameters, the fences).
+///
+/// `theta` / `phi` are the scan angles of the forward, not a `k_t`: the
+/// transverse wave vector is taken from them exactly as
+/// [`FloquetCell::edge_scan_impedance`] does, so the gradient belongs to
+/// the number the baseline and the kill criterion are recorded on.
+///
+/// One factorization and one transpose back-solve per call.
+///
+/// # Errors
+///
+/// [`FloquetSensitivityError::InvalidDesign`] for a non-positive `z_ref`,
+/// an out-of-range or PEC-eliminated `edge`, a non-positive `omega`, a
+/// design inconsistent with the cell, or the removable singularity
+/// `Z + z_ref = 0`; the shape / material fences of
+/// [`floquet_s_sensitivity`]; and [`FloquetSensitivityError::Floquet`] for
+/// a forward failure.
+#[allow(clippy::too_many_arguments)]
+pub fn floquet_edge_gamma_vjp(
+    cell: &FloquetCell,
+    geo: &FloquetGeometry<'_>,
+    omega: f64,
+    theta: f64,
+    phi: f64,
+    edge: usize,
+    z_ref: f64,
+    design: &FloquetDesign,
+    opts: &FloquetSensitivityOptions,
+) -> Result<FloquetEdgeVjp, FloquetSensitivityError> {
+    let invalid = |m: String| FloquetSensitivityError::InvalidDesign(m);
+    if !(z_ref > 0.0 && z_ref.is_finite()) {
+        return Err(invalid(format!(
+            "the feed-line reference impedance must be finite and positive (got {z_ref})"
+        )));
+    }
+    let prep = Prepared::new(cell, geo, design)?;
+    let n0 = cell.factorization_count();
+    let at = prep.solve_edge_at(omega, theta, phi, edge, opts)?;
+    let zr = c64::new(z_ref, 0.0);
+    let den = at.z + zr;
+    if den == c64::new(0.0, 0.0) {
+        return Err(invalid(format!(
+            "Z + z_ref = 0 at this scan point (Z = {}): Γ has a pole here",
+            at.z
+        )));
+    }
+    let gamma = (at.z - zr) / den;
+    // dΓ/dZ = 2 z_ref/(Z + z_ref)²; g = |Γ|² has Wirtinger ∂g/∂Γ = conj(Γ).
+    let dgamma_dz = c64::new(2.0 * z_ref, 0.0) / (den * den);
+    let chain = gamma.conj() * dgamma_dz;
+    // ∂Z/∂θ = lᵀ (∂A) r with l = conj(P) μ and r = P x: one pair.
+    let terms = prep.volume_terms(omega, &[&at.left], &[&at.right]);
+    let dz: Vec<c64> = terms.iter().map(|row| row[0]).collect();
+    let grad: Vec<f64> = dz.iter().map(|&d| 2.0 * (chain * d).re).collect();
+    Ok(FloquetEdgeVjp {
+        omega,
+        k_t: at.k_t,
+        z: at.z,
+        z_ref,
+        gamma,
+        objective: gamma.norm_sqr(),
+        dz,
+        grad,
+        params: prep.params.clone(),
+        n_factorizations: cell.factorization_count() - n0,
+        n_adjoint_solves: 1,
+    })
+}
+
 /// Shape design data: per-node "moves" flags.
 struct ShapeData<'a> {
     design: &'a ShapeDesign,
     moving: Vec<bool>,
 }
+
+type LocalDualFn<const N: usize> =
+    fn(&[[Dual; 3]; 4]) -> ([[Dual; N]; N], [[Dual; N]; N], [[Dual; 3]; N]);
 
 struct Prepared<'a> {
     cell: &'a FloquetCell,
@@ -416,8 +578,23 @@ struct Prepared<'a> {
     material: Option<&'a MaterialDesign>,
     shape: Option<ShapeData<'a>>,
     params: Vec<SParam>,
-    tet_idx: Vec<[u32; 6]>,
-    tet_sign: Vec<[i8; 6]>,
+    /// The H(curl) space of the cell's order, rebuilt from the geometry's
+    /// mesh: the per-tet DOFs and orientations for both orders and the DOF→entity
+    /// map of the pinned-node fence (issue #1683).
+    space: HcurlSpace,
+}
+
+/// The forward and adjoint full-edge fields of the lumped delta-gap feed
+/// at one `(ω, θ, φ)` (issue #1578).
+struct EdgeAt {
+    /// Transverse wave vector the forward was solved at.
+    k_t: [f64; 3],
+    /// The scan impedance `Z = −e_feedᵀ P x`.
+    z: c64,
+    /// The full-space adjoint field `conj(P) μ`.
+    left: Vec<c64>,
+    /// The full-space forward field `P x`.
+    right: Vec<c64>,
 }
 
 /// The forward and adjoint fields at one `(ω, k_t)`.
@@ -438,12 +615,17 @@ impl<'a> Prepared<'a> {
         let invalid = |m: String| FloquetSensitivityError::InvalidDesign(m);
         let mesh = geo.mesh;
         let n_tets = mesh.n_tets();
-        let edges = mesh.edges();
-        if cell.operator().n_dofs() != edges.len() {
+        // The space of the cell's order on this mesh: the sizing check and
+        // the per-tet DOF layout of the volume terms come from it, at both
+        // orders (issue #1683).
+        let order = cell.operator().order();
+        let space = HcurlSpace::build(mesh, order);
+        if cell.operator().n_dofs() != space.n_dofs() {
             return Err(invalid(format!(
-                "the cell has {} edge DOFs, the mesh {} edges: it was assembled on another mesh",
+                "the cell has {} edge DOFs, the mesh's {order} space has {}: it was assembled \
+                 on another mesh",
                 cell.operator().n_dofs(),
-                edges.len()
+                space.n_dofs()
             )));
         }
         if !geo.map.matches_mesh(mesh) {
@@ -466,15 +648,6 @@ impl<'a> Prepared<'a> {
         if design.material.is_none() && design.shape.is_none() {
             return Err(invalid("the design has no parameters".into()));
         }
-        let tet_edges = mesh.tet_edges();
-        let tet_idx: Vec<[u32; 6]> = tet_edges
-            .iter()
-            .map(|row| std::array::from_fn(|i| row[i].0))
-            .collect();
-        let tet_sign: Vec<[i8; 6]> = tet_edges
-            .iter()
-            .map(|row| std::array::from_fn(|i| row[i].1))
-            .collect();
 
         let mut params = Vec::new();
         if let Some(m) = &design.material {
@@ -484,15 +657,21 @@ impl<'a> Prepared<'a> {
                     m.region_of_tet().len()
                 )));
             }
-            for port in 0..2 {
+            // All of a port-face triangle's DOFs sit on the port:
+            // `3·dofs_per_edge + dofs_per_face` (three edges and the face
+            // itself; 3 at p=1, 8 at p=2). A tet sharing only an edge or a
+            // vertex with the port holds strictly fewer (issue #1683).
+            let dofs_on_port_face = 3 * order.dofs_per_edge() + order.dofs_per_face();
+            for port in 0..cell.n_ports() {
                 let dofs = cell.port_dofs(port);
                 for (t, r) in m.region_of_tet().iter().enumerate() {
                     let Some(region) = *r else { continue };
-                    let on_face = tet_idx[t]
+                    let on_face = space
+                        .tet_dofs(t)
                         .iter()
-                        .filter(|&&e| dofs.binary_search(&(e as usize)).is_ok())
+                        .filter(|&&d| dofs.binary_search(&(d as usize)).is_ok())
                         .count();
-                    if on_face >= 3 {
+                    if on_face >= dofs_on_port_face {
                         return Err(FloquetSensitivityError::MaterialTouchesPort {
                             region,
                             tet: t,
@@ -510,7 +689,21 @@ impl<'a> Prepared<'a> {
         }
         let shape = match &design.shape {
             Some(sh) => {
-                let moving = check_shape(cell, geo, sh, &edges)?;
+                // The nodes of the mesh entity carrying each DOF (the
+                // pinned-node fence): an edge DOF moves with its two
+                // endpoints, a face DOF with its three (issue #1683).
+                let mut dof_nodes: Vec<([u32; 3], usize)> = vec![([0; 3], 0); space.n_dofs()];
+                for (e, ed) in space.edges().iter().enumerate() {
+                    for &d in space.edge_dofs(e) {
+                        dof_nodes[d as usize] = ([ed[0], ed[1], u32::MAX], 2);
+                    }
+                }
+                for (f, fd) in space.faces().iter().enumerate() {
+                    for &d in space.face_dofs(f) {
+                        dof_nodes[d as usize] = (*fd, 3);
+                    }
+                }
+                let moving = check_shape(cell, geo, sh, &dof_nodes)?;
                 params.extend((0..sh.n_columns()).map(|column| SParam::Shape { column }));
                 Some(ShapeData { design: sh, moving })
             }
@@ -525,8 +718,7 @@ impl<'a> Prepared<'a> {
             material: design.material.as_ref(),
             shape,
             params,
-            tet_idx,
-            tet_sign,
+            space,
         })
     }
 
@@ -575,30 +767,122 @@ impl<'a> Prepared<'a> {
         })
     }
 
-    /// `t[param][pair] = l_pairᵀ (∂A/∂θ_param) r_pair` on full edge vectors.
+    /// Factor once at the scan point, solve the delta-gap forward and the
+    /// one adjoint on that LU, and expand both to full edge vectors
+    /// (module docs: "The lumped delta-gap feed").
+    fn solve_edge_at(
+        &self,
+        omega: f64,
+        theta: f64,
+        phi: f64,
+        edge: usize,
+        opts: &FloquetSensitivityOptions,
+    ) -> Result<EdgeAt, FloquetSensitivityError> {
+        let invalid = |m: String| FloquetSensitivityError::InvalidDesign(m);
+        // A feed edge is a **mesh edge**, not a DOF id: at p=2 the space has
+        // more DOFs than edges (issue #1683), and an index past the edge
+        // table would silently alias a face DOF.
+        let n_edges = self.geo.mesh.edges().len();
+        if edge >= n_edges {
+            return Err(invalid(format!(
+                "feed edge {edge} is out of range; the mesh has {n_edges} edges"
+            )));
+        }
+        if !(omega > 0.0 && omega.is_finite()) {
+            return Err(invalid(format!(
+                "the delta-gap drive needs a finite positive omega (got {omega})"
+            )));
+        }
+        let inc = FloquetIncidence {
+            theta,
+            phi,
+            from_port: 0,
+        };
+        let k_t = self.cell.k_t_of(omega, &inc)?;
+        let fac: FactoredFloquetCell<'_> = self.cell.factor(omega, k_t, phi)?;
+        let b = fac
+            .edge_current_rhs(edge)?
+            .ok_or_else(|| invalid(format!("feed edge {edge} is PEC-eliminated")))?;
+        let n = fac.n_reduced();
+        let zero = c64::new(0.0, 0.0);
+        let mut x = vec![zero; n];
+        fac.back_solve(&b, &mut x)?;
+        let z = -fac.edge_voltage(&x, edge)?;
+        // A_rᵀ μ = Pᵀ e_feed, and b = −iω Pᴴ e_feed gives
+        // Pᵀ e_feed = conj(b)/(iω) = conj(b) · (−i/ω) with no new assembly.
+        let w = c64::new(0.0, -1.0 / omega);
+        let rhs: Vec<c64> = b.iter().map(|v| v.conj() * w).collect();
+        let mut mu = vec![zero; n];
+        match opts.fault {
+            FloquetSensitivityFault::ForwardSolveAsAdjoint => fac.back_solve(&rhs, &mut mu)?,
+            _ => fac.back_solve_transpose(&rhs, &mut mu),
+        }
+        let left = if opts.fault == FloquetSensitivityFault::UnconjugatedPhase {
+            fac.expand(&mu)
+        } else {
+            // conj(P) μ = conj(P conj μ).
+            let conj: Vec<c64> = mu.iter().map(|v| v.conj()).collect();
+            fac.expand(&conj).into_iter().map(|v| v.conj()).collect()
+        };
+        Ok(EdgeAt {
+            k_t,
+            z,
+            left,
+            right: fac.expand(&x),
+        })
+    }
+
+    /// `t[param][pair] = l_pairᵀ (∂A/∂θ_param) r_pair` on full edge vectors,
+    /// at the cell's element order (issue #1683).
     fn volume_terms(&self, omega: f64, lefts: &[&[c64]], rights: &[&[c64]]) -> Vec<Vec<c64>> {
+        match self.cell.operator().order() {
+            ElementOrder::P1 => {
+                self.volume_terms_order::<6>(omega, lefts, rights, nedelec_local_dual)
+            }
+            ElementOrder::P2 => self.volume_terms_order::<TET_NEDELEC2_DOFS>(
+                omega,
+                lefts,
+                rights,
+                nedelec2_local_dual,
+            ),
+        }
+    }
+
+    fn volume_terms_order<const N: usize>(
+        &self,
+        omega: f64,
+        lefts: &[&[c64]],
+        rights: &[&[c64]],
+        local_dual: LocalDualFn<N>,
+    ) -> Vec<Vec<c64>> {
         let zero = c64::new(0.0, 0.0);
         let n_pairs = lefts.len();
         let omega2 = omega * omega;
         let mesh = self.geo.mesh;
+        let space = &self.space;
         let mut out = vec![vec![zero; n_pairs]; self.params.len()];
-        let gather = |v: &[c64], t: usize| -> [c64; 6] {
-            std::array::from_fn(|i| v[self.tet_idx[t][i] as usize] * f64::from(self.tet_sign[t][i]))
+        let gather = |v: &[c64], t: usize| -> [c64; N] {
+            let dofs = space.tet_dofs(t);
+            match space.tet_orientation(t) {
+                TetOrientation::EdgeSigns(signs) => {
+                    std::array::from_fn(|i| v[dofs[i] as usize] * f64::from(signs[i]))
+                }
+                TetOrientation::AscendingPerm(_) => std::array::from_fn(|i| v[dofs[i] as usize]),
+            }
         };
+        let coords = |t: usize| -> [[f64; 3]; 4] { space.tet_local_coords(mesh, t) };
 
-        // Material: z_R = Σ_{t ∈ R} lᵀ M_t r.
+        // Material: z_R = Σ_{t ∈ R} lᵀ M_t r (the local mass, ε = 1).
         if let Some(m) = self.material {
             let mut z = vec![vec![zero; n_pairs]; m.n_regions()];
             for (t, r) in m.region_of_tet().iter().enumerate() {
                 let Some(region) = *r else { continue };
-                let tet = &mesh.tets[t];
-                let base: [[f64; 3]; 4] = std::array::from_fn(|v| mesh.nodes[tet[v] as usize]);
-                let (_, mm, _) = nedelec_local_dual(&base.map(|v| v.map(Dual::cst)));
+                let (_, mm, _) = local_dual(&coords(t).map(|v| v.map(Dual::cst)));
                 for q in 0..n_pairs {
                     let (l, r) = (gather(lefts[q], t), gather(rights[q], t));
                     let mut acc = zero;
-                    for i in 0..6 {
-                        for j in 0..6 {
+                    for i in 0..N {
+                        for j in 0..N {
                             acc += l[i] * r[j] * mm[i][j].re;
                         }
                     }
@@ -644,13 +928,17 @@ impl<'a> Prepared<'a> {
                 if !tet.iter().any(|&nd| sh.moving[nd as usize]) {
                     continue;
                 }
-                let l_loc: Vec<[c64; 6]> = lefts.iter().map(|l| gather(l, t)).collect();
-                let r_loc: Vec<[c64; 6]> = rights.iter().map(|r| gather(r, t)).collect();
-                let base: [[f64; 3]; 4] = std::array::from_fn(|v| mesh.nodes[tet[v] as usize]);
+                let l_loc: Vec<[c64; N]> = lefts.iter().map(|l| gather(l, t)).collect();
+                let r_loc: Vec<[c64; N]> = rights.iter().map(|r| gather(r, t)).collect();
+                let base = coords(t);
                 let sig_t = self.geo.sigma.map_or(0.0, |s| s[t]);
                 let mass_coeff = self.geo.eps_r[t] * (-omega2) + iomega * sig_t;
+                let perm = match space.tet_orientation(t) {
+                    TetOrientation::EdgeSigns(_) => [0, 1, 2, 3],
+                    TetOrientation::AscendingPerm(perm) => perm,
+                };
                 for a in 0..4 {
-                    let node = tet[a] as usize;
+                    let node = tet[perm[a]] as usize;
                     if !sh.moving[node] {
                         continue;
                     }
@@ -662,8 +950,8 @@ impl<'a> Prepared<'a> {
                         }
                         let mut dc = base.map(|v| v.map(Dual::cst));
                         dc[a][axis] = Dual::var(base[a][axis]);
-                        let (dk, dm, _) = nedelec_local_dual(&dc);
-                        let da: [[c64; 6]; 6] = std::array::from_fn(|i| {
+                        let (dk, dm, _) = local_dual(&dc);
+                        let da: [[c64; N]; N] = std::array::from_fn(|i| {
                             std::array::from_fn(|j| {
                                 c64::new(dk[i][j].du, 0.0) + mass_coeff * dm[i][j].du
                             })
@@ -672,9 +960,9 @@ impl<'a> Prepared<'a> {
                             .map(|q| {
                                 let (l, r) = (&l_loc[q], &r_loc[q]);
                                 let mut acc = zero;
-                                for i in 0..6 {
+                                for i in 0..N {
                                     let mut row = zero;
-                                    for j in 0..6 {
+                                    for j in 0..N {
                                         row += da[i][j] * r[j];
                                     }
                                     acc += l[i] * row;
@@ -700,12 +988,14 @@ impl<'a> Prepared<'a> {
 }
 
 /// Validate the shape columns against the pinned faces and the periodic
-/// pairing. Returns the per-node "moves in some column" flags.
+/// pairing. Returns the per-node "moves in some column" flags. `dof_nodes`
+/// maps every H(curl) DOF to the nodes of the mesh entity carrying it
+/// (`n` = 2 for an edge DOF, 3 for a face DOF).
 fn check_shape(
     cell: &FloquetCell,
     geo: &FloquetGeometry<'_>,
     sh: &ShapeDesign,
-    edges: &[[u32; 2]],
+    dof_nodes: &[([u32; 3], usize)],
 ) -> Result<Vec<bool>, FloquetSensitivityError> {
     let n_nodes = geo.mesh.n_nodes();
     for c in 0..sh.n_columns() {
@@ -717,9 +1007,10 @@ fn check_shape(
         }
     }
     let mut on_port = vec![false; n_nodes];
-    for p in 0..2 {
+    for p in 0..cell.n_ports() {
         for &d in cell.port_dofs(p) {
-            for &nd in &edges[d] {
+            let (nds, n) = dof_nodes[d];
+            for &nd in &nds[..n] {
                 on_port[nd as usize] = true;
             }
         }

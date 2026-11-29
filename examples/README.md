@@ -10,12 +10,12 @@ them with:
 cargo run -p <name> [--release] [-- <example-flags>]
 ```
 
-Every example also accepts the shared `geode-app` flags via
+Examples that need an artifact directory accept the shared `geode-app` flag via
 `#[command(flatten)]`: `--out-dir <dir>` (artifact output directory,
-default `artifacts/`) and `-v` / `-q` (verbosity). Those are omitted
+default `artifacts/`). That flag is omitted
 from the per-example invocations below.
 
-## Example index (12 crates)
+## Example index (11 crates)
 
 > `--release` note: run the examples in release mode; the assembly and
 > eigensolves are slow unoptimized. (This used to be required:
@@ -104,13 +104,6 @@ from the per-example invocations below.
   cargo run -p step_index_fiber --release
   ```
 
-- **`fiber_smf28_solve_timing`** — `--release` — Performance harness timing
-  the SMF-28 fiber `p=2` modal solve on the sparse-direct assembly path
-  (issue #327).
-  ```sh
-  cargo run -p fiber_smf28_solve_timing --release
-  ```
-
 ### Convergence / tooling
 
 - **`eigen_convergence`** — `--release` — Quick convergence probe: prints
@@ -148,7 +141,7 @@ Verify the wiring with:
 
 ```sh
 cargo metadata --no-deps --format-version 1 | grep -o '"name":"[^"]*"'
-# … should list all 12 example crates …
+# … should list all 11 example crates …
 cargo build --workspace            # builds every example crate
 cargo build --workspace --all-targets
 ```
@@ -208,7 +201,7 @@ is selected by `geode-core`'s default features and the workspace
 use std::process::ExitCode;
 
 use clap::Parser;
-use geode_app::{App, OutputDir, Verbosity};
+use geode_app::{App, OutputDir};
 
 /// One-line `--help` description.
 #[derive(Parser)]
@@ -221,10 +214,6 @@ struct Args {
     /// Artifact output directory (`--out-dir`, default `artifacts/`).
     #[command(flatten)]
     out: OutputDir,
-
-    /// Verbosity (`-v` / `-q`), fed to the logging seam.
-    #[command(flatten)]
-    verbose: Verbosity,
 }
 
 impl App for Args {
@@ -234,10 +223,6 @@ impl App for Args {
         let _ = dir;
         Ok(())
     }
-
-    fn verbosity(&self) -> Verbosity {
-        self.verbose
-    }
 }
 
 fn main() -> ExitCode {
@@ -245,8 +230,7 @@ fn main() -> ExitCode {
 }
 ```
 
-`geode_app::main::<Args>()` parses the args, runs the (currently no-op)
-observability seam on the resolved [`Verbosity`], calls `App::run`, and
+`geode_app::main::<Args>()` parses the args, calls `App::run`, and
 maps `Ok → SUCCESS` / `Err → FAILURE` (printing the `error:` + `caused
 by:` source chain to stderr). See `crates/geode-app` for the full harness
 docs.
