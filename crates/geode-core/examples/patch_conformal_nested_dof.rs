@@ -114,14 +114,16 @@
 
 #[path = "../tests/common/example_io.rs"]
 mod example_io;
+#[path = "../tests/common/peak_rss.rs"]
+mod peak_rss;
 use example_io::sha256_hex;
+use peak_rss::with_peak_rss;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use faer::c64;
@@ -622,34 +624,6 @@ impl Provenance {
             .parse()
             .unwrap_or_else(|e| panic!("provenance parameter {key}: {e}"))
     }
-}
-
-/// Max of `ps -o rss=` samples (GiB) while `f` runs.
-fn with_peak_rss<T>(f: impl FnOnce() -> T) -> (T, f64) {
-    let pid = std::process::id().to_string();
-    let stop = Arc::new(AtomicBool::new(false));
-    let peak_kib = Arc::new(AtomicU64::new(0));
-    let sampler = {
-        let stop = Arc::clone(&stop);
-        let peak_kib = Arc::clone(&peak_kib);
-        std::thread::spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
-                if let Ok(out) = Command::new("ps").args(["-o", "rss=", "-p", &pid]).output()
-                    && let Ok(kib) = String::from_utf8_lossy(&out.stdout).trim().parse::<u64>()
-                {
-                    peak_kib.fetch_max(kib, Ordering::Relaxed);
-                }
-                std::thread::sleep(RSS_SAMPLE);
-            }
-        })
-    };
-    let out = f();
-    stop.store(true, Ordering::Relaxed);
-    sampler.join().expect("rss sampler");
-    (
-        out,
-        peak_kib.load(Ordering::Relaxed) as f64 / (1024.0 * 1024.0),
-    )
 }
 
 /// xorshift64* for the random FD directions (reproducible, no dependency).
@@ -2402,7 +2376,7 @@ fn run_verify(
         }
     };
     let t_sweep = Instant::now();
-    let ((verify, wide, dense), peak_rss) = with_peak_rss(|| {
+    let ((verify, wide, dense), peak_rss) = with_peak_rss(RSS_SAMPLE, || {
         eprintln!("  in-band verification sweep:");
         let v = run(&verify_f);
         let w = if wide_f.is_empty() {
@@ -3624,7 +3598,7 @@ fn main() {
         }
     };
     let t0 = Instant::now();
-    let (e0, rss0) = with_peak_rss(|| model.eval(&x0, true));
+    let (e0, rss0) = with_peak_rss(RSS_SAMPLE, || model.eval(&x0, true));
     let eval_s = t0.elapsed().as_secs_f64();
     assert!(
         e0.worst_residual < 1e-6,

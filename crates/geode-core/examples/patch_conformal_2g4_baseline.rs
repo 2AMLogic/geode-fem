@@ -62,13 +62,13 @@
 
 #[path = "../tests/common/example_io.rs"]
 mod example_io;
+#[path = "../tests/common/peak_rss.rs"]
+mod peak_rss;
 use example_io::sha256_hex;
+use peak_rss::with_peak_rss;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use faer::c64;
@@ -161,32 +161,6 @@ fn parse_grid(spec: &str) -> Vec<f64> {
         .collect()
 }
 
-/// Max of `ps -o rss=` samples (GiB) while `f` runs.
-fn with_peak_rss<T>(f: impl FnOnce() -> T) -> (T, f64) {
-    let pid = std::process::id().to_string();
-    let stop = Arc::new(AtomicBool::new(false));
-    let peak_kib = Arc::new(AtomicU64::new(0));
-    let sampler = {
-        let stop = Arc::clone(&stop);
-        let peak_kib = Arc::clone(&peak_kib);
-        std::thread::spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
-                if let Ok(out) = Command::new("ps").args(["-o", "rss=", "-p", &pid]).output()
-                    && let Ok(kib) = String::from_utf8_lossy(&out.stdout).trim().parse::<u64>()
-                {
-                    peak_kib.fetch_max(kib, Ordering::Relaxed);
-                }
-                std::thread::sleep(RSS_SAMPLE);
-            }
-        })
-    };
-    let out = f();
-    stop.store(true, Ordering::Relaxed);
-    sampler.join().expect("rss sampler");
-    let gib = peak_kib.load(Ordering::Relaxed) as f64 / (1024.0 * 1024.0);
-    (out, gib)
-}
-
 struct Row {
     f_ghz: f64,
     omega: f64,
@@ -233,7 +207,7 @@ fn run_sweep(fixture: &PatchFixture, freqs: &[f64], pml_thick: f64, sigma_0: f64
         .map(|&f_ghz| {
             let omega = ghz_to_omega_mm(f_ghz);
             let t0 = Instant::now();
-            let (sol, peak_rss_gib) = with_peak_rss(|| {
+            let (sol, peak_rss_gib) = with_peak_rss(RSS_SAMPLE, || {
                 let (eps_t, nu_t) = fixture.matched_upml_materials(
                     &FR4_MATERIALS,
                     air_lo,
