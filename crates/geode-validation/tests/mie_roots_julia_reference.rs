@@ -31,15 +31,15 @@
 //!    contract (no Burn in the loop — pure Julia-vs-NumPy), plus the
 //!    pinned `cross_check_max_rel_vs_scipy` field stays ≤ 1e-10.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-
-use geode_core::analytic::mie::{MiePolarisation, MieRoot, mie_roots_catalog, resonance_roots};
+use geode_core::analytic::mie::{MiePolarisation, mie_roots_catalog, resonance_roots};
 use geode_core::mesh::{R_BUFFER, R_SPHERE};
-use geode_util::fixture::{
-    fixture_array_f64, fixture_array_usize, fixture_scalar_f64, fixture_scalar_usize,
+use geode_util::fixture::{fixture_array_usize, fixture_scalar_f64, fixture_scalar_usize};
+
+mod common;
+use common::{
+    REL_TOL, assert_root_maps_agree, burn_root_map, fixture_root_map, load_mie_roots_julia_fixture,
+    load_mie_roots_numpy_fixture,
 };
-use geode_validation::{Fixture, FixtureFormat};
 
 // ---------------------------------------------------------------------------
 // Catalogue parameters — mirror examples/mie_sphere.rs and the fixtures.
@@ -49,168 +49,13 @@ const N_INSIDE: f64 = 1.5;
 const L_MAX: usize = 4;
 const N_MAX: usize = 5;
 
-/// Cross-check contract from issues #170 / #172: ≤ 1e-10 relative.
-const REL_TOL: f64 = 1e-10;
-
-// ---------------------------------------------------------------------------
-// Fixture path resolution (same pattern as mie_roots_numpy_reference.rs).
-// ---------------------------------------------------------------------------
-
-fn julia_fixture_path() -> PathBuf {
-    geode_validation::fixture_path("mie_roots/julia_baseline.json")
-}
-
-fn numpy_fixture_path() -> PathBuf {
-    geode_validation::fixture_path("mie_roots/baseline.json")
-}
-
-fn load_julia_fixture() -> Fixture {
-    Fixture::load_from(&julia_fixture_path(), FixtureFormat::Json)
-        .expect("mie_roots/julia_baseline.json should load")
-}
-
-// ---------------------------------------------------------------------------
-// Fixture field accessors (same helpers as mie_roots_numpy_reference.rs).
-// ---------------------------------------------------------------------------
-
-/// Canonical join key: `(pol_index, l, n)` with `pol_index` 0 = TE,
-/// 1 = TM — matching the fixtures' `root_pol` encoding.
-type RootKey = (u8, usize, usize);
-
-fn pol_index(pol: MiePolarisation) -> u8 {
-    match pol {
-        MiePolarisation::TE => 0,
-        MiePolarisation::TM => 1,
-    }
-}
-
-fn pol_name(idx: u8) -> &'static str {
-    MiePolarisation::from_index(idx).map_or("??", |p| p.as_str())
-}
-
-/// Load a roots fixture's catalogue as a `(pol, l, n) → k` map,
-/// asserting the parallel-array invariants.
-fn fixture_root_map(fixture: &Fixture) -> BTreeMap<RootKey, f64> {
-    let n_roots = fixture_scalar_usize(fixture, "n_roots");
-    let pols = fixture_array_usize(fixture, "root_pol");
-    let ls = fixture_array_usize(fixture, "root_l");
-    let ns = fixture_array_usize(fixture, "root_n");
-    let mults = fixture_array_usize(fixture, "root_multiplicity");
-    let ks = fixture_array_f64(fixture, "root_k");
-
-    for (name, len) in [
-        ("root_pol", pols.len()),
-        ("root_l", ls.len()),
-        ("root_n", ns.len()),
-        ("root_multiplicity", mults.len()),
-        ("root_k", ks.len()),
-    ] {
-        assert_eq!(len, n_roots, "`{name}` length {len} != n_roots {n_roots}");
-    }
-
-    let mut map = BTreeMap::new();
-    for i in 0..n_roots {
-        let key: RootKey = (pols[i] as u8, ls[i], ns[i]);
-        assert!(pols[i] <= 1, "root_pol[{i}] = {} not in {{0, 1}}", pols[i]);
-        assert_eq!(
-            mults[i],
-            2 * ls[i] + 1,
-            "fixture multiplicity for {key:?} should be 2l+1"
-        );
-        assert!(
-            ks[i].is_finite() && ks[i] > 0.0,
-            "fixture k for {key:?} is {}, not a positive finite root",
-            ks[i]
-        );
-        let prev = map.insert(key, ks[i]);
-        assert!(prev.is_none(), "duplicate fixture key {key:?}");
-    }
-    map
-}
-
-/// Project a Burn-side root list into the same `(pol, l, n) → k` map.
-fn burn_root_map(roots: &[MieRoot]) -> BTreeMap<RootKey, f64> {
-    let mut map = BTreeMap::new();
-    for r in roots {
-        assert_eq!(
-            r.multiplicity,
-            2 * r.l + 1,
-            "Burn multiplicity drift: {r:?}"
-        );
-        let key: RootKey = (pol_index(r.pol), r.l, r.n);
-        let prev = map.insert(key, r.k);
-        assert!(prev.is_none(), "duplicate Burn key {key:?}");
-    }
-    map
-}
-
-/// Join two `(pol, l, n) → k` maps: identical key sets and per-root
-/// relative error ≤ `REL_TOL`. Returns the worst relative error.
-fn assert_root_maps_agree(
-    left: &BTreeMap<RootKey, f64>,
-    right: &BTreeMap<RootKey, f64>,
-    left_name: &str,
-    right_name: &str,
-    context: &str,
-) -> f64 {
-    for key in left.keys() {
-        assert!(
-            right.contains_key(key),
-            "{context}: {left_name} has root {}({}, n={}) that {right_name} lacks \
-             (bracket / pole-rejection drift?)",
-            pol_name(key.0),
-            key.1,
-            key.2
-        );
-    }
-    for key in right.keys() {
-        assert!(
-            left.contains_key(key),
-            "{context}: {right_name} has root {}({}, n={}) that {left_name} lacks \
-             (root-window edge effect?)",
-            pol_name(key.0),
-            key.1,
-            key.2
-        );
-    }
-
-    let mut worst_rel: f64 = 0.0;
-    let mut worst_key: RootKey = (0, 0, 0);
-    for (key, &k_left) in left {
-        let k_right = right[key];
-        let rel = (k_left - k_right).abs() / k_right.abs();
-        if rel > worst_rel {
-            worst_rel = rel;
-            worst_key = *key;
-        }
-        assert!(
-            rel <= REL_TOL,
-            "{context}: root {}(l={}, n={}) disagrees: {left_name} k = {k_left:.15}, \
-             {right_name} k = {k_right:.15}, relative error {rel:.3e} > {REL_TOL:.0e}",
-            pol_name(key.0),
-            key.1,
-            key.2
-        );
-    }
-    println!(
-        "{context}: {} roots agree ({left_name} vs {right_name}); worst relative \
-         error {:.3e} at {}(l={}, n={})",
-        left.len(),
-        worst_rel,
-        pol_name(worst_key.0),
-        worst_key.1,
-        worst_key.2
-    );
-    worst_rel
-}
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
 #[test]
 fn julia_fixture_loads_with_canonical_schema() {
-    let fixture = load_julia_fixture();
+    let fixture = load_mie_roots_julia_fixture();
     assert_eq!(fixture.fixture_id, "mie_roots/n15_pec_cavity_l4_n5_julia");
     assert_eq!(fixture.schema_version, "1");
 
@@ -247,7 +92,7 @@ fn julia_fixture_loads_with_canonical_schema() {
 
 #[test]
 fn julia_geometry_constants_match_burn_bit_exact() {
-    let fixture = load_julia_fixture();
+    let fixture = load_mie_roots_julia_fixture();
     assert_eq!(fixture_scalar_f64(&fixture, "n_inside"), N_INSIDE);
     assert_eq!(fixture_scalar_f64(&fixture, "r_sphere"), R_SPHERE);
     assert_eq!(fixture_scalar_f64(&fixture, "r_buffer"), R_BUFFER);
@@ -260,7 +105,7 @@ fn julia_pinned_scipy_cross_check_is_within_contract() {
     // error on disk. It must sit (far) inside the 1e-10 contract —
     // measured ~1.5e-15 (three independent Bessel lineages, identical
     // bracket walk).
-    let fixture = load_julia_fixture();
+    let fixture = load_mie_roots_julia_fixture();
     let pinned = fixture_scalar_f64(&fixture, "cross_check_max_rel_vs_scipy");
     assert!(
         pinned.is_finite() && pinned >= 0.0,
@@ -275,7 +120,7 @@ fn julia_pinned_scipy_cross_check_is_within_contract() {
 
 #[test]
 fn julia_root_counts_agree_per_l_and_polarisation() {
-    let fixture = load_julia_fixture();
+    let fixture = load_mie_roots_julia_fixture();
     let count_te = fixture_array_usize(&fixture, "root_count_te");
     let count_tm = fixture_array_usize(&fixture, "root_count_tm");
     assert_eq!(count_te.len(), L_MAX);
@@ -301,7 +146,7 @@ fn julia_root_counts_agree_per_l_and_polarisation() {
 
 #[test]
 fn julia_catalog_roots_match_burn_root_for_root() {
-    let fixture = load_julia_fixture();
+    let fixture = load_mie_roots_julia_fixture();
     let julia = fixture_root_map(&fixture);
 
     let catalog = mie_roots_catalog(N_INSIDE, L_MAX, N_MAX);
@@ -328,9 +173,8 @@ fn julia_and_numpy_catalogues_agree_root_for_root() {
     // must agree at the same ≤ 1e-10 relative contract. Together with
     // `julia_catalog_roots_match_burn_root_for_root` and the J.1 test,
     // this closes the three-way Burn / SciPy / Julia triangle.
-    let julia_fixture = load_julia_fixture();
-    let numpy_fixture = Fixture::load_from(&numpy_fixture_path(), FixtureFormat::Json)
-        .expect("mie_roots/baseline.json should load");
+    let julia_fixture = load_mie_roots_julia_fixture();
+    let numpy_fixture = load_mie_roots_numpy_fixture();
 
     let julia = fixture_root_map(&julia_fixture);
     let numpy = fixture_root_map(&numpy_fixture);

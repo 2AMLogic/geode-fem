@@ -4,14 +4,15 @@
 //!
 //! Each integration test is its own binary, so any item a given harness does
 //! not read would warn; the module-level `allow(dead_code)` covers that.
-//! `BackendTolerances` (Issue #1401) is the 5-field f64/f32 table shared by
-//! the julia/onnx/tfjava harnesses; the jax harness has a 4-field variant and
-//! keeps its own table. The onnx and tfjava harnesses (Issue #1393) also share
-//! their stage bodies here, parameterised on a [`Sidecar`]; each of those files
-//! is reduced to thin `#[test]` wrappers. `CubeCavityTolerances` (Issue #1656)
-//! is the 2-field table shared by the cube-cavity jax/onnx baseline harnesses,
-//! whose whole comparison body (`compare_burn_cube_cavity_to_baseline`) also
-//! lives here.
+//! `BackendTolerances` (Issue #1401) is the 4-field f64/f32 table shared by
+//! the julia/onnx/tfjava harnesses. The jax harness keeps its own 4-field
+//! table: it checks a different field set (`spectrum_abs` in place of
+//! `symmetry_abs`) under tighter bounds, so it cannot reuse this one. The onnx
+//! and tfjava harnesses (Issue #1393) also share their stage bodies here,
+//! parameterised on a [`Sidecar`]; each of those files is reduced to thin
+//! `#[test]` wrappers. `CubeCavityTolerances` (Issue #1656) is the 2-field
+//! table shared by the cube-cavity jax/onnx baseline harnesses, whose whole
+//! comparison body (`compare_burn_cube_cavity_to_baseline`) also lives here.
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
@@ -31,6 +32,7 @@ use burn::tensor::backend::BackendTypes;
 use faer::Mat;
 use num_complex::Complex64;
 
+use geode_core::analytic::mie::{MiePolarisation, MieRoot};
 use geode_core::assembly::nedelec::{
     assemble_global_nedelec_with_anisotropic_epsilon, assemble_global_nedelec_with_epsilon,
     build_anisotropic_pml_tensor_diag, build_epsilon_r, burn_complex_mass_to_faer,
@@ -44,7 +46,9 @@ use geode_core::eigen::dense::{
 use geode_core::mesh::{R_BUFFER, SphereFixture, cube_tet_mesh, read_sphere_fixture};
 use geode_core::testing::{TestBackend, device_tolerances};
 use geode_util::eigen::dense_lowest_eigenvalues;
-use geode_util::fixture::flatten_numeric;
+use geode_util::fixture::{
+    fixture_array_f64, fixture_array_usize, fixture_scalar_usize, flatten_numeric,
+};
 use geode_util::math::{frobenius_norm, symmetry_residual};
 use geode_validation::{Fixture, FixtureFormat};
 
@@ -58,9 +62,6 @@ pub struct BackendTolerances {
     pub frobenius_rel: f64,
     /// Per-entry absolute tolerance on K_int / M_int diagonals.
     pub diagonal_abs: f64,
-    /// Per-entry absolute tolerance on the full lowest-spectrum sequence
-    /// (spurious + physical, looser because near-zero modes vary by solver).
-    pub spectrum_abs: f64,
     /// Relative tolerance on the lowest 5 physical eigenvalues (Epic #88 AC).
     pub eigenvalue_rel: f64,
     /// Per-entry absolute on symmetry residuals.
@@ -70,7 +71,6 @@ pub struct BackendTolerances {
 const F64_TOLERANCES: BackendTolerances = BackendTolerances {
     frobenius_rel: 1e-4,
     diagonal_abs: 1e-5,
-    spectrum_abs: 1e-3,   // near-zero spurious cluster is solver-dependent
     eigenvalue_rel: 1e-5, // Epic #88 cross-IR floor for physical modes
     symmetry_abs: 1e-10,
 };
@@ -78,7 +78,6 @@ const F64_TOLERANCES: BackendTolerances = BackendTolerances {
 const F32_TOLERANCES: BackendTolerances = BackendTolerances {
     frobenius_rel: 5e-4,
     diagonal_abs: 5e-5,
-    spectrum_abs: 1e-2,
     eigenvalue_rel: 5e-4,
     symmetry_abs: 1e-6,
 };
@@ -725,4 +724,176 @@ fn sorted_diag_max_abs_err(mat: &Mat<f64>, want: &[f64]) -> f64 {
     got.iter()
         .zip(want.iter())
         .fold(0.0_f64, |m, (g, w)| m.max((g - w).abs()))
+}
+
+// ---- Mie resonance-catalogue join helpers (Issue #1649) ----
+//
+// Shared by `mie_roots_numpy_reference.rs` (Issue #170) and
+// `mie_roots_julia_reference.rs` (issue #172), which each carried a
+// verbatim copy of this helper set. `assert_root_maps_agree` is the
+// Julia harness's general form (named left/right catalogues, returning
+// the worst relative error); the NumPy harness's Burn/NumPy-hardcoded
+// specialization is folded into it, so no comparison changes.
+
+/// Cross-check contract from issues #170 / #172: ≤ 1e-10 relative. The
+/// Rust bisection terminates at ~1e-12 relative half-width and brentq at
+/// machine precision, so the headroom is ~100×; anything beyond this
+/// is a characteristic-function or bracketing disagreement, not
+/// root-finder noise.
+pub const REL_TOL: f64 = 1e-10;
+
+/// Path of the NumPy/SciPy Mie resonance catalogue,
+/// `reference/fixtures/mie_roots/baseline.json`.
+pub fn mie_roots_numpy_fixture_path() -> PathBuf {
+    geode_validation::fixture_path("mie_roots/baseline.json")
+}
+
+/// Path of the Julia/SpecialFunctions.jl Mie resonance catalogue,
+/// `reference/fixtures/mie_roots/julia_baseline.json`.
+pub fn mie_roots_julia_fixture_path() -> PathBuf {
+    geode_validation::fixture_path("mie_roots/julia_baseline.json")
+}
+
+/// Load the NumPy/SciPy Mie resonance catalogue as JSON.
+pub fn load_mie_roots_numpy_fixture() -> Fixture {
+    Fixture::load_from(&mie_roots_numpy_fixture_path(), FixtureFormat::Json)
+        .expect("mie_roots/baseline.json should load")
+}
+
+/// Load the Julia Mie resonance catalogue as JSON.
+pub fn load_mie_roots_julia_fixture() -> Fixture {
+    Fixture::load_from(&mie_roots_julia_fixture_path(), FixtureFormat::Json)
+        .expect("mie_roots/julia_baseline.json should load")
+}
+
+/// Canonical join key: `(pol_index, l, n)` with `pol_index` 0 = TE,
+/// 1 = TM — matching the fixtures' `root_pol` encoding.
+pub type RootKey = (u8, usize, usize);
+
+pub fn pol_index(pol: MiePolarisation) -> u8 {
+    match pol {
+        MiePolarisation::TE => 0,
+        MiePolarisation::TM => 1,
+    }
+}
+
+pub fn pol_name(idx: u8) -> &'static str {
+    MiePolarisation::from_index(idx).map_or("??", |p| p.as_str())
+}
+
+/// Load a roots fixture's catalogue as a `(pol, l, n) → k` map,
+/// asserting the parallel-array invariants (equal lengths, multiplicity
+/// = 2l+1, no duplicate keys).
+pub fn fixture_root_map(fixture: &Fixture) -> BTreeMap<RootKey, f64> {
+    let n_roots = fixture_scalar_usize(fixture, "n_roots");
+    let pols = fixture_array_usize(fixture, "root_pol");
+    let ls = fixture_array_usize(fixture, "root_l");
+    let ns = fixture_array_usize(fixture, "root_n");
+    let mults = fixture_array_usize(fixture, "root_multiplicity");
+    let ks = fixture_array_f64(fixture, "root_k");
+
+    for (name, len) in [
+        ("root_pol", pols.len()),
+        ("root_l", ls.len()),
+        ("root_n", ns.len()),
+        ("root_multiplicity", mults.len()),
+        ("root_k", ks.len()),
+    ] {
+        assert_eq!(len, n_roots, "`{name}` length {len} != n_roots {n_roots}");
+    }
+
+    let mut map = BTreeMap::new();
+    for i in 0..n_roots {
+        let key: RootKey = (pols[i] as u8, ls[i], ns[i]);
+        assert!(pols[i] <= 1, "root_pol[{i}] = {} not in {{0, 1}}", pols[i]);
+        assert_eq!(
+            mults[i],
+            2 * ls[i] + 1,
+            "fixture multiplicity for {key:?} should be 2l+1"
+        );
+        assert!(
+            ks[i].is_finite() && ks[i] > 0.0,
+            "fixture k for {key:?} is {}, not a positive finite root",
+            ks[i]
+        );
+        let prev = map.insert(key, ks[i]);
+        assert!(prev.is_none(), "duplicate fixture key {key:?}");
+    }
+    map
+}
+
+/// Project a Burn-side root list into the same `(pol, l, n) → k` map.
+pub fn burn_root_map(roots: &[MieRoot]) -> BTreeMap<RootKey, f64> {
+    let mut map = BTreeMap::new();
+    for r in roots {
+        assert_eq!(
+            r.multiplicity,
+            2 * r.l + 1,
+            "Burn multiplicity drift: {r:?}"
+        );
+        let key: RootKey = (pol_index(r.pol), r.l, r.n);
+        let prev = map.insert(key, r.k);
+        assert!(prev.is_none(), "duplicate Burn key {key:?}");
+    }
+    map
+}
+
+/// Join two `(pol, l, n) → k` maps: identical key sets and per-root
+/// relative error ≤ `REL_TOL`. Returns the worst relative error.
+pub fn assert_root_maps_agree(
+    left: &BTreeMap<RootKey, f64>,
+    right: &BTreeMap<RootKey, f64>,
+    left_name: &str,
+    right_name: &str,
+    context: &str,
+) -> f64 {
+    for key in left.keys() {
+        assert!(
+            right.contains_key(key),
+            "{context}: {left_name} has root {}({}, n={}) that {right_name} lacks \
+             (bracket / pole-rejection drift?)",
+            pol_name(key.0),
+            key.1,
+            key.2
+        );
+    }
+    for key in right.keys() {
+        assert!(
+            left.contains_key(key),
+            "{context}: {right_name} has root {}({}, n={}) that {left_name} lacks \
+             (root-window edge effect?)",
+            pol_name(key.0),
+            key.1,
+            key.2
+        );
+    }
+
+    let mut worst_rel: f64 = 0.0;
+    let mut worst_key: RootKey = (0, 0, 0);
+    for (key, &k_left) in left {
+        let k_right = right[key];
+        let rel = (k_left - k_right).abs() / k_right.abs();
+        if rel > worst_rel {
+            worst_rel = rel;
+            worst_key = *key;
+        }
+        assert!(
+            rel <= REL_TOL,
+            "{context}: root {}(l={}, n={}) disagrees: {left_name} k = {k_left:.15}, \
+             {right_name} k = {k_right:.15}, relative error {rel:.3e} > {REL_TOL:.0e}",
+            pol_name(key.0),
+            key.1,
+            key.2
+        );
+    }
+    println!(
+        "{context}: {} roots agree ({left_name} vs {right_name}); worst relative \
+         error {:.3e} at {}(l={}, n={})",
+        left.len(),
+        worst_rel,
+        pol_name(worst_key.0),
+        worst_key.1,
+        worst_key.2
+    );
+    worst_rel
 }
