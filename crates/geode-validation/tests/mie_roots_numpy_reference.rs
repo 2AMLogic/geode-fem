@@ -32,17 +32,16 @@
 //!    `mie_roots_catalog` and matches the fixture too (the two public
 //!    entry points must stay in lockstep).
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-
 use geode_core::analytic::mie::{
-    MiePolarisation, MieRoot, merged_roots, mie_roots_catalog, resonance_roots,
+    MiePolarisation, merged_roots, mie_roots_catalog, resonance_roots,
 };
 use geode_core::mesh::{R_BUFFER, R_SPHERE};
-use geode_util::fixture::{
-    fixture_array_f64, fixture_array_usize, fixture_scalar_f64, fixture_scalar_usize,
+use geode_util::fixture::{fixture_array_usize, fixture_scalar_f64, fixture_scalar_usize};
+
+mod common;
+use common::{
+    assert_root_maps_agree, burn_root_map, fixture_root_map, load_mie_roots_numpy_fixture,
 };
-use geode_validation::{Fixture, FixtureFormat};
 
 // ---------------------------------------------------------------------------
 // Catalogue parameters — mirror examples/mie_sphere.rs and the fixture.
@@ -52,170 +51,13 @@ const N_INSIDE: f64 = 1.5;
 const L_MAX: usize = 4;
 const N_MAX: usize = 5;
 
-/// Cross-check contract from issue #170: ≤ 1e-10 relative. The Rust
-/// bisection terminates at ~1e-12 relative half-width and brentq at
-/// machine precision, so the headroom is ~100×; anything beyond this
-/// is a characteristic-function or bracketing disagreement, not
-/// root-finder noise.
-const REL_TOL: f64 = 1e-10;
-
-// ---------------------------------------------------------------------------
-// Fixture path resolution (same pattern as derham_numpy_reference.rs).
-// ---------------------------------------------------------------------------
-
-fn fixture_path() -> PathBuf {
-    geode_validation::fixture_path("mie_roots/baseline.json")
-}
-
-fn load_fixture() -> Fixture {
-    Fixture::load_from(&fixture_path(), FixtureFormat::Json)
-        .expect("mie_roots/baseline.json should load")
-}
-
-// ---------------------------------------------------------------------------
-// Fixture field accessors.
-// ---------------------------------------------------------------------------
-
-/// Canonical join key: `(pol_index, l, n)` with `pol_index` 0 = TE,
-/// 1 = TM — matching the fixture's `root_pol` encoding.
-type RootKey = (u8, usize, usize);
-
-fn pol_index(pol: MiePolarisation) -> u8 {
-    match pol {
-        MiePolarisation::TE => 0,
-        MiePolarisation::TM => 1,
-    }
-}
-
-fn pol_name(idx: u8) -> &'static str {
-    MiePolarisation::from_index(idx).map_or("??", |p| p.as_str())
-}
-
-/// Load the fixture's catalogue as a `(pol, l, n) → k` map, asserting
-/// the parallel-array invariants (equal lengths, multiplicity = 2l+1,
-/// no duplicate keys).
-fn fixture_root_map(fixture: &Fixture) -> BTreeMap<RootKey, f64> {
-    let n_roots = fixture_scalar_usize(fixture, "n_roots");
-    let pols = fixture_array_usize(fixture, "root_pol");
-    let ls = fixture_array_usize(fixture, "root_l");
-    let ns = fixture_array_usize(fixture, "root_n");
-    let mults = fixture_array_usize(fixture, "root_multiplicity");
-    let ks = fixture_array_f64(fixture, "root_k");
-
-    for (name, len) in [
-        ("root_pol", pols.len()),
-        ("root_l", ls.len()),
-        ("root_n", ns.len()),
-        ("root_multiplicity", mults.len()),
-        ("root_k", ks.len()),
-    ] {
-        assert_eq!(len, n_roots, "`{name}` length {len} != n_roots {n_roots}");
-    }
-
-    let mut map = BTreeMap::new();
-    for i in 0..n_roots {
-        let key: RootKey = (pols[i] as u8, ls[i], ns[i]);
-        assert!(pols[i] <= 1, "root_pol[{i}] = {} not in {{0, 1}}", pols[i]);
-        assert_eq!(
-            mults[i],
-            2 * ls[i] + 1,
-            "fixture multiplicity for {key:?} should be 2l+1"
-        );
-        assert!(
-            ks[i].is_finite() && ks[i] > 0.0,
-            "fixture k for {key:?} is {}, not a positive finite root",
-            ks[i]
-        );
-        let prev = map.insert(key, ks[i]);
-        assert!(prev.is_none(), "duplicate fixture key {key:?}");
-    }
-    map
-}
-
-/// Project a Burn-side root list into the same `(pol, l, n) → k` map.
-fn burn_root_map(roots: &[MieRoot]) -> BTreeMap<RootKey, f64> {
-    let mut map = BTreeMap::new();
-    for r in roots {
-        assert_eq!(
-            r.multiplicity,
-            2 * r.l + 1,
-            "Burn multiplicity drift: {r:?}"
-        );
-        let key: RootKey = (pol_index(r.pol), r.l, r.n);
-        let prev = map.insert(key, r.k);
-        assert!(prev.is_none(), "duplicate Burn key {key:?}");
-    }
-    map
-}
-
-/// Join two `(pol, l, n) → k` maps: identical key sets (root-count /
-/// labelling agreement) and per-root relative error ≤ `REL_TOL`.
-fn assert_root_maps_agree(
-    burn: &BTreeMap<RootKey, f64>,
-    numpy: &BTreeMap<RootKey, f64>,
-    context: &str,
-) {
-    // Key-set agreement first — a missed/spurious root is the
-    // root-window-edge friction class issue #170 calls out, and it
-    // should fail with the offending (pol, l, n), not a length number.
-    for key in burn.keys() {
-        assert!(
-            numpy.contains_key(key),
-            "{context}: Burn has root {}({}, n={}) that the NumPy \
-             catalogue lacks (spurious bracket on the Burn side, or a \
-             rejected/merged bracket on the SciPy side?)",
-            pol_name(key.0),
-            key.1,
-            key.2
-        );
-    }
-    for key in numpy.keys() {
-        assert!(
-            burn.contains_key(key),
-            "{context}: NumPy has root {}({}, n={}) that the Burn \
-             catalogue lacks (root-window edge effect?)",
-            pol_name(key.0),
-            key.1,
-            key.2
-        );
-    }
-
-    let mut worst_rel: f64 = 0.0;
-    let mut worst_key: RootKey = (0, 0, 0);
-    for (key, &k_burn) in burn {
-        let k_numpy = numpy[key];
-        let rel = (k_burn - k_numpy).abs() / k_numpy.abs();
-        if rel > worst_rel {
-            worst_rel = rel;
-            worst_key = *key;
-        }
-        assert!(
-            rel <= REL_TOL,
-            "{context}: root {}(l={}, n={}) disagrees: Burn k = {k_burn:.15}, \
-             NumPy k = {k_numpy:.15}, relative error {rel:.3e} > {REL_TOL:.0e}",
-            pol_name(key.0),
-            key.1,
-            key.2
-        );
-    }
-    println!(
-        "{context}: {} roots agree; worst relative error {:.3e} at \
-         {}(l={}, n={})",
-        burn.len(),
-        worst_rel,
-        pol_name(worst_key.0),
-        worst_key.1,
-        worst_key.2
-    );
-}
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
 #[test]
 fn fixture_loads_with_canonical_schema() {
-    let fixture = load_fixture();
+    let fixture = load_mie_roots_numpy_fixture();
     assert_eq!(fixture.fixture_id, "mie_roots/n15_pec_cavity_l4_n5");
     assert_eq!(fixture.schema_version, "1");
 
@@ -249,7 +91,7 @@ fn geometry_constants_match_burn_bit_exact() {
     // The catalogue cross-check is meaningless if the two sides solve
     // different geometries — pin n / R_s / R_b bit-exactly (all three
     // are exactly representable: 1.5, 1.0, 2.0).
-    let fixture = load_fixture();
+    let fixture = load_mie_roots_numpy_fixture();
     assert_eq!(fixture_scalar_f64(&fixture, "n_inside"), N_INSIDE);
     assert_eq!(fixture_scalar_f64(&fixture, "r_sphere"), R_SPHERE);
     assert_eq!(fixture_scalar_f64(&fixture, "r_buffer"), R_BUFFER);
@@ -261,7 +103,7 @@ fn root_counts_agree_per_l_and_polarisation() {
     // bracketing boundary appearing in one catalogue but not the
     // other. Count agreement per (l, polarisation) window is the
     // structural guard.
-    let fixture = load_fixture();
+    let fixture = load_mie_roots_numpy_fixture();
     let count_te = fixture_array_usize(&fixture, "root_count_te");
     let count_tm = fixture_array_usize(&fixture, "root_count_tm");
     assert_eq!(
@@ -302,7 +144,7 @@ fn root_counts_agree_per_l_and_polarisation() {
 
 #[test]
 fn catalog_roots_match_numpy_root_for_root() {
-    let fixture = load_fixture();
+    let fixture = load_mie_roots_numpy_fixture();
     let numpy = fixture_root_map(&fixture);
 
     let catalog = mie_roots_catalog(N_INSIDE, L_MAX, N_MAX);
@@ -317,14 +159,20 @@ fn catalog_roots_match_numpy_root_for_root() {
         fixture_scalar_usize(&fixture, "n_roots"),
         "total root count: Burn vs fixture n_roots"
     );
-    assert_root_maps_agree(&burn, &numpy, "mie_roots_catalog(1.5, 4, 5)");
+    assert_root_maps_agree(
+        &burn,
+        &numpy,
+        "Burn",
+        "NumPy",
+        "mie_roots_catalog(1.5, 4, 5)",
+    );
 }
 
 #[test]
 fn merged_roots_agree_with_catalog_and_numpy() {
     // The two public entry points must produce the same root set for
     // the same extent — and both must match the fixture.
-    let fixture = load_fixture();
+    let fixture = load_mie_roots_numpy_fixture();
     let numpy = fixture_root_map(&fixture);
 
     let l_set: Vec<usize> = (1..=L_MAX).collect();
@@ -340,6 +188,8 @@ fn merged_roots_agree_with_catalog_and_numpy() {
     assert_root_maps_agree(
         &merged_map,
         &numpy,
+        "Burn",
+        "NumPy",
         "merged_roots(1.5, [1..4], 1.0, 2.0, 5)",
     );
 }
