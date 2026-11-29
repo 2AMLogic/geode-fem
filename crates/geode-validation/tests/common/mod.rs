@@ -4,14 +4,15 @@
 //!
 //! Each integration test is its own binary, so any item a given harness does
 //! not read would warn; the module-level `allow(dead_code)` covers that.
-//! `BackendTolerances` (Issue #1401) is the 5-field f64/f32 table shared by
-//! the julia/onnx/tfjava harnesses; the jax harness has a 4-field variant and
-//! keeps its own table. The onnx and tfjava harnesses (Issue #1393) also share
-//! their stage bodies here, parameterised on a [`Sidecar`]; each of those files
-//! is reduced to thin `#[test]` wrappers. `CubeCavityTolerances` (Issue #1656)
-//! is the 2-field table shared by the cube-cavity jax/onnx baseline harnesses,
-//! whose whole comparison body (`compare_burn_cube_cavity_to_baseline`) also
-//! lives here.
+//! `BackendTolerances` (Issue #1401) is the 4-field f64/f32 table shared by
+//! the julia/onnx/tfjava harnesses. The jax harness keeps its own 4-field
+//! table: it checks a different field set (`spectrum_abs` in place of
+//! `symmetry_abs`) under tighter bounds, so it cannot reuse this one. The onnx
+//! and tfjava harnesses (Issue #1393) also share their stage bodies here,
+//! parameterised on a [`Sidecar`]; each of those files is reduced to thin
+//! `#[test]` wrappers. `CubeCavityTolerances` (Issue #1656) is the 2-field
+//! table shared by the cube-cavity jax/onnx baseline harnesses, whose whole
+//! comparison body (`compare_burn_cube_cavity_to_baseline`) also lives here.
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
@@ -58,9 +59,6 @@ pub struct BackendTolerances {
     pub frobenius_rel: f64,
     /// Per-entry absolute tolerance on K_int / M_int diagonals.
     pub diagonal_abs: f64,
-    /// Per-entry absolute tolerance on the full lowest-spectrum sequence
-    /// (spurious + physical, looser because near-zero modes vary by solver).
-    pub spectrum_abs: f64,
     /// Relative tolerance on the lowest 5 physical eigenvalues (Epic #88 AC).
     pub eigenvalue_rel: f64,
     /// Per-entry absolute on symmetry residuals.
@@ -70,7 +68,6 @@ pub struct BackendTolerances {
 const F64_TOLERANCES: BackendTolerances = BackendTolerances {
     frobenius_rel: 1e-4,
     diagonal_abs: 1e-5,
-    spectrum_abs: 1e-3,   // near-zero spurious cluster is solver-dependent
     eigenvalue_rel: 1e-5, // Epic #88 cross-IR floor for physical modes
     symmetry_abs: 1e-10,
 };
@@ -78,7 +75,6 @@ const F64_TOLERANCES: BackendTolerances = BackendTolerances {
 const F32_TOLERANCES: BackendTolerances = BackendTolerances {
     frobenius_rel: 5e-4,
     diagonal_abs: 5e-5,
-    spectrum_abs: 1e-2,
     eigenvalue_rel: 5e-4,
     symmetry_abs: 1e-6,
 };
