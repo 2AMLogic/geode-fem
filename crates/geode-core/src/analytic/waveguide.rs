@@ -1636,6 +1636,78 @@ pub const TRI_QUAD_DEG4: [[f64; 4]; 6] = {
     ]
 };
 
+/// Evaluate the 8 p=2 Nédélec (first-kind, order-2) hierarchical basis
+/// functions and their scalar curls at a barycentric point `lam = (λ₀, λ₁,
+/// λ₂)` of an affine triangle — the single basis evaluator shared by
+/// [`tri_nedelec2_local`], [`tri_nedelec2_local_upml`], and the
+/// field-reconstruction / coupling kernels across `crate::analytic`.
+///
+/// `g` holds the constant barycentric gradients `∇λ_p` from
+/// [`tri_bary_grads`]. Returns `(values, curls)` in the local DOF order
+/// `[W₀, Q₀, W₁, Q₁, W₂, Q₂, I₀, I₁]` of [`tri_nedelec2_local`]:
+///
+/// ```text
+///   W_(a,b) = λ_a g_b − λ_b g_a      curl = 2 (g_a × g_b)_z
+///   Q_(a,b) = λ_a g_b + λ_b g_a      curl = 0
+///   I₀ = λ₂ W₀,   I₁ = λ₀ W₂         curl = (g_c × W)_z + λ_c curl(W)
+/// ```
+///
+/// For the values alone (no curls) at a point of a triangle given by its
+/// vertex coordinates, use [`tri_nedelec2_basis_values`].
+pub(crate) fn tri_nedelec2_basis(g: &[[f64; 2]; 3], lam: [f64; 3]) -> ([[f64; 2]; 8], [f64; 8]) {
+    let (l0, l1, l2) = (lam[0], lam[1], lam[2]);
+
+    // 2-D scalar cross product (z-component): used for curls of f·∇λ_p.
+    let cross = |u: [f64; 2], v: [f64; 2]| -> f64 { u[0] * v[1] - u[1] * v[0] };
+
+    // Whitney edge functions W_(a,b) = λ_a g_b − λ_b g_a (constant curl
+    // = 2 (g_a × g_b)_z), in TRI_LOCAL_EDGES order.
+    let whitney = |a: usize, b: usize, la: f64, lb: f64| -> ([f64; 2], f64) {
+        let val = [la * g[b][0] - lb * g[a][0], la * g[b][1] - lb * g[a][1]];
+        let curl = 2.0 * cross(g[a], g[b]);
+        (val, curl)
+    };
+    let (w0, cw0) = whitney(0, 1, l0, l1);
+    let (w1, cw1) = whitney(0, 2, l0, l2);
+    let (w2, cw2) = whitney(1, 2, l1, l2);
+
+    // Gradient edge functions Q_(a,b) = λ_a g_b + λ_b g_a = ∇(λ_a λ_b),
+    // curl ≡ 0.
+    let qgrad = |a: usize, b: usize, la: f64, lb: f64| -> [f64; 2] {
+        [la * g[b][0] + lb * g[a][0], la * g[b][1] + lb * g[a][1]]
+    };
+    let q0 = qgrad(0, 1, l0, l1);
+    let q1 = qgrad(0, 2, l0, l2);
+    let q2 = qgrad(1, 2, l1, l2);
+
+    // Interior bubbles I = λ_c · W_(a,b).
+    //   curl(λ_c W) = (∇λ_c × W)_z + λ_c (∇×W)
+    // with ∇×W constant = 2(g_a × g_b)_z.
+    let bubble = |w: [f64; 2], cw: f64, c: usize, lc: f64| -> ([f64; 2], f64) {
+        let val = [lc * w[0], lc * w[1]];
+        let curl = cross(g[c], w) + lc * cw;
+        (val, curl)
+    };
+    // I₀ = λ₂ W₀, I₁ = λ₀ W₂.
+    let (i0, ci0) = bubble(w0, cw0, 2, l2);
+    let (i1, ci1) = bubble(w2, cw2, 0, l0);
+
+    (
+        [w0, q0, w1, q1, w2, q2, i0, i1],
+        [cw0, 0.0, cw1, 0.0, cw2, 0.0, ci0, ci1],
+    )
+}
+
+/// Evaluate the 8 p=2 vector basis functions at a barycentric point — the
+/// field-evaluation companion to [`tri_nedelec2_local`]'s basis evaluator
+/// [`tri_nedelec2_basis`]. Returns the basis **values** only (curls are not
+/// needed for energy integration), in local DOF order
+/// `[W₀, Q₀, W₁, Q₁, W₂, Q₂, I₀, I₁]`.
+pub(crate) fn tri_nedelec2_basis_values(coords: &[[f64; 2]; 3], lam: [f64; 3]) -> [[f64; 2]; 8] {
+    let (g, _gram, _signed_area, _abs_area) = tri_bary_grads(coords);
+    tri_nedelec2_basis(&g, lam).0
+}
+
 /// Local p=2 Nédélec-first-kind (curl-conforming) element kernel for an
 /// affine triangle, built as a **hierarchical extension** of the
 /// first-order Whitney basis ([`tri_nedelec_local`]).
@@ -1680,75 +1752,13 @@ pub const TRI_QUAD_DEG4: [[f64; 4]; 6] = {
 /// term is `(∇f × ∇λ_p)_z`, and `∇(λ_q) = ∇λ_q` is constant, so
 /// `∇(λ_q λ_r) = λ_q ∇λ_r + λ_r ∇λ_q` and every curl is an exact linear
 /// (degree ≤ 1) field evaluated at the quadrature points.
+///
+/// The barycentric gradients and area come from the shared
+/// `tri_bary_grads` helper and the basis values / curls from the shared
+/// `tri_nedelec2_basis` evaluator, so the element geometry and basis
+/// cannot drift from the other 2-D p=2 kernels.
 pub fn tri_nedelec2_local(coords: &[[f64; 2]; 3]) -> ([[f64; 8]; 8], [[f64; 8]; 8], f64) {
-    // Affine Jacobian setup — identical to tri_nedelec_local.
-    let e1 = [coords[1][0] - coords[0][0], coords[1][1] - coords[0][1]];
-    let e2 = [coords[2][0] - coords[0][0], coords[2][1] - coords[0][1]];
-    let det = e1[0] * e2[1] - e1[1] * e2[0];
-    let area = 0.5 * det;
-    let abs_det = det.abs();
-    let area_abs = 0.5 * abs_det;
-
-    // Constant barycentric gradients g_p = ∇λ_p.
-    let g = [
-        [
-            (coords[1][1] - coords[2][1]) / det,
-            (coords[2][0] - coords[1][0]) / det,
-        ],
-        [
-            (coords[2][1] - coords[0][1]) / det,
-            (coords[0][0] - coords[2][0]) / det,
-        ],
-        [
-            (coords[0][1] - coords[1][1]) / det,
-            (coords[1][0] - coords[0][0]) / det,
-        ],
-    ];
-
-    // 2-D scalar cross product (z-component): used for curls of f·∇λ_p.
-    let cross = |u: [f64; 2], v: [f64; 2]| -> f64 { u[0] * v[1] - u[1] * v[0] };
-
-    // Evaluate the 8 vector basis functions and their scalar curls at a
-    // barycentric point `lam = (λ₀, λ₁, λ₂)`. Returns (values[8], curls[8]).
-    let eval = |lam: [f64; 3]| -> ([[f64; 2]; 8], [f64; 8]) {
-        let (l0, l1, l2) = (lam[0], lam[1], lam[2]);
-
-        // Whitney edge functions W_(a,b) = λ_a g_b − λ_b g_a (constant curl
-        // = 2 (g_a × g_b)_z), in TRI_LOCAL_EDGES order.
-        let whitney = |a: usize, b: usize, la: f64, lb: f64| -> ([f64; 2], f64) {
-            let val = [la * g[b][0] - lb * g[a][0], la * g[b][1] - lb * g[a][1]];
-            let curl = 2.0 * cross(g[a], g[b]);
-            (val, curl)
-        };
-        let (w0, cw0) = whitney(0, 1, l0, l1);
-        let (w1, cw1) = whitney(0, 2, l0, l2);
-        let (w2, cw2) = whitney(1, 2, l1, l2);
-
-        // Gradient edge functions Q_(a,b) = λ_a g_b + λ_b g_a = ∇(λ_a λ_b),
-        // curl ≡ 0.
-        let qgrad = |a: usize, b: usize, la: f64, lb: f64| -> [f64; 2] {
-            [la * g[b][0] + lb * g[a][0], la * g[b][1] + lb * g[a][1]]
-        };
-        let q0 = qgrad(0, 1, l0, l1);
-        let q1 = qgrad(0, 2, l0, l2);
-        let q2 = qgrad(1, 2, l1, l2);
-
-        // Interior bubbles I = λ_c · W_(a,b).
-        //   curl(λ_c W) = (∇λ_c × W)_z + λ_c (∇×W)
-        // with ∇×W constant = 2(g_a × g_b)_z.
-        let bubble = |w: [f64; 2], cw: f64, c: usize, lc: f64| -> ([f64; 2], f64) {
-            let val = [lc * w[0], lc * w[1]];
-            let curl = cross(g[c], w) + lc * cw;
-            (val, curl)
-        };
-        // I₀ = λ₂ W₀, I₁ = λ₀ W₂.
-        let (i0, ci0) = bubble(w0, cw0, 2, l2);
-        let (i1, ci1) = bubble(w2, cw2, 0, l0);
-
-        let vals = [w0, q0, w1, q1, w2, q2, i0, i1];
-        let curls = [cw0, 0.0, cw1, 0.0, cw2, 0.0, ci0, ci1];
-        (vals, curls)
-    };
+    let (g, _gram, area, area_abs) = tri_bary_grads(coords);
 
     let mut k_local = [[0.0_f64; 8]; 8];
     let mut m_local = [[0.0_f64; 8]; 8];
@@ -1756,7 +1766,7 @@ pub fn tri_nedelec2_local(coords: &[[f64; 2]; 3]) -> ([[f64; 8]; 8], [[f64; 8]; 
     for row in TRI_QUAD_DEG4.iter() {
         let lam = [row[0], row[1], row[2]];
         let w = row[3] * area_abs; // physical-area quadrature weight
-        let (vals, curls) = eval(lam);
+        let (vals, curls) = tri_nedelec2_basis(&g, lam);
         for i in 0..8 {
             for j in 0..8 {
                 k_local[i][j] += w * curls[i] * curls[j];
@@ -2019,7 +2029,7 @@ pub const TRI_NEDELEC2_DOF_FLIPS: [bool; 8] = [true, false, true, false, true, f
 ///
 /// Signs come from [`TRI_NEDELEC2_DOF_FLIPS`]: the Whitney DOFs carry their
 /// edge's orientation sign; everything else carries `+1`.
-fn tri_nedelec2_dofs(
+pub(crate) fn tri_nedelec2_dofs(
     tri_edges_row: &[(u32, i8); 3],
     tri_index: usize,
     n_edges: usize,
@@ -2608,8 +2618,9 @@ pub(crate) fn assemble_2d_nedelec2_pml_sparse_interior(
 /// UPML-weighted complex p=2 local element kernel: the `c64`, tensor-weighted
 /// analogue of [`tri_nedelec2_local`] (Epic #303 PML-A, issue #331).
 ///
-/// Reuses the *exact* same affine geometry, hierarchical basis (`eval`), and
-/// [`TRI_QUAD_DEG4`] quadrature as [`tri_nedelec2_local`], but
+/// Reuses the *exact* same affine geometry ([`tri_bary_grads`]), hierarchical
+/// basis ([`tri_nedelec2_basis`]), and [`TRI_QUAD_DEG4`] quadrature as
+/// [`tri_nedelec2_local`], but
 /// - the stiffness integrand is `curl_weight · (∇×N_i)(∇×N_j)` (the scalar
 ///   out-of-plane curl product, weighted by `(Λ⁻¹)_zz = 1/s`), and
 /// - the mass integrand is `N_iᵀ Λ_t N_j` (the 2×2 in-plane stretch tensor
@@ -2617,66 +2628,13 @@ pub(crate) fn assemble_2d_nedelec2_pml_sparse_interior(
 ///
 /// With `lambda_t = I₂` and `curl_weight = 1` this returns exactly the real
 /// `tri_nedelec2_local` blocks promoted to `c64` (zero imaginary part): the
-/// quadrature, weights, and basis evaluation are byte-identical, and the only
-/// added arithmetic is multiplication by the literal `1.0 + 0j`.
+/// identity path delegates to `tri_nedelec2_local` itself, and the only added
+/// arithmetic is multiplication by the literal `1.0 + 0j`.
 fn tri_nedelec2_local_upml(
     coords: &[[f64; 2]; 3],
     lambda_t: &[[c64; 2]; 2],
     curl_weight: c64,
 ) -> ([[c64; 8]; 8], [[c64; 8]; 8], f64) {
-    let e1 = [coords[1][0] - coords[0][0], coords[1][1] - coords[0][1]];
-    let e2 = [coords[2][0] - coords[0][0], coords[2][1] - coords[0][1]];
-    let det = e1[0] * e2[1] - e1[1] * e2[0];
-    let area = 0.5 * det;
-    let abs_det = det.abs();
-    let area_abs = 0.5 * abs_det;
-
-    let g = [
-        [
-            (coords[1][1] - coords[2][1]) / det,
-            (coords[2][0] - coords[1][0]) / det,
-        ],
-        [
-            (coords[2][1] - coords[0][1]) / det,
-            (coords[0][0] - coords[2][0]) / det,
-        ],
-        [
-            (coords[0][1] - coords[1][1]) / det,
-            (coords[1][0] - coords[0][0]) / det,
-        ],
-    ];
-
-    let cross = |u: [f64; 2], v: [f64; 2]| -> f64 { u[0] * v[1] - u[1] * v[0] };
-
-    // Identical hierarchical basis evaluation to tri_nedelec2_local.
-    let eval = |lam: [f64; 3]| -> ([[f64; 2]; 8], [f64; 8]) {
-        let (l0, l1, l2) = (lam[0], lam[1], lam[2]);
-        let whitney = |a: usize, b: usize, la: f64, lb: f64| -> ([f64; 2], f64) {
-            let val = [la * g[b][0] - lb * g[a][0], la * g[b][1] - lb * g[a][1]];
-            let curl = 2.0 * cross(g[a], g[b]);
-            (val, curl)
-        };
-        let (w0, cw0) = whitney(0, 1, l0, l1);
-        let (w1, cw1) = whitney(0, 2, l0, l2);
-        let (w2, cw2) = whitney(1, 2, l1, l2);
-        let qgrad = |a: usize, b: usize, la: f64, lb: f64| -> [f64; 2] {
-            [la * g[b][0] + lb * g[a][0], la * g[b][1] + lb * g[a][1]]
-        };
-        let q0 = qgrad(0, 1, l0, l1);
-        let q1 = qgrad(0, 2, l0, l2);
-        let q2 = qgrad(1, 2, l1, l2);
-        let bubble = |w: [f64; 2], cw: f64, c: usize, lc: f64| -> ([f64; 2], f64) {
-            let val = [lc * w[0], lc * w[1]];
-            let curl = cross(g[c], w) + lc * cw;
-            (val, curl)
-        };
-        let (i0, ci0) = bubble(w0, cw0, 2, l2);
-        let (i1, ci1) = bubble(w2, cw2, 0, l0);
-        let vals = [w0, q0, w1, q1, w2, q2, i0, i1];
-        let curls = [cw0, 0.0, cw1, 0.0, cw2, 0.0, ci0, ci1];
-        (vals, curls)
-    };
-
     // Detect the identity tensor (no PML, or σ₀ = 0). In that case run the
     // **exact** real arithmetic of tri_nedelec2_local and promote to c64 with
     // a single trailing `1 + 0j` multiply, so the non-PML path is bit-for-bit
@@ -2689,24 +2647,10 @@ fn tri_nedelec2_local_upml(
         && lambda_t[0][1] == zero
         && lambda_t[1][0] == zero;
 
-    let mut k_local = [[zero; 8]; 8];
-    let mut m_local = [[zero; 8]; 8];
-
     if is_identity {
-        // Bit-for-bit mirror of tri_nedelec2_local's accumulation.
-        let mut k_real = [[0.0_f64; 8]; 8];
-        let mut m_real = [[0.0_f64; 8]; 8];
-        for row in TRI_QUAD_DEG4.iter() {
-            let lam = [row[0], row[1], row[2]];
-            let w = row[3] * area_abs;
-            let (vals, curls) = eval(lam);
-            for i in 0..8 {
-                for j in 0..8 {
-                    k_real[i][j] += w * curls[i] * curls[j];
-                    m_real[i][j] += w * (vals[i][0] * vals[j][0] + vals[i][1] * vals[j][1]);
-                }
-            }
-        }
+        let (k_real, m_real, area) = tri_nedelec2_local(coords);
+        let mut k_local = [[zero; 8]; 8];
+        let mut m_local = [[zero; 8]; 8];
         for i in 0..8 {
             for j in 0..8 {
                 k_local[i][j] = curl_weight * c64::new(k_real[i][j], 0.0);
@@ -2722,6 +2666,9 @@ fn tri_nedelec2_local_upml(
     // curls/grads). With M^{ab}_ij = ∫ N_i,a N_j,b, the Λ_t-sandwiched mass is
     //   M_ij = Σ_{a,b} Λ_t[a][b] · M^{ab}_ij,
     // and the stiffness is `(Λ⁻¹)_zz · ∫ (∇×N_i)(∇×N_j)`.
+    let (g, _gram, area, area_abs) = tri_bary_grads(coords);
+    let mut k_local = [[zero; 8]; 8];
+    let mut m_local = [[zero; 8]; 8];
     let mut k_real = [[0.0_f64; 8]; 8];
     let mut m_xx = [[0.0_f64; 8]; 8];
     let mut m_xy = [[0.0_f64; 8]; 8];
@@ -2730,7 +2677,7 @@ fn tri_nedelec2_local_upml(
     for row in TRI_QUAD_DEG4.iter() {
         let lam = [row[0], row[1], row[2]];
         let w = row[3] * area_abs;
-        let (vals, curls) = eval(lam);
+        let (vals, curls) = tri_nedelec2_basis(&g, lam);
         for i in 0..8 {
             for j in 0..8 {
                 k_real[i][j] += w * curls[i] * curls[j];
@@ -3016,6 +2963,7 @@ mod pml;
 pub use cladding_bc::*;
 pub use dielectric::*;
 pub use dielectric_p2::*;
+pub(crate) use lp01_select::real_mode_field_shape;
 pub use lp01_select::*;
 pub use nullspace_p2::*;
 pub use pml::*;

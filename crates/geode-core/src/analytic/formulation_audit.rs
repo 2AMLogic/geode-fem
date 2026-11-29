@@ -97,7 +97,10 @@
 
 use faer::Mat;
 
-use super::waveguide::{TRI_NEDELEC2_DOF_FLIPS, TRI_QUAD_DEG4, TriMesh, n_dof_2d_nedelec2};
+use super::waveguide::{
+    TRI_QUAD_DEG4, TriMesh, n_dof_2d_nedelec2, tri_bary_grads, tri_nedelec2_basis,
+    tri_nedelec2_dofs,
+};
 
 /// The two scalar grad–div diagnostics evaluated on a single Ritz vector,
 /// plus the field-energy denominators used to normalise them.
@@ -169,8 +172,9 @@ impl GradDivDiagnostic {
 /// **full** (un-restricted) p=2 DOF ordering, so a full-length eigenvector
 /// (`DielectricMode::e_edges`) can be applied directly.
 ///
-/// This is a self-contained additive helper: it re-derives the per-element
-/// basis divergences from the same closed-form barycentric gradients
+/// This is a self-contained additive helper: it evaluates the per-element
+/// basis divergences with the same shared barycentric gradients
+/// (`tri_bary_grads`) and basis evaluator (`tri_nedelec2_basis`) that
 /// `tri_nedelec2_local` uses, so the audit block and the solver's operators
 /// share element geometry by construction. It never calls into — and never
 /// mutates — the solver assembly.
@@ -213,7 +217,7 @@ pub fn assemble_2d_nedelec2_graddiv(mesh: &TriMesh, eps_r: &[f64]) -> (Mat<f64>,
             "TriMesh must produce CCW triangles; got signed area {signed_area}"
         );
 
-        let dofs = local_dofs(row, tri_index, n_edges);
+        let dofs = tri_nedelec2_dofs(row, tri_index, n_edges);
         for i in 0..8 {
             let (gi, si) = dofs[i];
             for j in 0..8 {
@@ -292,49 +296,24 @@ fn quad_form(a: &Mat<f64>, x: &[f64]) -> f64 {
 /// The per-basis divergences are (with constant barycentric gradients `g_p`):
 /// `∇·W_(a,b) = 0`, `∇·Q_(a,b) = 2 g_a·g_b`, and `∇·(λ_c W_(a,b)) = g_c·W_(a,b)`.
 fn tri_nedelec2_graddiv_local(coords: &[[f64; 2]; 3]) -> ([[f64; 8]; 8], f64) {
-    let e1 = [coords[1][0] - coords[0][0], coords[1][1] - coords[0][1]];
-    let e2 = [coords[2][0] - coords[0][0], coords[2][1] - coords[0][1]];
-    let det = e1[0] * e2[1] - e1[1] * e2[0];
-    let area = 0.5 * det;
-    let area_abs = 0.5 * det.abs();
-
-    // Constant barycentric gradients g_p = ∇λ_p (identical to tri_nedelec2_local).
-    let g = [
-        [
-            (coords[1][1] - coords[2][1]) / det,
-            (coords[2][0] - coords[1][0]) / det,
-        ],
-        [
-            (coords[2][1] - coords[0][1]) / det,
-            (coords[0][0] - coords[2][0]) / det,
-        ],
-        [
-            (coords[0][1] - coords[1][1]) / det,
-            (coords[1][0] - coords[0][0]) / det,
-        ],
-    ];
+    // Shared affine geometry: barycentric gradients g_p = ∇λ_p, their Gram
+    // matrix G_pq = g_p·g_q, and the area (identical to tri_nedelec2_local).
+    let (g, gram, area, area_abs) = tri_bary_grads(coords);
 
     let dot = |u: [f64; 2], v: [f64; 2]| -> f64 { u[0] * v[0] + u[1] * v[1] };
-
-    // Whitney value W_(a,b) = λ_a g_b − λ_b g_a at a barycentric point.
-    let whitney = |a: usize, b: usize, la: f64, lb: f64| -> [f64; 2] {
-        [la * g[b][0] - lb * g[a][0], la * g[b][1] - lb * g[a][1]]
-    };
 
     // Divergences of the 8 basis functions at barycentric `lam`.
     //   ∇·W = 0 (constant); ∇·Q = 2 g_a·g_b (constant);
     //   ∇·(λ_c W_(a,b)) = g_c·W_(a,b)(lam) (linear in λ).
     let div_at = |lam: [f64; 3]| -> [f64; 8] {
-        let (l0, l1, l2) = (lam[0], lam[1], lam[2]);
         // Q divergences: 2 g_a·g_b for edges (0,1), (0,2), (1,2).
-        let dq0 = 2.0 * dot(g[0], g[1]);
-        let dq1 = 2.0 * dot(g[0], g[2]);
-        let dq2 = 2.0 * dot(g[1], g[2]);
+        let dq0 = 2.0 * gram[0][1];
+        let dq1 = 2.0 * gram[0][2];
+        let dq2 = 2.0 * gram[1][2];
         // Bubble divergences: I₀ = λ₂ W₀ → g₂·W₀; I₁ = λ₀ W₂ → g₀·W₂.
-        let w0 = whitney(0, 1, l0, l1);
-        let w2 = whitney(1, 2, l1, l2);
-        let di0 = dot(g[2], w0);
-        let di1 = dot(g[0], w2);
+        let (vals, _curls) = tri_nedelec2_basis(&g, lam);
+        let di0 = dot(g[2], vals[0]);
+        let di1 = dot(g[0], vals[4]);
         // Order matches [W₀, Q₀, W₁, Q₁, W₂, Q₂, I₀, I₁].
         [0.0, dq0, 0.0, dq1, 0.0, dq2, di0, di1]
     };
@@ -352,37 +331,6 @@ fn tri_nedelec2_graddiv_local(coords: &[[f64; 2]; 3]) -> ([[f64; 8]; 8], f64) {
     }
 
     (s_local, area)
-}
-
-/// Map a triangle's 8 local p=2 DOFs to `(global_index, sign)` pairs, matching
-/// [`super::waveguide`]'s private `tri_nedelec2_dofs` exactly (replicated here
-/// so the audit module needs no visibility change to the solver). Signs come
-/// from the public [`TRI_NEDELEC2_DOF_FLIPS`].
-fn local_dofs(
-    tri_edges_row: &[(u32, i8); 3],
-    tri_index: usize,
-    n_edges: usize,
-) -> [(usize, f64); 8] {
-    let mut out = [(0usize, 1.0f64); 8];
-    for (k, &(gedge, esign)) in tri_edges_row.iter().enumerate() {
-        let base = 2 * gedge as usize;
-        let w_sign = if TRI_NEDELEC2_DOF_FLIPS[2 * k] {
-            esign as f64
-        } else {
-            1.0
-        };
-        out[2 * k] = (base, w_sign);
-        let q_sign = if TRI_NEDELEC2_DOF_FLIPS[2 * k + 1] {
-            esign as f64
-        } else {
-            1.0
-        };
-        out[2 * k + 1] = (base + 1, q_sign);
-    }
-    let interior_base = 2 * n_edges + 2 * tri_index;
-    out[6] = (interior_base, 1.0);
-    out[7] = (interior_base + 1, 1.0);
-    out
 }
 
 #[cfg(test)]
