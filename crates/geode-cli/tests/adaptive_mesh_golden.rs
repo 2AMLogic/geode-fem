@@ -19,8 +19,10 @@
 //! * with `--outdir`, an adaptive run's field `.vtu` (`E_*.vtu` driven,
 //!   `E_mode_*.vtu` eigen) carries the final level's per-tet `eta` cell
 //!   array (one finite value per tet), and a non-adaptive run's does not;
-//! * golden 3 (release tier, `--ignored`): an end-to-end `adaptive_mesh`
-//!   run on a `geode mesh` microstrip layout (needs Gmsh).
+//! * golden 3 (release tier, `--ignored`; CI runs it in the
+//!   `geode-cli-release` job): an end-to-end `adaptive_mesh` run on a
+//!   `geode mesh` spiral layout, whose lumped port is an interior sheet
+//!   (needs Gmsh).
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -43,7 +45,10 @@ const LENGTH_UNIT_M: f64 = 1e-2;
 
 #[path = "support/cli.rs"]
 mod cli_support;
-use cli_support::{geode, json, write_spec};
+use cli_support::{f64_at, geode, json, write_spec};
+#[path = "support/gmsh.rs"]
+mod gmsh;
+use gmsh::gmsh_or_skip;
 
 /// Write the box with a port face (`port`), PEC `walls` and `far` end.
 fn write_box(dir: &Path) -> PathBuf {
@@ -526,19 +531,26 @@ fn adaptive_eigen_field_vtu_carries_the_per_tet_eta() {
     );
 }
 
-/// Golden 3 (release tier): an end-to-end `adaptive_mesh` run on a
+/// Golden 3 (release tier, `--ignored`; CI runs it in the
+/// `geode-cli-release` job, which installs Gmsh and sets
+/// `GEODE_REQUIRE_GMSH=1`): an end-to-end `adaptive_mesh` run on a
 /// `geode mesh` layout reaches `target_met`.
 ///
-/// **Not verified in CI yet.** The lumped port of the shipped `geode mesh`
-/// layouts (spiral) is an interior sheet, which `adapt_driven` rejects
-/// (`lumped port 0 has no boundary face classified LumpedPort(0)`), and the
-/// microstrip layout uses hybrid wave ports, which adaptive rejects. This
-/// test therefore stays `--ignored` until interior lumped-port support
-/// lands in `geode-core::adapt` (tracked as a separate issue); it needs
-/// Gmsh.
+/// The layout is the spiral inductor, whose lumped port is an interior
+/// sheet (#1340). The target is 0.85, not a round 0.5, because the layout
+/// converges slowly: measured in release on Gmsh 4.12.2, `eta_rel` runs
+/// 1.472 → 1.178 → 1.009 → 0.899 → 0.790 → 0.685 over levels 0-5 while
+/// the DOFs grow ×1.7 per level (16.5k → 212k), about `N^-0.26`. That is
+/// the quasi-static field at the thin PEC shells' edges, not the port: the
+/// tets touching the sheet hold 0.04 % (level 0) to 0.08 % (level 4) of
+/// `Ση²`. 0.5 would need ~1M DOFs; 0.85 is met at level 4 (122k DOFs,
+/// ~40 s and ~6 GB on 4 threads).
 #[test]
-#[ignore = "needs Gmsh and interior lumped-port support in geode-core::adapt"]
+#[ignore = "heavy in debug (~1 min in release: 5 spiral driven solves, the last at 122k DOFs); CI runs it in release with --ignored"]
 fn mesh_layout_reaches_target_met() {
+    if !gmsh_or_skip("mesh_layout_reaches_target_met") {
+        return;
+    }
     let dir = Scratch::new("geode-adaptive-", "layout");
     let layout =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/mesh/spiral_inductor.layout.json");
@@ -559,12 +571,19 @@ fn mesh_layout_reaches_target_met() {
         String::from_utf8_lossy(&m.stderr)
     );
     let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&spec).unwrap()).unwrap();
-    v["adaptive_mesh"] = json!({"target_error": 0.5, "max_iterations": 6});
+    v["adaptive_mesh"] = json!({"target_error": 0.85, "max_iterations": 6});
     let spec = write_spec(&dir, "adaptive.json", &v);
     let r = ok_report(&run("driven", &spec));
-    assert_eq!(
-        r["adaptive_mesh"]["stop_reason"], "target_met",
-        "report: {:#}",
-        r["adaptive_mesh"]
+    let am = &r["adaptive_mesh"];
+    assert_eq!(am["stop_reason"], "target_met", "report: {:#}", am);
+    let hist = am["history"].as_array().expect("history[]");
+    let eta: Vec<f64> = hist.iter().map(|h| f64_at(&h["estimate"])).collect();
+    assert!(
+        hist.len() >= 3,
+        "the target was met only after refining: {eta:?}"
+    );
+    assert!(
+        eta.windows(2).all(|w| w[1] < w[0]),
+        "the estimate falls on every level: {eta:?}"
     );
 }
