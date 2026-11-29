@@ -1,6 +1,8 @@
 //! Shared Burn-side pipelines for the `sphere_pec_*_reference.rs` (Issue #1317),
 //! `sphere_mie_*_reference.rs` and `cube_cavity_*_reference.rs` (Issue #1360)
-//! harnesses.
+//! harnesses, and the tolerance / tensor helpers shared by the
+//! `nedelec_local_numpy_reference.rs` and `p1_local_numpy_reference.rs`
+//! local-element harnesses (Issue #1651).
 //!
 //! Each integration test is its own binary, so any item a given harness does
 //! not read would warn; the module-level `allow(dead_code)` covers that.
@@ -26,8 +28,8 @@ use std::path::{Path, PathBuf};
 pub mod derham_ref;
 
 use burn::prelude::Backend;
-use burn::tensor::DType;
 use burn::tensor::backend::BackendTypes;
+use burn::tensor::{DType, Tensor, TensorData};
 use faer::Mat;
 use num_complex::Complex64;
 
@@ -42,7 +44,8 @@ use geode_core::eigen::dense::{
     EigenSolver, FaerDenseEigensolver, apply_dirichlet_bc, burn_matrix_to_faer, cube_interior_mask,
 };
 use geode_core::mesh::{R_BUFFER, SphereFixture, cube_tet_mesh, read_sphere_fixture};
-use geode_core::testing::{TestBackend, device_tolerances};
+use geode_core::testing::{TestBackend, device_tolerances, test_device};
+use geode_util::compare::MixedTol;
 use geode_util::eigen::dense_lowest_eigenvalues;
 use geode_util::fixture::flatten_numeric;
 use geode_util::math::{frobenius_norm, symmetry_residual};
@@ -725,4 +728,72 @@ fn sorted_diag_max_abs_err(mat: &Mat<f64>, want: &[f64]) -> f64 {
     got.iter()
         .zip(want.iter())
         .fold(0.0_f64, |m, (g, w)| m.max((g - w).abs()))
+}
+
+// ---- Local-element harness helpers (nedelec_local / p1_local, Issue #1651) ----
+
+/// Backend-aware tolerances for the local-element harnesses, selected by
+/// the device's float dtype.
+pub fn active_tolerances() -> MixedTol {
+    device_tolerances::<B, MixedTol>(
+        &test_device(),
+        &[
+            // f64 path — issue #90 / #117 acceptance criterion.
+            (
+                "",
+                DType::F64,
+                MixedTol {
+                    rel: 1.0e-10,
+                    abs: 1.0e-12,
+                },
+            ),
+            // f32 GPU path — looser bound per #88 dtype-honesty friction.
+            (
+                "",
+                DType::F32,
+                MixedTol {
+                    rel: 5.0e-5,
+                    abs: 1.0e-6,
+                },
+            ),
+        ],
+    )
+    .expect("a tolerance case must match the active backend dtype")
+}
+
+/// True when the active backend stores floats as f64 (ndarray / wgpu<f64>
+/// / metal<f64>); false for f32 backends (e.g. cuda). Replaces the former
+/// `device_info().backend == "ndarray"` name check, which is wrong now
+/// that the default test backend is f64 regardless of vendor.
+pub fn device_is_f64() -> bool {
+    Tensor::<B, 1>::zeros([0], &test_device()).dtype() == DType::F64
+}
+
+/// Build a `[1, 4, 3]` Burn tensor of the backend's float type from a
+/// single tet's vertex array (flat `Vec<f64>` of length 12, row-major).
+pub fn coords_tensor(vertices_flat: &[f64]) -> Tensor<B, 3> {
+    assert_eq!(vertices_flat.len(), 12, "expected 12 f64 entries (1 tet)");
+    if device_is_f64() {
+        let data = TensorData::new(vertices_flat.to_vec(), [1, 4, 3]);
+        Tensor::<B, 3>::from_data(data, &test_device())
+    } else {
+        let flat32: Vec<f32> = vertices_flat.iter().map(|&x| x as f32).collect();
+        let data = TensorData::new(flat32, [1, 4, 3]);
+        Tensor::<B, 3>::from_data(data, &test_device())
+    }
+}
+
+/// Read a tensor of arbitrary rank back into a flat `Vec<f64>`, upcasting
+/// the f32 path at readback so comparisons happen in f64 space.
+pub fn tensor_to_vec_f64<const D: usize>(t: Tensor<B, D>) -> Vec<f64> {
+    let data = t.into_data();
+    if device_is_f64() {
+        data.to_vec::<f64>().expect("readback f64")
+    } else {
+        data.to_vec::<f32>()
+            .expect("readback f32")
+            .into_iter()
+            .map(f64::from)
+            .collect()
+    }
 }
