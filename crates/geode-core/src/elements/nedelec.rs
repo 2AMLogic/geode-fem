@@ -223,41 +223,9 @@ pub fn batched_nedelec_local_matrices<B: Backend>(coords: Tensor<B, 3>) -> Nedel
         &[("nodes_per_tet", NODES_PER_TET), ("spatial", SPATIAL)],
     );
 
-    // Extract per-vertex coordinate tensors of shape [n_elem, 3].
-    let v0 = coords
-        .clone()
-        .slice([0..n_elem, 0..1, 0..3])
-        .squeeze_dim::<2>(1);
-    let v1 = coords
-        .clone()
-        .slice([0..n_elem, 1..2, 0..3])
-        .squeeze_dim::<2>(1);
-    let v2 = coords
-        .clone()
-        .slice([0..n_elem, 2..3, 0..3])
-        .squeeze_dim::<2>(1);
-    let v3 = coords.slice([0..n_elem, 3..4, 0..3]).squeeze_dim::<2>(1);
-
-    // Edge vectors from v0, each [n_elem, 3].
-    let e1 = v1 - v0.clone();
-    let e2 = v2 - v0.clone();
-    let e3 = v3 - v0;
-
-    // Cofactor cross products: g_i for i in 1..=3, each [n_elem, 3].
-    // ∇λ_i = g_i / det(J) (in P1; same identity here).
-    let g1 = e2.clone().cross(e3.clone(), 1);
-    let g2 = e3.clone().cross(e1.clone(), 1);
-    let g3 = e1.clone().cross(e2.clone(), 1);
-
-    // det(J) per element = e_1 · g_1, shape [n_elem].
-    let det = e1.mul(g1.clone()).sum_dim(1).squeeze_dim::<1>(1);
+    // Per-vertex cofactor rows and det(J) — the shared tet geometry kernel.
+    let (g_mat, det) = tet_cofactor_rows_and_det(coords, n_elem);
     let signed_volumes = det.clone().div_scalar(6.0);
-
-    // g_0 = -(g_1 + g_2 + g_3), shape [n_elem, 3].
-    let g0 = (g1.clone() + g2.clone() + g3.clone()).neg();
-
-    // Stack into G: [n_elem, 4, 3] with row i = g_i.
-    let g_mat = Tensor::<B, 2>::stack::<3>(vec![g0, g1, g2, g3], 1);
 
     // (G @ G^T) has shape [n_elem, 4, 4] with entries (g_i · g_j). The
     // physical gradient gram is G_pq = ∇λ_p · ∇λ_q = gg_pq / det². The
@@ -283,8 +251,8 @@ pub fn batched_nedelec_local_matrices<B: Backend>(coords: Tensor<B, 3>) -> Nedel
             .squeeze_dim::<1>(1)
     };
 
-    // Build a flat Vec<Tensor<B, 1>> of length 36 for K and 36 for M,
-    // then stack into [n_elem, 36] and reshape to [n_elem, 6, 6].
+    // Build a flat Vec<Tensor<B, 1>> of length 36 for K, then stack into
+    // [n_elem, 36] and reshape to [n_elem, 6, 6].
 
     // Absolute determinant per element.
     let abs_det = det.abs();
@@ -293,7 +261,6 @@ pub fn batched_nedelec_local_matrices<B: Backend>(coords: Tensor<B, 3>) -> Nedel
     let inv_abs_det3 = inv_abs_det.clone() * inv_abs_det.clone() * inv_abs_det.clone();
 
     let mut k_entries: Vec<Tensor<B, 1>> = Vec::with_capacity(36);
-    let mut m_entries: Vec<Tensor<B, 1>> = Vec::with_capacity(36);
 
     for &(a, b) in TET_LOCAL_EDGES.iter() {
         for &(c, d) in TET_LOCAL_EDGES.iter() {
@@ -307,31 +274,17 @@ pub fn batched_nedelec_local_matrices<B: Backend>(coords: Tensor<B, 3>) -> Nedel
             let k_term = gg_entry(a, c).mul(gg_entry(b, d)) - gg_entry(a, d).mul(gg_entry(b, c));
             let k_val = k_term.mul(inv_abs_det3.clone()).mul_scalar(2.0_f64 / 3.0);
             k_entries.push(k_val);
-
-            // M_ij = (V/20) [ (1 + δ_ac) G_bd − (1 + δ_ad) G_bc
-            //              − (1 + δ_bc) G_ad + (1 + δ_bd) G_ac ]
-            // With (V/20) G_pq = gg_pq / (120 |det|), each prefactor (1 + δ)
-            // is a constant we fold into a scalar multiply. (`1.0` and
-            // `2.0` are exact in f32, so the literal type only matters
-            // for code-doc consistency with the K block above.)
-            let f_ac = if a == c { 2.0_f64 } else { 1.0_f64 };
-            let f_ad = if a == d { 2.0_f64 } else { 1.0_f64 };
-            let f_bc = if b == c { 2.0_f64 } else { 1.0_f64 };
-            let f_bd = if b == d { 2.0_f64 } else { 1.0_f64 };
-
-            let m_term = gg_entry(b, d).mul_scalar(f_ac)
-                - gg_entry(b, c).mul_scalar(f_ad)
-                - gg_entry(a, d).mul_scalar(f_bc)
-                + gg_entry(a, c).mul_scalar(f_bd);
-            let m_val = m_term.mul(inv_abs_det.clone()).div_scalar(120.0);
-            m_entries.push(m_val);
         }
     }
 
     let k_stacked = Tensor::<B, 1>::stack::<2>(k_entries, 1); // [n_elem, 36]
-    let m_stacked = Tensor::<B, 1>::stack::<2>(m_entries, 1);
     let k_local = k_stacked.reshape([n_elem, 6, 6]);
-    let m_local = m_stacked.reshape([n_elem, 6, 6]);
+
+    // M_ij = (V/20) [ (1 + δ_ac) G_bd − (1 + δ_ad) G_bc
+    //              − (1 + δ_bc) G_ad + (1 + δ_bd) G_ac ]
+    // With (V/20) G_pq = gg_pq / (120 |det|), each prefactor (1 + δ)
+    // is a constant we fold into a scalar multiply.
+    let m_local = whitney_mass_from_gram(&gg, &inv_abs_det, n_elem);
 
     NedelecLocalMatrices {
         k_local,
@@ -403,37 +356,13 @@ pub fn batched_nedelec_local_rhs<B: Backend>(
 
     // Same per-vertex / edge / cofactor / det machinery as the matrix
     // kernels.
-    let v0 = coords
-        .clone()
-        .slice([0..n_elem, 0..1, 0..3])
-        .squeeze_dim::<2>(1);
-    let v1 = coords
-        .clone()
-        .slice([0..n_elem, 1..2, 0..3])
-        .squeeze_dim::<2>(1);
-    let v2 = coords
-        .clone()
-        .slice([0..n_elem, 2..3, 0..3])
-        .squeeze_dim::<2>(1);
-    let v3 = coords.slice([0..n_elem, 3..4, 0..3]).squeeze_dim::<2>(1);
-
-    let e1 = v1 - v0.clone();
-    let e2 = v2 - v0.clone();
-    let e3 = v3 - v0;
-
-    let g1 = e2.clone().cross(e3.clone(), 1);
-    let g2 = e3.clone().cross(e1.clone(), 1);
-    let g3 = e1.clone().cross(e2.clone(), 1);
-
-    let det = e1.mul(g1.clone()).sum_dim(1).squeeze_dim::<1>(1); // [n_elem]
-    let g0 = (g1.clone() + g2.clone() + g3.clone()).neg();
+    let (g_mat, det) = tet_cofactor_rows_and_det(coords, n_elem);
 
     // sign(det) / 24 per element. det / |det| is exactly ±1 in floating
     // point for non-degenerate tets (degenerate tets produce NaN here,
     // exactly as they produce Inf/NaN in the K/M kernels).
     let factor = det.clone().div(det.abs()).div_scalar(24.0); // [n_elem]
 
-    let g_mat = Tensor::<B, 2>::stack::<3>(vec![g0, g1, g2, g3], 1); // [n_elem, 4, 3]
     let g_row = |p: usize| -> Tensor<B, 2> {
         g_mat
             .clone()
@@ -507,34 +436,7 @@ pub fn batched_nedelec_local_mass_anisotropic_diag<B: Backend>(
 
     // Reuse the same per-vertex / edge / cofactor / det machinery as
     // the scalar kernel.
-    let v0 = coords
-        .clone()
-        .slice([0..n_elem, 0..1, 0..3])
-        .squeeze_dim::<2>(1);
-    let v1 = coords
-        .clone()
-        .slice([0..n_elem, 1..2, 0..3])
-        .squeeze_dim::<2>(1);
-    let v2 = coords
-        .clone()
-        .slice([0..n_elem, 2..3, 0..3])
-        .squeeze_dim::<2>(1);
-    let v3 = coords.slice([0..n_elem, 3..4, 0..3]).squeeze_dim::<2>(1);
-
-    let e1 = v1 - v0.clone();
-    let e2 = v2 - v0.clone();
-    let e3 = v3 - v0;
-
-    let g1 = e2.clone().cross(e3.clone(), 1);
-    let g2 = e3.clone().cross(e1.clone(), 1);
-    let g3 = e1.clone().cross(e2.clone(), 1);
-
-    let det = e1.mul(g1.clone()).sum_dim(1).squeeze_dim::<1>(1);
-    let g0 = (g1.clone() + g2.clone() + g3.clone()).neg();
-
-    // Stack into G: [n_elem, 4, 3] with row p = g_p (cofactor column,
-    // shape [3]).
-    let g_mat = Tensor::<B, 2>::stack::<3>(vec![g0, g1, g2, g3], 1); // [n_elem, 4, 3]
+    let (g_mat, det) = tet_cofactor_rows_and_det(coords, n_elem);
 
     // Per-axis component product G^(α)_pq = g_p[α] g_q[α] / det²,
     // captured here as gg^(α)_pq = g_p[α] g_q[α].
@@ -613,18 +515,19 @@ pub fn batched_nedelec_local_mass_anisotropic_diag<B: Backend>(
 pub use crate::elements::quadrature::{TET_QUAD4_A, TET_QUAD4_B};
 
 /// Per-vertex cofactor vectors `g_p` (`[n_elem, 4, 3]`, row `p` = `g_p`)
-/// and the per-element determinant `det(J)` (`[n_elem]`) shared by the
-/// tensor-weighted kernels below. `∇λ_p = g_p / det(J)`.
-fn cofactor_rows_and_det<B: Backend>(coords: Tensor<B, 3>) -> (Tensor<B, 3>, Tensor<B, 1>) {
-    // Vertex-coordinate stack `X^e \in \mathbb{R}^{n_elem × 4 × 3}` — extract
-    // `n_elem` and check the `nodes_per_tet = 4` / `spatial = 3` axes.
-    let [n_elem] = unpack_shape_contract!(
-        NEDELEC_TET_COORDS_CONTRACT,
-        &coords,
-        &["n_elem"],
-        &[("nodes_per_tet", NODES_PER_TET), ("spatial", SPATIAL)],
-    );
-
+/// and the per-element determinant `det(J)` (`[n_elem]`) shared by every
+/// batched tet kernel in this module and by the P1 kernel
+/// (`crate::elements::p1::batched_p1_local_matrices`), so the two bases
+/// share one cofactor / determinant convention. `∇λ_p = g_p / det(J)`.
+///
+/// `coords` must already be validated as `[n_elem, 4, 3]`: every caller
+/// binds `n_elem` through its own Bunsen shape contract before calling,
+/// so the helper re-checks nothing.
+pub(crate) fn tet_cofactor_rows_and_det<B: Backend>(
+    coords: Tensor<B, 3>,
+    n_elem: usize,
+) -> (Tensor<B, 3>, Tensor<B, 1>) {
+    // Extract per-vertex coordinate tensors of shape [n_elem, 3].
     let v0 = coords
         .clone()
         .slice([0..n_elem, 0..1, 0..3])
@@ -639,19 +542,73 @@ fn cofactor_rows_and_det<B: Backend>(coords: Tensor<B, 3>) -> (Tensor<B, 3>, Ten
         .squeeze_dim::<2>(1);
     let v3 = coords.slice([0..n_elem, 3..4, 0..3]).squeeze_dim::<2>(1);
 
+    // Edge vectors from v0, each [n_elem, 3].
     let e1 = v1 - v0.clone();
     let e2 = v2 - v0.clone();
     let e3 = v3 - v0;
 
+    // Cofactor cross products: g_i for i in 1..=3, each [n_elem, 3].
+    // ∇λ_i = g_i / det(J) (in P1; same identity here).
     let g1 = e2.clone().cross(e3.clone(), 1);
     let g2 = e3.clone().cross(e1.clone(), 1);
     let g3 = e1.clone().cross(e2.clone(), 1);
 
+    // det(J) per element = e_1 · g_1, shape [n_elem].
     let det = e1.mul(g1.clone()).sum_dim(1).squeeze_dim::<1>(1);
+
+    // g_0 = -(g_1 + g_2 + g_3), shape [n_elem, 3].
     let g0 = (g1.clone() + g2.clone() + g3.clone()).neg();
 
+    // Stack into G: [n_elem, 4, 3] with row i = g_i.
     let g_mat = Tensor::<B, 2>::stack::<3>(vec![g0, g1, g2, g3], 1); // [n_elem, 4, 3]
     (g_mat, det)
+}
+
+/// Closed-form Whitney 1-form mass block `[n_elem, 6, 6]` from a gradient
+/// gram `gram_pq` (`[n_elem, 4, 4]`) and the per-element `1/|det J|`
+/// (`[n_elem]`), shared by the scalar and the full-tensor mass kernels:
+///
+/// ```text
+/// M_ij = (V/20) [   (1 + δ_ac) G_bd − (1 + δ_ad) G_bc
+///                 − (1 + δ_bc) G_ad + (1 + δ_bd) G_ac ],
+/// ```
+///
+/// where `gram` is either `g_p · g_q` (scalar kernel) or `g_pᵀ W g_q`
+/// (weighted kernel). With `(V/20) G_pq = gram_pq / (120 |det|)` the
+/// `/det²` and `V/20 = |det|/120` collapse, so each prefactor `(1 + δ)`
+/// folds into a scalar multiply. (`1.0` and `2.0` are exact in f32, so
+/// the literal type is irrelevant to the arithmetic.)
+fn whitney_mass_from_gram<B: Backend>(
+    gram: &Tensor<B, 3>,
+    inv_abs_det: &Tensor<B, 1>,
+    n_elem: usize,
+) -> Tensor<B, 3> {
+    // Helper closure: extract gram[:, p, q] as [n_elem] tensor.
+    let gram_entry = |p: usize, q: usize| -> Tensor<B, 1> {
+        gram.clone()
+            .slice([0..n_elem, p..p + 1, q..q + 1])
+            .squeeze_dim::<2>(1)
+            .squeeze_dim::<1>(1)
+    };
+
+    let mut m_entries: Vec<Tensor<B, 1>> = Vec::with_capacity(36);
+    for &(a, b) in TET_LOCAL_EDGES.iter() {
+        for &(c, d) in TET_LOCAL_EDGES.iter() {
+            let f_ac = if a == c { 2.0_f64 } else { 1.0_f64 };
+            let f_ad = if a == d { 2.0_f64 } else { 1.0_f64 };
+            let f_bc = if b == c { 2.0_f64 } else { 1.0_f64 };
+            let f_bd = if b == d { 2.0_f64 } else { 1.0_f64 };
+
+            let m_term = gram_entry(b, d).mul_scalar(f_ac)
+                - gram_entry(b, c).mul_scalar(f_ad)
+                - gram_entry(a, d).mul_scalar(f_bc)
+                + gram_entry(a, c).mul_scalar(f_bd);
+            m_entries.push(m_term.mul(inv_abs_det.clone()).div_scalar(120.0));
+        }
+    }
+
+    let m_stacked = Tensor::<B, 1>::stack::<2>(m_entries, 1); // [n_elem, 36]
+    m_stacked.reshape([n_elem, 6, 6])
 }
 
 /// Per-element Nédélec curl-curl (stiffness) matrix with a **full 3×3**
@@ -689,8 +646,7 @@ pub fn batched_nedelec_local_stiffness_weighted<B: Backend>(
     // Vertex-coordinate stack `X^e \in \mathbb{R}^{n_elem × 4 × 3}` and the
     // paired full 3×3 curl weight `W^e \in \mathbb{R}^{n_elem × 3 × 3}` —
     // `n_elem` is bound once from `coords` and re-asserted on `weight`, encoding
-    // the coords↔weight shape agreement as a single named contract. (`coords`'s
-    // interior axes are re-checked by `cofactor_rows_and_det` below.)
+    // the coords↔weight shape agreement as a single named contract.
     let [n_elem] = unpack_shape_contract!(
         NEDELEC_TET_COORDS_CONTRACT,
         &coords,
@@ -703,7 +659,7 @@ pub fn batched_nedelec_local_stiffness_weighted<B: Backend>(
         &[("n_elem", n_elem), ("spatial", SPATIAL)],
     );
 
-    let (g_mat, det) = cofactor_rows_and_det(coords);
+    let (g_mat, det) = tet_cofactor_rows_and_det(coords, n_elem);
 
     // Unnormalized curl directions: cr_i = g_a × g_b per local edge,
     // shape [n_elem, 6, 3]. The physical curl is 2(∇λ_a × ∇λ_b)
@@ -775,7 +731,6 @@ pub fn batched_nedelec_local_mass_anisotropic_full<B: Backend>(
     // Vertex-coordinate stack `X^e \in \mathbb{R}^{n_elem × 4 × 3}` and the
     // paired full 3×3 mass weight `W^e \in \mathbb{R}^{n_elem × 3 × 3}` —
     // `n_elem` is bound once from `coords` and re-asserted on `weight`.
-    // (`coords`'s interior axes are re-checked by `cofactor_rows_and_det`.)
     let [n_elem] = unpack_shape_contract!(
         NEDELEC_TET_COORDS_CONTRACT,
         &coords,
@@ -788,40 +743,17 @@ pub fn batched_nedelec_local_mass_anisotropic_full<B: Backend>(
         &[("n_elem", n_elem), ("spatial", SPATIAL)],
     );
 
-    let (g_mat, det) = cofactor_rows_and_det(coords);
+    let (g_mat, det) = tet_cofactor_rows_and_det(coords, n_elem);
     let abs_det = det.abs();
     let inv_abs_det = abs_det.recip();
 
     // Weighted gram gw_pq = g_pᵀ W g_q, shape [n_elem, 4, 4]. The
     // physical weighted gram is G^W_pq = gw_pq / det²; the /det² and
-    // (V/20) = (|det|/120) collapse into 1/(120 |det|) below.
+    // (V/20) = (|det|/120) collapse into 1/(120 |det|) inside
+    // `whitney_mass_from_gram`.
     let gw = bmm_small(bmm_small(g_mat.clone(), weight), g_mat.swap_dims(1, 2));
 
-    let gw_entry = |p: usize, q: usize| -> Tensor<B, 1> {
-        gw.clone()
-            .slice([0..n_elem, p..p + 1, q..q + 1])
-            .squeeze_dim::<2>(1)
-            .squeeze_dim::<1>(1)
-    };
-
-    let mut m_entries: Vec<Tensor<B, 1>> = Vec::with_capacity(36);
-    for &(a, b) in TET_LOCAL_EDGES.iter() {
-        for &(c, d) in TET_LOCAL_EDGES.iter() {
-            let f_ac = if a == c { 2.0_f64 } else { 1.0_f64 };
-            let f_ad = if a == d { 2.0_f64 } else { 1.0_f64 };
-            let f_bc = if b == c { 2.0_f64 } else { 1.0_f64 };
-            let f_bd = if b == d { 2.0_f64 } else { 1.0_f64 };
-
-            let term = gw_entry(b, d).mul_scalar(f_ac)
-                - gw_entry(b, c).mul_scalar(f_ad)
-                - gw_entry(a, d).mul_scalar(f_bc)
-                + gw_entry(a, c).mul_scalar(f_bd);
-            m_entries.push(term.mul(inv_abs_det.clone()).div_scalar(120.0));
-        }
-    }
-
-    let m_stacked = Tensor::<B, 1>::stack::<2>(m_entries, 1); // [n_elem, 36]
-    m_stacked.reshape([n_elem, 6, 6])
+    whitney_mass_from_gram(&gw, &inv_abs_det, n_elem)
 }
 
 /// Batched Nédélec element-local RHS with the **degree-2 (4-point)**
@@ -871,8 +803,7 @@ pub fn batched_nedelec_local_rhs_quad4<B: Backend>(
     // Vertex-coordinate stack `X^e \in \mathbb{R}^{n_elem × 4 × 3}` and the
     // paired per-quadrature-point current `J^e_q \in \mathbb{R}^{n_elem × 4 ×
     // 3}` (4 degree-2 points × 3 Cartesian components) — `n_elem` is bound once
-    // from `coords` and re-asserted on `j_quad`. (`coords`'s interior axes are
-    // re-checked by `cofactor_rows_and_det`.)
+    // from `coords` and re-asserted on `j_quad`.
     let [n_elem] = unpack_shape_contract!(
         NEDELEC_TET_COORDS_CONTRACT,
         &coords,
@@ -889,7 +820,7 @@ pub fn batched_nedelec_local_rhs_quad4<B: Backend>(
         ],
     );
 
-    let (g_mat, det) = cofactor_rows_and_det(coords);
+    let (g_mat, det) = tet_cofactor_rows_and_det(coords, n_elem);
 
     // D[q][p] = J_q · g_p, shape [n_elem, 4, 4].
     let d = bmm_small(j_quad, g_mat.swap_dims(1, 2));
