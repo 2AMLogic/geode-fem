@@ -26,9 +26,9 @@
 //!   interpolant evaluated at the vertex, averaged onto the shared node.
 //!   It is a visualization aid for ParaView, not a quadrature-accurate
 //!   field sample (normal `E` is discontinuous across material
-//!   interfaces, and the average smears it). For an `adaptive_mesh`
-//!   driven run the file also carries a per-tet `eta` `CellData` array:
-//!   the final level's error indicator `η_T` (issue #1267).
+//!   interfaces, and the average smears it). For an `adaptive_mesh` run
+//!   (driven or eigen) the file also carries a per-tet `eta` `CellData`
+//!   array: the final level's error indicator `η_T` (issue #1267).
 //! * **Far field** — the principal-plane pattern cuts of the NTFF
 //!   ([`geode_core::postproc::ntff::principal_plane_cuts`]) as a small
 //!   JSON file.
