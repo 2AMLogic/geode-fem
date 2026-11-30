@@ -7,6 +7,8 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ### 2026-11-29
 
+- **PR #1856**: refactor(geode-core): share Nédélec/P1 cofactor and scatter helpers
+- **Issue #1854** (closed): Share tet_cofactor_rows_and_det and sign_outer_tensor across Burn elements/ and assembly/ (~320 LOC)
 - **PR #1852**: refactor: share hybrid-port sweep accumulator and ZOutcome builder
 - **PR #1851**: test(geode-cli): run spiral adaptive_mesh golden in CI at measured target
 - **PR #1850**: refactor(validation): share mie_roots helpers via tests/common
