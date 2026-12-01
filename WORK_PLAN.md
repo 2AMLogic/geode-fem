@@ -4,7 +4,7 @@ Roadmap generated from the current GitHub label state by the Loom Guide role.
 Everything between the markers below is regenerated; do not edit it by hand.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-11-29T10:08:00Z (snapshot; compare against live labels)_
+_Generated: 2026-11-30T23:38:11Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -15,7 +15,7 @@ _None._
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-- **#1267**: [#835 P6] CLI adaptive_mesh — spec block, per-iteration report, geode check bound, MSH 4.1 writer
+_None._
 
 ## Important
 
@@ -41,9 +41,7 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#1267**: [#835 P6] CLI adaptive_mesh — spec block, per-iteration report, geode check bound, MSH 4.1 writer
 - **#1416**: Prune superseded papers version snapshots (~440 MB tracked)
-- **#1844**: Drop unread BackendTolerances::spectrum_abs field in geode-validation tests/common/mod.rs
 
 ## PRs Awaiting Review
 
@@ -73,23 +71,19 @@ Issues carrying `loom:curated`.
 - **#1255**: [#1251 P1b] Layout schema v2 for IC stacks — holes, 45°, via nets, finite-σ shells, SG13G2 stackup import *(curated)* *(held)*
 - **#1259**: [#841 P2a] Material physics gradients — tan δ, dispersive-model (DS/Debye/Drude) and anisotropic ε/μ parameters *(curated)* *(held)*
 - **#1266**: [#835 P4] Goal-oriented DWR for S-parameters and eigenfrequency — GoalFunctional shared with the adjoint gradients *(curated)* *(held)*
-- **#1267**: [#835 P6] CLI adaptive_mesh — spec block, per-iteration report, geode check bound, MSH 4.1 writer *(curated)*
 - **#1288**: layout v2: gds2palace XML stackup importer and scripts/gds2geode-layout.py (IHP 400 pH inductor) *(curated)* *(held)*
 - **#1299**: mshio: error Display dumps unbounded hex of remaining input *(curated)*
-- **#1340**: adaptive_mesh: support interior lumped-port sheets in geode-core::adapt (adapt_driven) *(curated)*
 - **#1416**: Prune superseded papers version snapshots (~440 MB tracked) *(curated)*
 - **#1428**: Meep R2.5/R5 Spot runs on the optimized E4 geometry with harness v3 (split from #1427) *(curated)* *(held)*
 - **#1488**: Honest GEODE-vs-Palace comparison (manuscript section) *(curated)*
+- **#1621**: Split geode-cli problem/mod.rs (4,064 lines): move the validate_* and resolve_* groups into sibling modules *(curated)* *(held)*
 - **#1626**: Bring CHANGELOG [Unreleased] up to date with features merged since v0.9.0 *(curated)*
 - **#1629**: Research note: can Palace model the Design A Floquet cell for the #1581 cross-check? *(curated)* *(held)*
 - **#1741**: CI: m-z integration default-tier step (core-tests-b) has no in-script bound or log-retention step — a hang there burns the 45-min job bound and discards the log *(curated)* *(held)*
-- **#1844**: Drop unread BackendTolerances::spectrum_abs field in geode-validation tests/common/mod.rs *(curated)*
 
 ## Proposed (Architect / Hermit)
 
 - **#1621**: Split geode-cli problem/mod.rs (4,064 lines): move the validate_* and resolve_* groups into sibling modules *(hermit)* *(held)*
-- **#1649**: Consolidate the duplicated mie_roots fixture helpers onto tests/common: the julia harness is a verbatim copy of the numpy one (~118 lines) *(hermit)*
-- **#1651**: Consolidate duplicated Burn helpers between nedelec_local and p1_local numpy reference harnesses *(hermit)*
 
 ## Epics
 
@@ -105,14 +99,14 @@ Issues carrying `loom:curated`.
 | Bucket | Count |
 |------|-------|
 | Operator merge-risk holds | 0 |
-| Very important | 1 |
+| Very important | 0 |
 | Important | 1 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 3 |
-| Held, no other bucket | 14 |
+| In Progress (`loom:building`) | 1 |
+| Held, no other bucket | 11 |
 | PRs awaiting review | 3 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 21 |
-| Architect / Hermit proposals | 3 |
+| Curated | 19 |
+| Architect / Hermit proposals | 1 |
 | Active epics | 6 |
 <!-- guide:plan-body:end -->

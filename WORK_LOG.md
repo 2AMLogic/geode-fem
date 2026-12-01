@@ -7,6 +7,8 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ### 2026-11-29
 
+- **PR #1857**: refactor(analytic): share one 2-D p=2 Nédélec basis evaluator, DOF map and core-energy helper
+- **Issue #1853** (closed): Consolidate duplicated 2-D p=2 Nédélec basis, DOF map, and core-energy helpers across analytic/ (~250 LOC)
 - **PR #1856**: refactor(geode-core): share Nédélec/P1 cofactor and scatter helpers
 - **Issue #1854** (closed): Share tet_cofactor_rows_and_det and sign_outer_tensor across Burn elements/ and assembly/ (~320 LOC)
 - **PR #1852**: refactor: share hybrid-port sweep accumulator and ZOutcome builder
