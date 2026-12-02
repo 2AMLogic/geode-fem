@@ -5,6 +5,12 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ## Entries
 
+### 2026-12-02
+
+- **PR #1861**: refactor(cli): split problem/mod.rs into validate and resolve modules
+- **PR #1860**: Bump Repo Skills 0.26.1 -> 0.27.3
+- **Issue #1621** (closed): Split geode-cli problem/mod.rs (4,064 lines): move the validate_* and resolve_* groups into sibling modules
+
 ### 2026-11-29
 
 - **PR #1857**: refactor(analytic): share one 2-D p=2 Nédélec basis evaluator, DOF map and core-energy helper
