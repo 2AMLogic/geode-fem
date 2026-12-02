@@ -128,6 +128,12 @@ fn r_ext_adds_in_series() {
     let g = 1.0 / (r_bar + r_ext);
     assert!(rel(r["g_siemens"][0][0].as_f64().unwrap(), g) < 1e-6);
     assert!(rel(r["terminal_current_a"][0].as_f64().unwrap(), g) < 1e-6);
+    assert!(rel(-r["terminal_current_a"][1].as_f64().unwrap(), g) < 1e-6);
+    assert!(rel(r["total_power_w"].as_f64().unwrap(), g) < 1e-6);
+    assert!(r["power_balance_rel_error"].as_f64().unwrap() < 1e-6);
+    let j = g / ((LY * UNIT_M) * (LZ * UNIT_M));
+    assert!(rel(r["max_current_density_a_m2"].as_f64().unwrap(), j) < 1e-6);
+    assert!(rel(r["max_joule_density_w_m3"].as_f64().unwrap(), j * j / SIGMA) < 1e-6);
 }
 
 #[test]

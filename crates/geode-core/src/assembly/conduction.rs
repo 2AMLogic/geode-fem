@@ -485,7 +485,16 @@ impl ConductionSystem {
             return Err(shape("mesh differs from the assembled system".into()));
         }
         let (phi, residual) = self.potential(v)?;
+        Ok(self.solution_from_potential(mesh, v, phi, residual))
+    }
 
+    fn solution_from_potential(
+        &self,
+        mesh: &TetMesh,
+        v: &[f64],
+        phi: Vec<f64>,
+        residual: f64,
+    ) -> ConductionSolution {
         let mut j = Vec::with_capacity(self.n_tets);
         let mut joule = Vec::with_capacity(self.n_tets);
         let mut power_volume = 0.0;
@@ -519,7 +528,7 @@ impl ConductionSystem {
         let power_rel_mismatch = (power_volume + power_resistors - power_terminals).abs()
             / power_terminals.abs().max(f64::MIN_POSITIVE);
 
-        Ok(ConductionSolution {
+        ConductionSolution {
             phi,
             j,
             joule_density: joule,
@@ -529,7 +538,7 @@ impl ConductionSystem {
             power_terminals,
             power_rel_mismatch,
             residual,
-        })
+        }
     }
 
     /// The N×N terminal conductance matrix from N unit-voltage solves.
@@ -545,6 +554,31 @@ impl ConductionSystem {
         &self,
         mesh: &TetMesh,
     ) -> Result<ConductanceMatrix, ElectrostaticError> {
+        Ok(self.compute_conductance_matrix(mesh, false)?.0)
+    }
+
+    /// Compute the matrix and the operating point with the first terminal at
+    /// 1 V and the others grounded, using one potential solve per terminal.
+    ///
+    /// # Errors
+    ///
+    /// As [`solve`](Self::solve).
+    pub fn conductance_matrix_with_first_solution(
+        &self,
+        mesh: &TetMesh,
+    ) -> Result<(ConductanceMatrix, ConductionSolution), ElectrostaticError> {
+        let (matrix, first) = self.compute_conductance_matrix(mesh, true)?;
+        Ok((
+            matrix,
+            first.expect("assembly requires at least one terminal"),
+        ))
+    }
+
+    fn compute_conductance_matrix(
+        &self,
+        mesh: &TetMesh,
+        include_first_solution: bool,
+    ) -> Result<(ConductanceMatrix, Option<ConductionSolution>), ElectrostaticError> {
         if mesh.n_nodes() != self.n_nodes || mesh.n_tets() != self.n_tets {
             return Err(shape("mesh differs from the assembled system".into()));
         }
@@ -552,6 +586,7 @@ impl ConductionSystem {
         let mut grads: Vec<Vec<[f64; 3]>> = Vec::with_capacity(n);
         let mut dv: Vec<Vec<f64>> = Vec::with_capacity(n); // resistor drops
         let mut max_residual = 0.0_f64;
+        let mut first = None;
         for i in 0..n {
             let mut v = vec![0.0; n];
             v[i] = 1.0;
@@ -574,6 +609,9 @@ impl ConductionSystem {
                     })
                     .collect(),
             );
+            if i == 0 && include_first_solution {
+                first = Some(self.solution_from_potential(mesh, &v, phi, rel));
+            }
         }
         let wv: Vec<f64> = mesh
             .tets
@@ -598,11 +636,14 @@ impl ConductionSystem {
                 g[j][i] = s;
             }
         }
-        Ok(ConductanceMatrix {
-            names: self.names.clone(),
-            g,
-            max_residual,
-        })
+        Ok((
+            ConductanceMatrix {
+                names: self.names.clone(),
+                g,
+                max_residual,
+            },
+            first,
+        ))
     }
 }
 
