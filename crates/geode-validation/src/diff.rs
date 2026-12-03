@@ -72,6 +72,30 @@ pub struct FieldDiff {
     pub worst_offender: Option<WorstOffender>,
 }
 
+impl FieldDiff {
+    /// `FieldDiff` for a field that failed before per-element comparison
+    /// (missing / shape mismatch / non-finite / golden decode error), so
+    /// neither `max_abs_error` nor a `worst_offender` exists.
+    fn failure(
+        name: &str,
+        status: FieldStatus,
+        tolerance_abs: f64,
+        golden_shape: &[usize],
+        actual_len: usize,
+    ) -> Self {
+        Self {
+            field: name.to_string(),
+            passed: false,
+            status,
+            tolerance_abs,
+            golden_shape: golden_shape.to_vec(),
+            actual_len,
+            max_abs_error: None,
+            worst_offender: None,
+        }
+    }
+}
+
 /// Discriminator on *why* a field failed.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -102,137 +126,203 @@ pub struct WorstOffender {
     pub abs_error: f64,
 }
 
-/// Core comparison. Public via [`Fixture::compare_against`].
-///
-/// Skips `c128`-dtype fields — those go through [`compare_complex`].
-/// This keeps fixtures that mix real and complex outputs (e.g. the
-/// Phase H sphere PML fixture: real `sigma_0` + real `q_factor` +
-/// complex `eigenvalues_lowest_complex`) viable without forcing
-/// callers to demux at the call site.
-pub(crate) fn compare(fixture: &Fixture, actual: &BTreeMap<String, Vec<f64>>) -> ComparisonReport {
+/// Scalar type handled by one of the two [`compare_typed`] comparison
+/// paths: `f64` for the real-valued path and [`Complex64`] for the
+/// complex-valued one. Each hook is a type-specific operation that
+/// otherwise forced [`compare`] and [`compare_complex`] to be two copies
+/// of the same per-field loop.
+trait ComparableScalar: Copy {
+    /// `Fixture` golden accessor this scalar loads through (named in
+    /// decode-error diagnostics).
+    const LOADER_NAME: &'static str;
+
+    /// Whether an output field declared with `dtype` belongs to this
+    /// scalar's path.
+    fn matches_dtype(dtype: &str) -> bool;
+
+    /// Load the golden payload for output field `name` as
+    /// `(data, numel, tolerance_abs)`, where `numel` is the element count
+    /// implied by the field's full declared shape.
+    fn load_golden(fixture: &Fixture, name: &str) -> Result<(Vec<Self>, usize, f64), FixtureError>;
+
+    /// Whether this value is finite in every component.
+    fn is_finite(self) -> bool;
+
+    /// Magnitude of the residual `self - golden`: `|Δ|`.
+    fn abs_diff(self, golden: Self) -> f64;
+
+    /// Real-valued projection of this element for [`WorstOffender`]:
+    /// identity for reals, modulus for complex.
+    fn report_scalar(self) -> f64;
+}
+
+impl ComparableScalar for f64 {
+    const LOADER_NAME: &'static str = "output_f64";
+
+    fn matches_dtype(dtype: &str) -> bool {
+        dtype != "c128"
+    }
+
+    fn load_golden(fixture: &Fixture, name: &str) -> Result<(Vec<Self>, usize, f64), FixtureError> {
+        let golden = fixture.output_f64(name)?;
+        let numel = golden.numel();
+        Ok((golden.data, numel, golden.tolerance_abs))
+    }
+
+    fn is_finite(self) -> bool {
+        self.is_finite()
+    }
+
+    fn abs_diff(self, golden: Self) -> f64 {
+        (self - golden).abs()
+    }
+
+    fn report_scalar(self) -> f64 {
+        self
+    }
+}
+
+impl ComparableScalar for Complex64 {
+    const LOADER_NAME: &'static str = "output_c128";
+
+    fn matches_dtype(dtype: &str) -> bool {
+        dtype == "c128"
+    }
+
+    fn load_golden(fixture: &Fixture, name: &str) -> Result<(Vec<Self>, usize, f64), FixtureError> {
+        let golden = fixture.output_c128(name)?;
+        let numel = golden.numel();
+        Ok((golden.data, numel, golden.tolerance_abs))
+    }
+
+    fn is_finite(self) -> bool {
+        self.re.is_finite() && self.im.is_finite()
+    }
+
+    fn abs_diff(self, golden: Self) -> f64 {
+        (self - golden).norm()
+    }
+
+    fn report_scalar(self) -> f64 {
+        self.norm()
+    }
+}
+
+/// Shared per-field comparison loop behind [`compare`] and
+/// [`compare_complex`]; everything type-specific lives in
+/// [`ComparableScalar`].
+fn compare_typed<T: ComparableScalar>(
+    fixture: &Fixture,
+    actual: &BTreeMap<String, Vec<T>>,
+) -> ComparisonReport {
     let mut fields = Vec::with_capacity(fixture.outputs.len());
 
     // Iterate in the fixture's BTreeMap order so reports are
     // deterministic regardless of caller insertion order.
     for (name, golden_field) in fixture.iter_outputs() {
-        if golden_field.dtype == "c128" {
+        if !T::matches_dtype(&golden_field.dtype) {
             continue;
         }
-        let golden = match fixture.output_f64(name) {
-            Ok(g) => g,
-            Err(FixtureError::MissingField(_)) => unreachable!(),
+
+        let (golden_data, expected_n, tolerance_abs) = match T::load_golden(fixture, name) {
+            Ok(loaded) => loaded,
             Err(e) => {
-                fields.push(FieldDiff {
-                    field: name.to_string(),
-                    passed: false,
-                    status: FieldStatus::MissingFromActual,
-                    tolerance_abs: golden_field.tolerance_abs,
-                    golden_shape: golden_field.shape.clone(),
-                    actual_len: 0,
-                    max_abs_error: None,
-                    worst_offender: None,
-                });
-                eprintln!("fixture output_f64 error for {name}: {e}");
+                eprintln!("fixture {} error for {name}: {e}", T::LOADER_NAME);
+                fields.push(FieldDiff::failure(
+                    name,
+                    FieldStatus::MissingFromActual,
+                    golden_field.tolerance_abs,
+                    &golden_field.shape,
+                    0,
+                ));
                 continue;
             }
         };
 
         let Some(actual_data) = actual.get(name) else {
-            fields.push(FieldDiff {
-                field: name.to_string(),
-                passed: false,
-                status: FieldStatus::MissingFromActual,
-                tolerance_abs: golden.tolerance_abs,
-                golden_shape: golden_field.shape.clone(),
-                actual_len: 0,
-                max_abs_error: None,
-                worst_offender: None,
-            });
+            fields.push(FieldDiff::failure(
+                name,
+                FieldStatus::MissingFromActual,
+                tolerance_abs,
+                &golden_field.shape,
+                0,
+            ));
             continue;
         };
 
-        let expected_n = golden.numel();
         if actual_data.len() != expected_n {
-            fields.push(FieldDiff {
-                field: name.to_string(),
-                passed: false,
-                status: FieldStatus::ShapeMismatch {
+            fields.push(FieldDiff::failure(
+                name,
+                FieldStatus::ShapeMismatch {
                     expected: expected_n,
                     actual: actual_data.len(),
                 },
-                tolerance_abs: golden.tolerance_abs,
-                golden_shape: golden_field.shape.clone(),
-                actual_len: actual_data.len(),
-                max_abs_error: None,
-                worst_offender: None,
-            });
+                tolerance_abs,
+                &golden_field.shape,
+                actual_data.len(),
+            ));
             continue;
         }
 
         // Sanity-check for NaN/Inf in actual (golden is assumed clean —
         // it was generated by the curator of the fixture).
         if let Some((first_bad, _)) = actual_data.iter().enumerate().find(|(_, v)| !v.is_finite()) {
-            fields.push(FieldDiff {
-                field: name.to_string(),
-                passed: false,
-                status: FieldStatus::NonFiniteInActual {
+            fields.push(FieldDiff::failure(
+                name,
+                FieldStatus::NonFiniteInActual {
                     first_index: first_bad,
                 },
-                tolerance_abs: golden.tolerance_abs,
-                golden_shape: golden_field.shape.clone(),
-                actual_len: actual_data.len(),
-                max_abs_error: None,
-                worst_offender: None,
-            });
+                tolerance_abs,
+                &golden_field.shape,
+                actual_data.len(),
+            ));
             continue;
         }
 
         let mut max_err = 0.0_f64;
         let mut max_idx = 0usize;
         let mut violations = 0usize;
-        for (i, (g, a)) in golden.data.iter().zip(actual_data.iter()).enumerate() {
-            let err = (a - g).abs();
+        for (i, (g, a)) in golden_data.iter().zip(actual_data.iter()).enumerate() {
+            let err = a.abs_diff(*g);
             if err > max_err {
                 max_err = err;
                 max_idx = i;
             }
-            if err > golden.tolerance_abs {
+            if err > tolerance_abs {
                 violations += 1;
             }
         }
 
+        // The `WorstOffender` shape is real-valued in report-schema v1;
+        // complex elements are projected onto their modulus so callers
+        // reading the JSON artifact see a consistent (golden, actual,
+        // abs_error) triple even for complex fields. Full complex pairs
+        // (re_g, im_g, re_a, im_a) are deferred to a future report schema
+        // bump if a downstream tool asks for them.
         let worst = WorstOffender {
             index: max_idx,
-            golden: golden.data[max_idx],
-            actual: actual_data[max_idx],
+            golden: golden_data[max_idx].report_scalar(),
+            actual: actual_data[max_idx].report_scalar(),
             abs_error: max_err,
         };
 
-        if violations == 0 {
-            fields.push(FieldDiff {
-                field: name.to_string(),
-                passed: true,
-                status: FieldStatus::Ok,
-                tolerance_abs: golden.tolerance_abs,
-                golden_shape: golden_field.shape.clone(),
-                actual_len: actual_data.len(),
-                max_abs_error: Some(max_err),
-                worst_offender: Some(worst),
-            });
+        let status = if violations == 0 {
+            FieldStatus::Ok
         } else {
-            fields.push(FieldDiff {
-                field: name.to_string(),
-                passed: false,
-                status: FieldStatus::ToleranceExceeded {
-                    n_violations: violations,
-                },
-                tolerance_abs: golden.tolerance_abs,
-                golden_shape: golden_field.shape.clone(),
-                actual_len: actual_data.len(),
-                max_abs_error: Some(max_err),
-                worst_offender: Some(worst),
-            });
-        }
+            FieldStatus::ToleranceExceeded {
+                n_violations: violations,
+            }
+        };
+        fields.push(FieldDiff {
+            field: name.to_string(),
+            passed: violations == 0,
+            status,
+            tolerance_abs,
+            golden_shape: golden_field.shape.clone(),
+            actual_len: actual_data.len(),
+            max_abs_error: Some(max_err),
+            worst_offender: Some(worst),
+        });
     }
 
     let passed = fields.iter().all(|f| f.passed);
@@ -242,6 +332,17 @@ pub(crate) fn compare(fixture: &Fixture, actual: &BTreeMap<String, Vec<f64>>) ->
         fields,
         report_schema_version: "1".to_string(),
     }
+}
+
+/// Core comparison. Public via [`Fixture::compare_against`].
+///
+/// Skips `c128`-dtype fields — those go through [`compare_complex`].
+/// This keeps fixtures that mix real and complex outputs (e.g. the
+/// Phase H sphere PML fixture: real `sigma_0` + real `q_factor` +
+/// complex `eigenvalues_lowest_complex`) viable without forcing
+/// callers to demux at the call site.
+pub(crate) fn compare(fixture: &Fixture, actual: &BTreeMap<String, Vec<f64>>) -> ComparisonReport {
+    compare_typed::<f64>(fixture, actual)
 }
 
 /// Complex-valued counterpart of [`compare`]. Public via
@@ -262,143 +363,5 @@ pub(crate) fn compare_complex(
     fixture: &Fixture,
     actual: &BTreeMap<String, Vec<Complex64>>,
 ) -> ComparisonReport {
-    let mut fields = Vec::with_capacity(fixture.outputs.len());
-
-    for (name, golden_field) in fixture.iter_outputs() {
-        if golden_field.dtype != "c128" {
-            continue;
-        }
-
-        let golden = match fixture.output_c128(name) {
-            Ok(g) => g,
-            Err(e) => {
-                eprintln!("fixture output_c128 error for {name}: {e}");
-                fields.push(FieldDiff {
-                    field: name.to_string(),
-                    passed: false,
-                    status: FieldStatus::MissingFromActual,
-                    tolerance_abs: golden_field.tolerance_abs,
-                    golden_shape: golden_field.shape.clone(),
-                    actual_len: 0,
-                    max_abs_error: None,
-                    worst_offender: None,
-                });
-                continue;
-            }
-        };
-
-        let Some(actual_data) = actual.get(name) else {
-            fields.push(FieldDiff {
-                field: name.to_string(),
-                passed: false,
-                status: FieldStatus::MissingFromActual,
-                tolerance_abs: golden.tolerance_abs,
-                golden_shape: golden_field.shape.clone(),
-                actual_len: 0,
-                max_abs_error: None,
-                worst_offender: None,
-            });
-            continue;
-        };
-
-        let expected_n = golden.numel();
-        if actual_data.len() != expected_n {
-            fields.push(FieldDiff {
-                field: name.to_string(),
-                passed: false,
-                status: FieldStatus::ShapeMismatch {
-                    expected: expected_n,
-                    actual: actual_data.len(),
-                },
-                tolerance_abs: golden.tolerance_abs,
-                golden_shape: golden_field.shape.clone(),
-                actual_len: actual_data.len(),
-                max_abs_error: None,
-                worst_offender: None,
-            });
-            continue;
-        }
-
-        // Sanity-check for NaN/Inf in actual (golden is assumed clean).
-        if let Some((first_bad, _)) = actual_data
-            .iter()
-            .enumerate()
-            .find(|(_, z)| !z.re.is_finite() || !z.im.is_finite())
-        {
-            fields.push(FieldDiff {
-                field: name.to_string(),
-                passed: false,
-                status: FieldStatus::NonFiniteInActual {
-                    first_index: first_bad,
-                },
-                tolerance_abs: golden.tolerance_abs,
-                golden_shape: golden_field.shape.clone(),
-                actual_len: actual_data.len(),
-                max_abs_error: None,
-                worst_offender: None,
-            });
-            continue;
-        }
-
-        let mut max_err = 0.0_f64;
-        let mut max_idx = 0usize;
-        let mut violations = 0usize;
-        for (i, (g, a)) in golden.data.iter().zip(actual_data.iter()).enumerate() {
-            let err = (a - g).norm();
-            if err > max_err {
-                max_err = err;
-                max_idx = i;
-            }
-            if err > golden.tolerance_abs {
-                violations += 1;
-            }
-        }
-
-        // The `WorstOffender` shape is real-valued in report-schema v1;
-        // we project to complex modulus so callers reading the JSON
-        // artifact see a consistent (golden, actual, abs_error) triple
-        // even for complex fields. Full complex pairs (re_g, im_g,
-        // re_a, im_a) are deferred to a future report schema bump if a
-        // downstream tool asks for them.
-        let worst = WorstOffender {
-            index: max_idx,
-            golden: golden.data[max_idx].norm(),
-            actual: actual_data[max_idx].norm(),
-            abs_error: max_err,
-        };
-
-        if violations == 0 {
-            fields.push(FieldDiff {
-                field: name.to_string(),
-                passed: true,
-                status: FieldStatus::Ok,
-                tolerance_abs: golden.tolerance_abs,
-                golden_shape: golden_field.shape.clone(),
-                actual_len: actual_data.len(),
-                max_abs_error: Some(max_err),
-                worst_offender: Some(worst),
-            });
-        } else {
-            fields.push(FieldDiff {
-                field: name.to_string(),
-                passed: false,
-                status: FieldStatus::ToleranceExceeded {
-                    n_violations: violations,
-                },
-                tolerance_abs: golden.tolerance_abs,
-                golden_shape: golden_field.shape.clone(),
-                actual_len: actual_data.len(),
-                max_abs_error: Some(max_err),
-                worst_offender: Some(worst),
-            });
-        }
-    }
-
-    let passed = fields.iter().all(|f| f.passed);
-    ComparisonReport {
-        fixture_id: fixture.fixture_id.clone(),
-        passed,
-        fields,
-        report_schema_version: "1".to_string(),
-    }
+    compare_typed::<Complex64>(fixture, actual)
 }
