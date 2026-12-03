@@ -407,23 +407,19 @@ pub struct HybridPencil {
     pub layout: HybridDofLayout,
 }
 
-/// Assemble the restricted hybrid pencil from [`HybridBlocks`].
-///
-/// `interior_edge_mask` (length `n_t`) is `true` for free (non-PEC) Whitney
-/// edges; `free_node_mask` (length `n_z`) is `true` for free P1 nodes
-/// (`ẽ_z = 0` Dirichlet elsewhere). For rectangular guides use
-/// [`super::waveguide::rect_pec_interior_edges`] /
-/// [`super::waveguide::rect_pec_interior_nodes`]. `couple = false` is the
-/// `G = 0` inverse tripwire.
-pub fn assemble_hybrid_pencil(
-    blocks: &HybridBlocks,
+/// Edge-first numbering of the free mixed degrees of freedom.
+pub(super) struct FreeHybridDofs {
+    pub(super) renum_t: Vec<Option<usize>>,
+    pub(super) renum_z: Vec<Option<usize>>,
+    pub(super) free: Vec<usize>,
+    pub(super) n_free_t: usize,
+}
+
+pub(super) fn free_hybrid_dofs(
+    HybridDofLayout { n_t, n_z }: HybridDofLayout,
     interior_edge_mask: &[bool],
     free_node_mask: &[bool],
-    k0: f64,
-    eps_max: f64,
-    couple: bool,
-) -> Result<HybridPencil, EigenError> {
-    let HybridDofLayout { n_t, n_z } = blocks.layout;
+) -> Result<FreeHybridDofs, EigenError> {
     if interior_edge_mask.len() != n_t {
         return Err(EigenError::MaskDimMismatch {
             got: interior_edge_mask.len(),
@@ -436,7 +432,6 @@ pub fn assemble_hybrid_pencil(
             want: n_z,
         });
     }
-    let k0_sq = k0 * k0;
     let mut renum_t = vec![None; n_t];
     let mut renum_z = vec![None; n_z];
     let mut free = Vec::new();
@@ -453,51 +448,83 @@ pub fn assemble_hybrid_pencil(
             free.push(n_t + k);
         }
     }
+    Ok(FreeHybridDofs {
+        renum_t,
+        renum_z,
+        free,
+        n_free_t,
+    })
+}
+
+/// Visit free entries in the block's stored column and row order.
+pub(super) fn visit_free_block(
+    mat: SparseColMatRef<'_, usize, f64>,
+    rows: &[Option<usize>],
+    cols: &[Option<usize>],
+    mut f: impl FnMut(usize, usize, f64),
+) {
+    let (cp, ri, v) = (mat.col_ptr(), mat.row_idx(), mat.val());
+    for j in 0..mat.ncols() {
+        let Some(cj) = cols[j] else { continue };
+        for p in cp[j]..cp[j + 1] {
+            if let Some(rr) = rows[ri[p]] {
+                f(rr, cj, v[p]);
+            }
+        }
+    }
+}
+
+/// Assemble the restricted hybrid pencil from [`HybridBlocks`].
+///
+/// `interior_edge_mask` (length `n_t`) is `true` for free (non-PEC) Whitney
+/// edges; `free_node_mask` (length `n_z`) is `true` for free P1 nodes
+/// (`ẽ_z = 0` Dirichlet elsewhere). For rectangular guides use
+/// [`super::waveguide::rect_pec_interior_edges`] /
+/// [`super::waveguide::rect_pec_interior_nodes`]. `couple = false` is the
+/// `G = 0` inverse tripwire.
+pub fn assemble_hybrid_pencil(
+    blocks: &HybridBlocks,
+    interior_edge_mask: &[bool],
+    free_node_mask: &[bool],
+    k0: f64,
+    eps_max: f64,
+    couple: bool,
+) -> Result<HybridPencil, EigenError> {
+    let FreeHybridDofs {
+        renum_t,
+        renum_z,
+        free,
+        n_free_t,
+    } = free_hybrid_dofs(blocks.layout, interior_edge_mask, free_node_mask)?;
+    let k0_sq = k0 * k0;
     let dim = free.len();
 
     let mut a_tr = Vec::new();
     let mut b_tr = Vec::new();
     let mut e_tr = Vec::new();
-    // Visit a block's nonzeros with row/col renumbering.
-    fn visit(
-        mat: SparseColMatRef<'_, usize, f64>,
-        rows: &[Option<usize>],
-        cols: &[Option<usize>],
-        mut f: impl FnMut(usize, usize, f64),
-    ) {
-        let (cp, ri, v) = (mat.col_ptr(), mat.row_idx(), mat.val());
-        for j in 0..mat.ncols() {
-            let Some(cj) = cols[j] else { continue };
-            for p in cp[j]..cp[j + 1] {
-                if let Some(rr) = rows[ri[p]] {
-                    f(rr, cj, v[p]);
-                }
-            }
-        }
-    }
-    visit(blocks.k.as_ref(), &renum_t, &renum_t, |r, c, v| {
+    visit_free_block(blocks.k.as_ref(), &renum_t, &renum_t, |r, c, v| {
         a_tr.push(Triplet::new(r, c, v));
     });
-    visit(blocks.m_eps.as_ref(), &renum_t, &renum_t, |r, c, v| {
+    visit_free_block(blocks.m_eps.as_ref(), &renum_t, &renum_t, |r, c, v| {
         a_tr.push(Triplet::new(r, c, -k0_sq * v));
     });
-    visit(blocks.m1.as_ref(), &renum_t, &renum_t, |r, c, v| {
+    visit_free_block(blocks.m1.as_ref(), &renum_t, &renum_t, |r, c, v| {
         b_tr.push(Triplet::new(r, c, v));
         e_tr.push(Triplet::new(r, c, v));
     });
     if couple {
-        visit(blocks.g.as_ref(), &renum_t, &renum_z, |r, c, v| {
+        visit_free_block(blocks.g.as_ref(), &renum_t, &renum_z, |r, c, v| {
             b_tr.push(Triplet::new(r, c, v));
             b_tr.push(Triplet::new(c, r, v));
         });
     }
-    visit(blocks.s.as_ref(), &renum_z, &renum_z, |r, c, v| {
+    visit_free_block(blocks.s.as_ref(), &renum_z, &renum_z, |r, c, v| {
         b_tr.push(Triplet::new(r, c, v));
     });
-    visit(blocks.t_eps.as_ref(), &renum_z, &renum_z, |r, c, v| {
+    visit_free_block(blocks.t_eps.as_ref(), &renum_z, &renum_z, |r, c, v| {
         b_tr.push(Triplet::new(r, c, -k0_sq * v));
     });
-    visit(blocks.t1.as_ref(), &renum_z, &renum_z, |r, c, v| {
+    visit_free_block(blocks.t1.as_ref(), &renum_z, &renum_z, |r, c, v| {
         e_tr.push(Triplet::new(r, c, k0_sq * eps_max * v));
     });
     Ok(HybridPencil {
