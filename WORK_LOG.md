@@ -7,6 +7,8 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ### 2026-12-03
 
+- **PR #1874**: refactor: share p=1/p=2 dielectric classifier and raw-candidate setup
+- **Issue #1870** (closed): Deduplicate p=1 and p=2 dielectric waveguide mode classifiers (~150 LOC)
 - **PR #1873**: refactor: share hybrid port DOF numbering and sparse traversal
 - **PR #1869**: refactor(validation): dedupe compare/compare_complex behind generic compare_typed
 - **PR #1867**: Share the damped Newton loop across magnetostatic solvers
