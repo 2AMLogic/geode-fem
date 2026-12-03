@@ -5,8 +5,20 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ## Entries
 
+### 2026-12-03
+
+- **PR #1873**: refactor: share hybrid port DOF numbering and sparse traversal
+- **PR #1869**: refactor(validation): dedupe compare/compare_complex behind generic compare_typed
+- **PR #1867**: Share the damped Newton loop across magnetostatic solvers
+- **Issue #1872** (closed): Share free-DOF numbering and sparse traversal in the hybrid port assemblers
+- **Issue #1868** (closed): Deduplicate compare and compare_complex in geode-validation/src/diff.rs (~125 LOC)
+- **Issue #1871** (closed): CI flake: runner shutdown interrupted the Linux geode-cli test job
+- **Issue #1865** (closed): Consolidate duplicated Newton-Raphson driver in magnetostatic_nonlinear.rs (~125 LOC)
+
 ### 2026-12-02
 
+- **PR #1866**: perf: reuse the first conduction potential for operating-point fields
+- **Issue #1864** (closed): Reuse the first terminal potential in the DC conduction CLI
 - **PR #1861**: refactor(cli): split problem/mod.rs into validate and resolve modules
 - **PR #1860**: Bump Repo Skills 0.26.1 -> 0.27.3
 - **Issue #1621** (closed): Split geode-cli problem/mod.rs (4,064 lines): move the validate_* and resolve_* groups into sibling modules
