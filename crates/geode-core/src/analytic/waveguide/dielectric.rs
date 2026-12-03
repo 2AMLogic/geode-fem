@@ -220,6 +220,51 @@ pub(super) fn solve_dielectric_modes_attempt(
     n_modes: usize,
     n_request: usize,
 ) -> Result<ClassifiedAttempt<DielectricMode>, EigenError> {
+    classify_dielectric_modes_attempt(
+        "solve_dielectric_modes",
+        "solve_dielectric_modes",
+        mesh,
+        eps_r,
+        interior_edge_mask,
+        k0,
+        n_modes,
+        |index_ceiling| {
+            dielectric_raw_candidates_with_target(
+                mesh,
+                eps_r,
+                interior_edge_mask,
+                k0,
+                n_request,
+                index_ceiling,
+            )
+        },
+    )
+}
+
+/// Shared classifier + selection-hole driver of
+/// [`solve_dielectric_modes_attempt`] (p=1) and `solve_dielectric_modes2_attempt`
+/// (p=2): the order-agnostic pipeline both ran as two duplicated bodies —
+/// `n_core`/`n_clad` and the [`physical_index_ceiling`] window, the raw solve
+/// at that shift target, the contrast-scaled curl floor, the scatter to full
+/// DOFs, the Rayleigh-identity filter, the sort/truncate/log step and the
+/// selection-hole check (issues #850, #913). The orders differ only in the
+/// raw solver and its DOF layout.
+///
+/// `raw_fn` recovers the raw eigenpairs for the given `index_ceiling` and
+/// must have asserted `interior_mask.len()` against the full-DOF count of
+/// `mesh` at its order (`mesh.edges().len()` at p=1, [`n_dof_2d_nedelec2`] at
+/// p=2): the scatter below takes that length from `interior_mask.len()`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn classify_dielectric_modes_attempt(
+    solver_name: &'static str,
+    log_label: &'static str,
+    mesh: &TriMesh,
+    eps_r: &[f64],
+    interior_mask: &[bool],
+    k0: f64,
+    n_modes: usize,
+    raw_fn: impl FnOnce(Option<f64>) -> Result<RawDielectricSolve, EigenError>,
+) -> Result<ClassifiedAttempt<DielectricMode>, EigenError> {
     let eps_max = eps_r.iter().cloned().fold(f64::MIN, f64::max);
     let eps_min = eps_r.iter().cloned().fold(f64::MAX, f64::min);
     let n_core = eps_max.sqrt();
@@ -246,37 +291,15 @@ pub(super) fn solve_dielectric_modes_attempt(
     // the fundamental is only reachable by requesting tens of modes
     // (multi-minute solves). For slab-like geometry (no 2-D ceiling) we
     // keep the original n_core-targeted shift, preserving 1-D behaviour.
-    let raw = dielectric_raw_candidates_with_target(
-        mesh,
-        eps_r,
-        interior_edge_mask,
-        k0,
-        n_request,
-        index_ceiling,
-    )?;
+    let raw = raw_fn(index_ceiling)?;
     let cands = &raw.cands;
-    let edges = mesh.edges();
-    let n_edges = edges.len();
+    let n_full = interior_mask.len();
 
-    // ----- Robust gradient/physical separation -----------------------
-    //
-    // A curl-free gradient mode `K x ≈ 0` has relative curl energy
-    //   r = (xᵀ K x) / (k₀² xᵀ M_ε x) → 0  (to f64 noise),
-    // while a genuine guided mode has r = O(10⁻¹…1). The two populations
-    // therefore form two well-separated bands in log r. A single fixed
-    // absolute threshold (the previous `r > 1e-3`) is *not* robust across
-    // resolution: at some meshes a weakly-resolved gradient mode lands
-    // around r ≈ 10⁻²…10⁻¹ and slips past 1e-3, getting promoted to the
-    // fundamental (observed at ny=60: a spurious n_eff≈3.32). Instead we
-    // locate the **physical band** by detecting the largest multiplicative
-    // gap in the sorted curl-energy ratios and keep only candidates on the
-    // high-r side of that gap. The threshold then adapts to the actual
-    // spectrum at each resolution rather than being pinned to one mesh.
     let curl_floor = physical_curl_floor(eps_max, eps_min);
 
     // ----- Classify -------------------------------------------------
-    let mut interior_to_full: Vec<usize> = Vec::with_capacity(n_edges);
-    for (full_idx, &keep) in interior_edge_mask.iter().enumerate() {
+    let mut interior_to_full: Vec<usize> = Vec::with_capacity(n_full);
+    for (full_idx, &keep) in interior_mask.iter().enumerate() {
         if keep {
             interior_to_full.push(full_idx);
         }
@@ -303,7 +326,7 @@ pub(super) fn solve_dielectric_modes_attempt(
         }
         let beta = c.beta_sq.max(0.0).sqrt();
         let n_eff = beta / k0;
-        let mut e_edges = vec![0.0_f64; n_edges];
+        let mut e_edges = vec![0.0_f64; n_full];
         for (interior_idx, &full_idx) in interior_to_full.iter().enumerate() {
             e_edges[full_idx] = c.vector[interior_idx];
         }
@@ -331,7 +354,7 @@ pub(super) fn solve_dielectric_modes_attempt(
         "n_core"
     };
     eprintln!(
-        "solve_dielectric_modes: k0={k0:.4}, n_core={n_core:.4}, \
+        "{log_label}: k0={k0:.4}, n_core={n_core:.4}, \
          n_clad={n_clad:.4}, n_eff_ceiling={n_eff_ceiling:.4} ({ceiling_kind}); \
          β² window=({beta_sq_floor:.4e}, {beta_sq_ceiling:.4e}); \
          curl-energy floor={curl_floor:.4e}; recovered {have} bound mode(s), \
@@ -350,7 +373,7 @@ pub(super) fn solve_dielectric_modes_attempt(
         Ok(())
     } else {
         check_selection_hole_real(
-            "solve_dielectric_modes",
+            solver_name,
             &raw,
             (beta_sq_floor, beta_sq_ceiling),
             bound.last().map(|m| m.beta_sq),
@@ -568,6 +591,37 @@ pub(crate) fn dielectric_raw_candidates_with_target(
     n_request: usize,
     n_eff_target: Option<f64>,
 ) -> Result<RawDielectricSolve, EigenError> {
+    // Assemble the interior-restricted sparse operators directly (no dense
+    // N×N round-trip): K (curl-curl), M_ε (ε-weighted mass) and M₁ (uniform
+    // ε ≡ 1 mass), each already PEC-reduced to the interior edge DOFs. The
+    // sparse nonzeros equal the previous dense
+    // `apply_pec_2d(&assemble_2d_nedelec_with_epsilon …)` output entry for
+    // entry.
+    dielectric_raw_candidates_tail(mesh, eps_r, k0, n_request, n_eff_target, || {
+        assemble_2d_nedelec_sparse_interior(mesh, eps_r, interior_edge_mask)
+    })
+}
+
+/// Shared body of [`dielectric_raw_candidates_with_target`] (p=1) and
+/// [`dielectric_raw_candidates_p2`] (p=2): the common `k₀ > 0` and `eps_r`
+/// length checks and the `n_core` index ceiling, then — from the
+/// interior-restricted [`SparseModalOperators`] that `assemble_ops` produces —
+/// the standard-form pencil, the shift-invert σ, the guided β² window, and
+/// up to `n_request` raw eigenpairs sorted by decreasing β².
+///
+/// The two orders must stay in lockstep here (same checks, same σ placement,
+/// same window, same solve) — a single shared copy makes that structural
+/// instead of a convention two duplicated bodies have to honour. Callers
+/// differ only in the assembler that produced `ops`; each assembler asserts
+/// its own `interior_*_mask` length against the full-DOF count of `mesh`.
+pub(super) fn dielectric_raw_candidates_tail(
+    mesh: &TriMesh,
+    eps_r: &[f64],
+    k0: f64,
+    n_request: usize,
+    n_eff_target: Option<f64>,
+    assemble_ops: impl FnOnce() -> Result<SparseModalOperators, EigenError>,
+) -> Result<RawDielectricSolve, EigenError> {
     assert!(k0 > 0.0, "k0 must be positive; got {k0}");
     assert_eq!(
         eps_r.len(),
@@ -576,55 +630,11 @@ pub(crate) fn dielectric_raw_candidates_with_target(
         eps_r.len(),
         mesh.n_tris()
     );
-    let edges = mesh.edges();
-    assert_eq!(
-        interior_edge_mask.len(),
-        edges.len(),
-        "interior_edge_mask length must match edges count"
-    );
-
     let eps_max = eps_r.iter().cloned().fold(f64::MIN, f64::max);
     let n_core = eps_max.sqrt();
     let beta_sq_ceiling = n_core * n_core * k0 * k0;
 
-    // Assemble the interior-restricted sparse operators directly (no dense
-    // N×N round-trip): K (curl-curl), M_ε (ε-weighted mass) and M₁ (uniform
-    // ε ≡ 1 mass), each already PEC-reduced to the interior edge DOFs. The
-    // sparse nonzeros equal the previous dense
-    // `apply_pec_2d(&assemble_2d_nedelec_with_epsilon …)` output entry for
-    // entry.
-    let ops = assemble_2d_nedelec_sparse_interior(mesh, eps_r, interior_edge_mask)?;
-    dielectric_raw_candidates_tail(
-        ops,
-        eps_r,
-        k0,
-        n_core,
-        beta_sq_ceiling,
-        n_request,
-        n_eff_target,
-    )
-}
-
-/// Shared post-assembly tail of [`dielectric_raw_candidates_with_target`]
-/// (p=1) and [`dielectric_raw_candidates_p2`] (p=2): from the
-/// already-assembled interior-restricted [`SparseModalOperators`], build the
-/// standard-form pencil, place the shift-invert σ, compute the guided β²
-/// window, and recover up to `n_request` raw eigenpairs sorted by decreasing
-/// β².
-///
-/// The two orders must stay in lockstep here (same σ placement, same window,
-/// same solve) — a single shared copy makes that structural instead of a
-/// convention two duplicated bodies have to honour. Callers differ only in
-/// the assembler that produced `ops`.
-pub(super) fn dielectric_raw_candidates_tail(
-    ops: SparseModalOperators,
-    eps_r: &[f64],
-    k0: f64,
-    n_core: f64,
-    beta_sq_ceiling: f64,
-    n_request: usize,
-    n_eff_target: Option<f64>,
-) -> Result<RawDielectricSolve, EigenError> {
+    let ops = assemble_ops()?;
     let k0_sq = k0 * k0;
     let dim = ops.dim;
     if dim == 0 {
