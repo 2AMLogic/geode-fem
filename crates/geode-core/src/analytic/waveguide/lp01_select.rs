@@ -912,10 +912,11 @@ pub fn dielectric_mode_field_shape(
 /// p=2 pencil `A = k₀²M_ε − K`, `M₁`, PEC-reduce with the p=2 interior-DOF
 /// mask, and recover up to `n_request` raw eigenpairs (β², relative curl
 /// energy, eigenvector), sorted by decreasing β². No bound-window/curl
-/// filtering. The post-assembly tail is the shared
+/// filtering. Everything but the assembly is the shared
 /// [`dielectric_raw_candidates_tail`] — the p=1 core calls the same helper —
-/// so the shift placement (guided-band target vs `n_core`) is structurally in
-/// lockstep with the p=1 core; only the assembly order differs.
+/// so the input checks, the shift placement (guided-band target vs `n_core`)
+/// and the window are structurally in lockstep with the p=1 core; only the
+/// assembly order differs.
 pub(super) fn dielectric_raw_candidates_p2(
     mesh: &TriMesh,
     eps_r: &[f64],
@@ -924,41 +925,13 @@ pub(super) fn dielectric_raw_candidates_p2(
     n_request: usize,
     n_eff_target: Option<f64>,
 ) -> Result<RawDielectricSolve, EigenError> {
-    assert!(k0 > 0.0, "k0 must be positive; got {k0}");
-    assert_eq!(
-        eps_r.len(),
-        mesh.n_tris(),
-        "eps_r length ({}) must equal triangle count ({})",
-        eps_r.len(),
-        mesh.n_tris()
-    );
-    let n_dof = n_dof_2d_nedelec2(mesh);
-    assert_eq!(
-        interior_dof_mask.len(),
-        n_dof,
-        "interior_dof_mask length ({}) must match p=2 DOF count ({})",
-        interior_dof_mask.len(),
-        n_dof
-    );
-
-    let eps_max = eps_r.iter().cloned().fold(f64::MIN, f64::max);
-    let n_core = eps_max.sqrt();
-    let beta_sq_ceiling = n_core * n_core * k0 * k0;
-
     // Interior-restricted sparse p=2 operators, assembled directly from the
     // 8×8 local blocks (no dense N×N round-trip). Nonzeros equal the previous
     // dense `apply_pec_2d(&assemble_2d_nedelec2_with_epsilon …)` output entry
     // for entry.
-    let ops = assemble_2d_nedelec2_sparse_interior(mesh, eps_r, interior_dof_mask)?;
-    dielectric_raw_candidates_tail(
-        ops,
-        eps_r,
-        k0,
-        n_core,
-        beta_sq_ceiling,
-        n_request,
-        n_eff_target,
-    )
+    dielectric_raw_candidates_tail(mesh, eps_r, k0, n_request, n_eff_target, || {
+        assemble_2d_nedelec2_sparse_interior(mesh, eps_r, interior_dof_mask)
+    })
 }
 
 /// Solve the **p=2** metallic curl-curl transverse modal eigenproblem on a
