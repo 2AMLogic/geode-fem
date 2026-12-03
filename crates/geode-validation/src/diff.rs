@@ -140,10 +140,8 @@ trait ComparableScalar: Copy {
     /// scalar's path.
     fn matches_dtype(dtype: &str) -> bool;
 
-    /// Load the golden payload for output field `name` as
-    /// `(data, numel, tolerance_abs)`, where `numel` is the element count
-    /// implied by the field's full declared shape.
-    fn load_golden(fixture: &Fixture, name: &str) -> Result<(Vec<Self>, usize, f64), FixtureError>;
+    /// Decode the golden payload for output field `name`.
+    fn load_golden(fixture: &Fixture, name: &str) -> Result<Vec<Self>, FixtureError>;
 
     /// Whether this value is finite in every component.
     fn is_finite(self) -> bool;
@@ -163,10 +161,8 @@ impl ComparableScalar for f64 {
         dtype != "c128"
     }
 
-    fn load_golden(fixture: &Fixture, name: &str) -> Result<(Vec<Self>, usize, f64), FixtureError> {
-        let golden = fixture.output_f64(name)?;
-        let numel = golden.numel();
-        Ok((golden.data, numel, golden.tolerance_abs))
+    fn load_golden(fixture: &Fixture, name: &str) -> Result<Vec<Self>, FixtureError> {
+        Ok(fixture.output_f64(name)?.data)
     }
 
     fn is_finite(self) -> bool {
@@ -189,10 +185,8 @@ impl ComparableScalar for Complex64 {
         dtype == "c128"
     }
 
-    fn load_golden(fixture: &Fixture, name: &str) -> Result<(Vec<Self>, usize, f64), FixtureError> {
-        let golden = fixture.output_c128(name)?;
-        let numel = golden.numel();
-        Ok((golden.data, numel, golden.tolerance_abs))
+    fn load_golden(fixture: &Fixture, name: &str) -> Result<Vec<Self>, FixtureError> {
+        Ok(fixture.output_c128(name)?.data)
     }
 
     fn is_finite(self) -> bool {
@@ -224,14 +218,15 @@ fn compare_typed<T: ComparableScalar>(
             continue;
         }
 
-        let (golden_data, expected_n, tolerance_abs) = match T::load_golden(fixture, name) {
+        let tolerance_abs = golden_field.tolerance_abs;
+        let golden_data = match T::load_golden(fixture, name) {
             Ok(loaded) => loaded,
             Err(e) => {
                 eprintln!("fixture {} error for {name}: {e}", T::LOADER_NAME);
                 fields.push(FieldDiff::failure(
                     name,
                     FieldStatus::MissingFromActual,
-                    golden_field.tolerance_abs,
+                    tolerance_abs,
                     &golden_field.shape,
                     0,
                 ));
@@ -250,6 +245,7 @@ fn compare_typed<T: ComparableScalar>(
             continue;
         };
 
+        let expected_n = golden_field.shape.iter().product::<usize>();
         if actual_data.len() != expected_n {
             fields.push(FieldDiff::failure(
                 name,
