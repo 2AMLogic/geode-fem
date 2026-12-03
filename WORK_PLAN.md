@@ -4,7 +4,7 @@ Roadmap generated from the current GitHub label state by the Loom Guide role.
 Everything between the markers below is regenerated; do not edit it by hand.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-02T08:07:54Z (snapshot; compare against live labels)_
+_Generated: 2026-12-02T19:08:42Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -33,15 +33,16 @@ _None._
 
 `loom:issue` issues an open linked PR already holds — native admission would refuse them (`OPEN_PR`); listed with the PR and its stage, not counted above.
 
-- **#1299**: mshio: error Display dumps unbounded hex of remaining input — open PR #1313 (held)
-- **#1488**: Honest GEODE-vs-Palace comparison (manuscript section) — open PR #1489 (held)
-- **#1626**: Bring CHANGELOG [Unreleased] up to date with features merged since v0.9.0 — open PR #1648 (held)
+_None._
 
 ## In Progress
 
 Issues currently being built (`loom:building`).
 
+- **#1299**: mshio: error Display dumps unbounded hex of remaining input
 - **#1416**: Prune superseded papers version snapshots (~440 MB tracked)
+- **#1488**: Honest GEODE-vs-Palace comparison (manuscript section)
+- **#1626**: Bring CHANGELOG [Unreleased] up to date with features merged since v0.9.0
 
 ## PRs Awaiting Review
 
@@ -101,7 +102,7 @@ _None._
 | Very important | 0 |
 | Important | 1 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 1 |
+| In Progress (`loom:building`) | 4 |
 | Held, no other bucket | 14 |
 | PRs awaiting review | 3 |
 | Approved PRs awaiting merge | 0 |
