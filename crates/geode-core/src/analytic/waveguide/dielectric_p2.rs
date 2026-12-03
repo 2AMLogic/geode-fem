@@ -129,10 +129,10 @@ pub(super) const GUIDED_CURL_FLOOR_FRACTION: f64 = 1e-2;
 /// bound-window classifier, the `physical_index_ceiling` geometry ceiling,
 /// and the `pin_eigenvector_sign` gauge are all **order-agnostic** and
 /// shared verbatim (`classify_dielectric_modes_attempt`,
-/// [`dielectric_raw_candidates_tail`]); only the assembly order differs.
+/// `dielectric_raw_candidates_tail`); only the assembly order differs.
 /// The curl-energy floor is the contrast-scaled floor both orders share
-/// ([`physical_curl_floor`], with the p=2 calibration documented on
-/// [`physical_curl_floor_p2`]; issues #791, #794), so a weakly-guiding
+/// (`physical_curl_floor`, with the p=2 calibration documented on
+/// `physical_curl_floor_p2`; issues #791, #794), so a weakly-guiding
 /// fiber's guided modes are not rejected.
 /// Returns up to `n_modes` guided
 /// [`DielectricMode`]s ordered fundamental-first (largest `n_eff`), with
