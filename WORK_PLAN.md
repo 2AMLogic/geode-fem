@@ -4,7 +4,7 @@ Roadmap generated from the current GitHub label state by the Loom Guide role.
 Everything between the markers below is regenerated; do not edit it by hand.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-04T06:22:43Z (snapshot; compare against live labels)_
+_Generated: 2026-12-04T09:59:28Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -51,7 +51,6 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#1313**: fix: cap hex dump in mshio parse error Display *(held)*
 - **#1489**: docs(papers): add GEODE-vs-Palace measured-performance section (transmon-benchmark.26) *(held)*
 - **#1648**: docs: cover every feature merged since v0.9.0 in CHANGELOG [Unreleased] *(held)*
-- **#1877**: Bump Repo Skills 0.27.3 -> 0.27.4
 
 ## Approved (Awaiting Merge)
 
@@ -105,7 +104,7 @@ _None._
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 4 |
 | Held, no other bucket | 14 |
-| PRs awaiting review | 4 |
+| PRs awaiting review | 3 |
 | Approved PRs awaiting merge | 0 |
 | Curated | 18 |
 | Architect / Hermit proposals | 0 |
