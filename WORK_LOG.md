@@ -5,6 +5,10 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ## Entries
 
+### 2026-12-04
+
+- **PR #1877**: Bump Repo Skills 0.27.3 -> 0.27.4
+
 ### 2026-12-03
 
 - **PR #1874**: refactor: share p=1/p=2 dielectric classifier and raw-candidate setup
