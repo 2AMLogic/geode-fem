@@ -354,6 +354,32 @@ pub fn e_norm_sq_integral(
     acc
 }
 
+/// Dielectric-loss power `½ ω |Im ε| ∫_{tag} |E|² dV` of the lowest-order
+/// Whitney field over the tets carrying `tag` in `tet_physical_tags`, in
+/// natural units (`ε₀ = 1`, `ω ≡ k₀`).
+///
+/// Under the codebase's `exp(+jωt)` time-harmonic convention, passive lossy
+/// media carry complex relative permittivity `ε = ε′(1 − j tan δ)` with
+/// `Im ε ≤ 0`. Taking `|Im ε|` yields a non-negative dissipated power
+/// directly comparable with the lumped-port power `½ Re(V I*)` and
+/// [`flux_power_box`]. The result is exact `0.0` when `eps_r.im == 0.0`.
+///
+/// # Panics
+///
+/// Panics if `tet_physical_tags` is not parallel to `mesh.tets` or if
+/// `e_edges.len()` does not match the mesh edge count (same preconditions as
+/// [`e_norm_sq_integral`]).
+pub fn dielectric_loss_power(
+    mesh: &TetMesh,
+    tet_physical_tags: &[i32],
+    tag: i32,
+    omega: f64,
+    eps_r: c64,
+    e_edges: &[c64],
+) -> f64 {
+    0.5 * omega * eps_r.im.abs() * e_norm_sq_integral(mesh, tet_physical_tags, tag, e_edges)
+}
+
 /// Scattered power via direct Poynting-flux integration of
 /// `½ Re(E_sca × H_sca*) · n̂` over the closed polyhedral surface
 /// bounding the union of tets with centroid radius `< r_obs`
@@ -1139,6 +1165,81 @@ mod tests {
         let e_rot = dofs_of(&|r| [-r[1], r[0], 0.0]);
         let got = e_norm_sq_integral(&mesh, &tags, 7, &e_rot);
         assert!((got - 2.0 / 3.0).abs() < 1e-12, "rotational: {got}");
+    }
+
+    /// `dielectric_loss_power` is exact `0.0` for a real `eps_r` and a
+    /// nonzero field, matches `½ ω |Im ε| ∫|E|² dV`, and scales linearly
+    /// in `omega` and `|Im ε|`.
+    #[test]
+    fn dielectric_loss_power_is_zero_lossless_and_linear_in_omega_and_im_eps() {
+        let mesh = cube_tet_mesh(2, 1.0);
+        let tags = vec![7_i32; mesh.n_tets()];
+        let edges = mesh.edges();
+        let e0 = [0.3_f64, -1.1, 0.7];
+        let e_const: Vec<c64> = edges
+            .iter()
+            .map(|e| {
+                let p = mesh.nodes[e[0] as usize];
+                let q = mesh.nodes[e[1] as usize];
+                c64::new(dot(e0, sub(q, p)), 0.0)
+            })
+            .collect();
+        let e_norm_sq = dot(e0, e0);
+
+        // Lossless control: exact 0.0 for real eps_r (both +0.0 and -0.0).
+        let omega = 1.25;
+        assert_eq!(
+            dielectric_loss_power(&mesh, &tags, 7, omega, c64::new(2.2, 0.0), &e_const),
+            0.0
+        );
+        assert_eq!(
+            dielectric_loss_power(&mesh, &tags, 7, omega, c64::new(2.2, -0.0), &e_const),
+            0.0
+        );
+
+        // Lossy baseline with passive sign convention ε = ε′(1 − j tan δ).
+        let eps_im = 2.2 * 0.02;
+        let eps = c64::new(2.2, -eps_im);
+        let p_base = dielectric_loss_power(&mesh, &tags, 7, omega, eps, &e_const);
+        let p_want = 0.5 * omega * eps_im * e_norm_sq;
+        assert!(
+            (p_base - p_want).abs() < 1e-12 * p_want,
+            "baseline: got {p_base}, want {p_want}"
+        );
+
+        // Unmatched tag gives 0.0.
+        assert_eq!(
+            dielectric_loss_power(&mesh, &tags, 8, omega, eps, &e_const),
+            0.0
+        );
+
+        // Linear scaling in omega.
+        let alpha = 2.7;
+        let p_omega = dielectric_loss_power(&mesh, &tags, 7, alpha * omega, eps, &e_const);
+        assert!(
+            (p_omega - alpha * p_base).abs() < 1e-12 * p_omega,
+            "omega scaling: got {p_omega}, want {}",
+            alpha * p_base
+        );
+
+        // Linear scaling in |Im ε|, invariant to Re ε and sign of Im ε.
+        let beta = 3.5;
+        let p_im = dielectric_loss_power(
+            &mesh,
+            &tags,
+            7,
+            omega,
+            c64::new(4.4, -beta * eps_im),
+            &e_const,
+        );
+        assert!(
+            (p_im - beta * p_base).abs() < 1e-12 * p_im,
+            "|Im eps| scaling: got {p_im}, want {}",
+            beta * p_base
+        );
+        let p_pos_im =
+            dielectric_loss_power(&mesh, &tags, 7, omega, c64::new(2.2, eps_im), &e_const);
+        assert_eq!(p_pos_im, p_base);
     }
 
     /// Barycentric gradients sum to zero and satisfy
