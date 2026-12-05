@@ -7,6 +7,8 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ### 2026-12-05
 
+- **PR #1885**: feat: add dielectric_loss_power helper and closed-cavity balance test
+- **Issue #1883** (closed): Add driven::scattering::dielectric_loss_power with lossless-zero and closed-cavity power-balance tests
 - **PR #1881**: Bump Repo Skills 0.27.4 -> 0.27.8
 
 ### 2026-12-04
