@@ -138,6 +138,7 @@ jobs:
               --test derham_gauge_invariance \
               --test derham_gradient \
               --test derham_gradient_kernel \
+              --test dielectric_loss_balance \
               --test driven_manufactured \
               --test driven_p1_bit_identity \
               --test driven_p1_diag_tensor_shape \
@@ -293,6 +294,7 @@ jobs:
               --test derham_exact_sequence \
               --test derham_gradient \
               --test derham_gradient_kernel \
+              --test dielectric_loss_balance \
               --test driven_manufactured \
               --test driven_p1_bit_identity \
               --test driven_p1_diag_tensor_shape \
