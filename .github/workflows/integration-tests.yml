@@ -457,6 +457,7 @@ jobs:
               --test periodic_derham_kernel \
               --test periodic_driven \
               --test periodic_mesh_matching \
+              --test port_face_indicator \
               --test port_mode_sensitivity \
               --test sigma_conductivity \
               --test slotless_pm_field \
@@ -570,6 +571,7 @@ jobs:
               --test periodic_derham_kernel \
               --test periodic_driven \
               --test periodic_mesh_matching \
+              --test port_face_indicator \
               --test port_mode_sensitivity \
               --test sigma_conductivity \
               --test slotless_pm_field \
