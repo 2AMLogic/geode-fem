@@ -132,7 +132,7 @@ use geode_core::assembly::hcurl_space::HcurlSpace;
 use geode_core::constants::ETA_0_OHM as ETA_0;
 use geode_core::driven::extraction::{s11_sq_and_dg_dv, s11_sq_objective};
 use geode_core::driven::ports::assemble_port_flux;
-use geode_core::driven::scattering::{e_norm_sq_integral, flux_power_box};
+use geode_core::driven::scattering::{dielectric_loss_power, flux_power_box};
 use geode_core::driven::shape::{
     driven_shape_gradient_matched_upml_moving_port_s11, driven_shape_gradient_matched_upml_ports,
 };
@@ -1269,15 +1269,14 @@ impl Model {
                 let p_in = 0.5 * (v * i.conj()).re;
                 let p_avail = self.v_inc.norm_sqr() / (2.0 * self.r_nat);
                 let p_rad = flux_power_box(&mesh, omega, &sol.e_edges, flux_lo, flux_hi);
-                let p_diel = 0.5
-                    * omega
-                    * eps_im
-                    * e_norm_sq_integral(
-                        &mesh,
-                        &self.base.tet_physical_tags,
-                        PHYS_SUBSTRATE,
-                        &sol.e_edges,
-                    );
+                let p_diel = dielectric_loss_power(
+                    &mesh,
+                    &self.base.tet_physical_tags,
+                    PHYS_SUBSTRATE,
+                    omega,
+                    c64::new(materials.eps_r_substrate, -eps_im),
+                    &sol.e_edges,
+                );
                 let ff = ntff_far_field(
                     &mesh,
                     omega,
