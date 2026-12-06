@@ -101,7 +101,7 @@
 //! and returns the floor `√`[`TM_LIKE_AXIAL_SHARE`]` · k_c` as
 //! [`GuideTmGuard::guard_k_c`], with the cutoff itself in
 //! [`TmCutoffSource::ShareFree3d`]. The two depths agree to a median 0.20 %
-//! on the 815-row table (at most 10.7 %, and 23.9 % on `gmsh 3×1×4.25` at
+//! on the 815-row table (second-largest spread 10.7 %, maximum 23.9 % on `gmsh 3×1×4.25` at
 //! `lc` 0.9, one of the three rows where the interim law fails).
 //!
 //! Wherever the computation does not apply, the guard is the interim

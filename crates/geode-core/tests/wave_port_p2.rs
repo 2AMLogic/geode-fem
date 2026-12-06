@@ -2670,9 +2670,9 @@ fn long_guide_verdict(cache: &mut WindowCache, c: ShareClassifier, guard: f64) -
 /// release build (issue #1916): the worst row (`2×1×11.75`, `lc` 0.9) has
 /// the guard 197.8 % above a mode 76.4 % below `k_c`, `0.065·(k_c·h_n)²`
 /// against `C_h` = 0.025; the gaps are at `k_c·h_n` 2.9 to 3.5; all three
-/// modes are below TE₂₀, inside the single-mode band, and the `2 × 1` one,
-/// at 0.83, below TE₁₀ too; the `3×1×12` mode lies within the reach of the
-/// port, the `3×1×11.5` and `2×1×11.75` ones beyond it. (By the sampled
+/// modes are below TE₂₀. The two `3 × 1` modes are in the single-mode band,
+/// and the `2 × 1` mode at 0.83 is below TE₁₀. The `3×1×12` mode lies within
+/// the reach of the port, the `3×1×11.5` and `2×1×11.75` ones beyond it. (By the sampled
 /// share there are four gaps, three of them below TE₂₀; the one it adds,
 /// `3×1×10`, has its sampled mode at 2.3660, above TE₂₀, of exact share
 /// 0.30 where the sampling reads 0.67. At the
@@ -2690,8 +2690,8 @@ fn long_guide_verdict(cache: &mut WindowCache, c: ShareClassifier, guard: f64) -
 /// law, as the `geode driven` CLI enforces it) against the box's p=1
 /// TM-like mode. It finds 10 such rows at Gmsh 4.15.2, the release build
 /// (3 within the reach, 7 beyond), 17 by the sampled share (issue #1005);
-/// the smallest `k_c·h_n` among them is 2.627 (`2×1×9.75`, `lc` 0.7) by
-/// the exact share and 2.567 (`2×1×11`, `lc` 0.7) by the sampled one, both
+/// the smallest p=1 `k_c·h_n` among them is 2.622 (`2×1×9.75`, `lc` 0.7) by
+/// the exact share and 2.563 (`2×1×11`, `lc` 0.7) by the sampled one, both
 /// above `TM_GUARD_LONG_GUIDE_KH` (asserted).
 ///
 /// These are coarse-mesh TM-like defect modes, not continuum TM modes.
@@ -2872,7 +2872,6 @@ fn tm_guard_p2_long_guide_table() {
     let mut worst_over = (0.0_f64, String::new());
     let mut worst_under = (0.0_f64, String::new());
     let mut worst_ratio = 0.0_f64;
-    let mut in_band = Vec::new();
     let mut gap_modes = Vec::new();
     for r in &rows {
         let label = label_of(r);
@@ -2913,10 +2912,6 @@ fn tm_guard_p2_long_guide_table() {
                     worst_under = (under, label.clone());
                 }
                 worst_ratio = worst_ratio.max(under / (r.kh * r.kh));
-                // Inside the single-mode band (below TE₂₀ = 2π/a)?
-                if m.k < 2.0 * PI / r.a {
-                    in_band.push(label.clone());
-                }
                 gap_modes.push((label.clone(), r.a, m));
             }
             LongGuideVerdict::Inconclusive => inconclusive.push(label.clone()),
@@ -3070,22 +3065,19 @@ fn tm_guard_p2_long_guide_table() {
     let p1_min_kh = |labels: &[String]| {
         rows.iter()
             .filter(|r| labels.contains(&label_of(r)))
-            .map(|r| (r.kh, r.p1_kh, label_of(r)))
-            .fold((f64::INFINITY, f64::INFINITY, String::new()), |w, x| {
-                if x.0 < w.0 { x } else { w }
-            })
+            .min_by(|a, b| a.p1_kh.total_cmp(&b.p1_kh))
+            .map(|r| (r.p1_kh, label_of(r)))
+            .expect("expected a p=1 miss")
     };
     let p1_min = [&tallies[4][0], &tallies[4][1]].map(|t| p1_min_kh(&t.labels));
     let mut lines = vec![format!(
         "classifier: exact E_z share >= 0.4 (issue #1041); references moved: {}; p=1 misses: \
-         smallest k_c·h_n {:.3} (p=1 estimate {:.3}, {}) exact, {:.3} ({:.3}, {}) sampled",
+         smallest p=1 k_c·h_n {:.3} ({}) exact, {:.3} ({}) sampled",
         moved.join("; "),
         p1_min[0].0,
         p1_min[0].1,
-        p1_min[0].2,
         p1_min[1].0,
         p1_min[1].1,
-        p1_min[1].2,
     )];
     for pair in &tallies {
         lines.push(pair[0].line.clone());
@@ -3106,7 +3098,7 @@ fn tm_guard_p2_long_guide_table() {
         "long guides ({version}): {} rows, p=2 guard at or above the box's p=2 TM-like mode on \
          {} ({} inconclusive); worst overshoot {:.1} % ({}); worst mode below k_c {:.1} % ({}); \
          worst (1 − k/k_c) ÷ (k_c·h_n)² {:.4} (C_h = {}); p=1 (report-only): guard at or above \
-         the box's p=1 TM-like mode on {} ({} inconclusive); gap modes below TE₂₀: {in_band:?}",
+         the box's p=1 TM-like mode on {} ({} inconclusive)",
         rows.len(),
         gaps.len(),
         inconclusive.len(),
@@ -3286,15 +3278,13 @@ fn tm_guard_p2_long_guide_table() {
             .expect("row");
         assert!(r.kh > 2.9 && r.kh < 3.5, "{r:?}");
     }
-    // All three gap modes are below TE₂₀, inside the single-mode band (by
-    // the sampled classifier three of the four are); the `2×1×11.75` one,
-    // at 0.83, is below TE₁₀ too. The `3×1×12` mode lies within the reach
-    // (exact `E_z` share within reach); the `3×1×11.5` and `2×1×11.75`
-    // ones lie beyond it.
-    assert_eq!(in_band.len(), gaps.len(), "{in_band:?}");
+    // The 2×1 gap lies below TE₁₀. Both 3×1 gaps are in the TE₁₀–TE₂₀ band.
     for (label, a, m) in &gap_modes {
+        let te10 = PI / a;
         if *a == 2.0 {
-            assert!(m.k < PI / a, "{label}: {m:?}");
+            assert!(m.k < te10, "{label}: {m:?}");
+        } else {
+            assert!(te10 < m.k && m.k < 2.0 * te10, "{label}: {m:?}");
         }
         if *a == 3.0 && label.contains("3×1×12,") {
             assert!(m.ez_within_reach_exact > 0.9, "{label}: {m:?}");
@@ -4988,9 +4978,8 @@ fn length_change(
     worst
 }
 
-/// One row of the long-guide table (`benchmarks/tm_guard_955/
-/// long_guide_table.toml`) as the excitation table reads it: the guide, and
-/// per guard its value and its committed verdict `(verdict, mode k)`.
+/// A guide from the archived Gmsh 4.15.2-git table, with the guard values
+/// and verdicts used by the excitation probe.
 #[derive(Debug, Clone)]
 struct LongGuideRecord {
     a: f64,
@@ -5000,12 +4989,12 @@ struct LongGuideRecord {
     guards: Vec<(&'static str, f64, String, f64)>,
 }
 
-/// The committed long-guide table's rows.
+/// Original long-guide measurements for the Gmsh 4.15.2-git excitation probe.
 fn long_guide_records() -> Vec<LongGuideRecord> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../benchmarks/tm_guard_955/long_guide_table.toml");
+        .join("../../benchmarks/tm_guard_955/long_guide_table_4.15.2-git.toml");
     let doc: toml::Value = std::fs::read_to_string(&path)
-        .expect("long_guide_table.toml")
+        .expect("archived Gmsh 4.15.2-git long-guide table")
         .parse::<toml::Table>()
         .map(toml::Value::Table)
         .expect("TOML");
@@ -5106,10 +5095,9 @@ fn excitation_rows() -> Vec<(LongGuideRecord, ElementOrder, &'static str)> {
 
 /// **Issue #1032: does a TE₁₀ drive excite the TM-like box modes the guards
 /// miss on long guides?** The long-guide table
-/// ([`tm_guard_p2_long_guide_table`]) finds, by the exact classifier, the
-/// interim law at or above the box's lowest TM-like mode on 3 rows, option
-/// 1 (reproduced) on 18, option 3 used directly on 173, and the report-only
-/// p=1 guard on 10 (with Gmsh 4.15.2, the release build). Under "guard
+/// ([`tm_guard_p2_long_guide_table`]) on Gmsh 4.15.2-git found the interim
+/// law at or above the box's lowest TM-like mode on 3 rows by the exact
+/// classifier, option 1 on 21, option 3 on 173, and the p=1 guard on 12. Under "guard
 /// below every TM-like box mode" each is a miss whether or not a TE₁₀
 /// drive couples to the mode. This table measures the coupling.
 ///
@@ -5183,13 +5171,10 @@ fn excitation_rows() -> Vec<(LongGuideRecord, ElementOrder, &'static str)> {
 /// `benchmarks/tm_guard_955/excitation_table.toml` and every pin in the
 /// test body below (the row set `[33, 12, 6]`, the per-guard verdicts, the
 /// named rows) describe the long-guide table as the 4.15.2 development
-/// build meshed it. The long-guide table has since been regenerated on
-/// Gmsh 4.15.2, the PyPI release build: [`excitation_rows`] now reads from
-/// it 29 p=2 misses (19 interim or option-1, 10 option-3-only), 10 p=1
-/// misses and 6 non-miss rows, so on the release build the probe fails at
-/// its row-set pin. Whether a TE₁₀ drive excites the release-build modes
-/// is not measured. Re-running the probe and re-pinning it is the
-/// remaining work of #1032 on the release build.
+/// build meshed it. To reproduce the probe, use that Gmsh build.
+/// [`excitation_rows`] reads its archived long-guide table, including the
+/// original guard and mode reference values. Excitation on the release
+/// meshes remains unmeasured.
 #[test]
 #[ignore = "heavy: about 50 dense driven scans (thousands of solves each) on Gmsh guides 5.5-12 deep; needs gmsh; GEODE_BLESS_955=1 cargo test -p geode-core --release --test wave_port_p2 -- --ignored tm_guard_excitation_table --nocapture"]
 fn tm_guard_excitation_table() {

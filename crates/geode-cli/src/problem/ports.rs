@@ -938,8 +938,8 @@ impl TmAxialMesh<'_> {
              the 3-D model on 10 (17 by the sampled share), by up to 530 % (about 6×; issues #990, #1005). This marks \
              a regime, not a predicted failure: 211 of those 216 guides are above \
              k_c^TM·h_n = {TM_GUARD_LONG_GUIDE_KH} and only 10 failed (17 by the sampled share), long guides finer than \
-             that were not measured, and the threshold is 4.8 % below the lowest failing row \
-             (2.627; 2.6 % by the sampled share; issue #1041 re-checked the 2.5 threshold under the exact classifier and it held). The sweep runs. To leave the regime, refine the \
+             that were not measured, and the threshold is 4.65 % below the lowest failing p=1 estimate \
+             (2.622; 2.45 % below 2.563 by the sampled share; issue #1041 re-checked the 2.5 threshold under the exact classifier and it held). The sweep runs. To leave the regime, refine the \
              mesh along the whole guide feeding port `{}` to h ≤ {:.6} mesh units along its \
              axis, or shorten the guide to within {:.6} mesh units of the port",
             self.name,

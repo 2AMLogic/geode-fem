@@ -10,7 +10,7 @@ gmsh_version = "4.15.2"
 
 [summary]
 lines = [
-  "classifier: exact E_z share >= 0.4 (issue #1041); references moved: p=2: 3 rows to a higher reference, 16 to a lower one; p=1: 56 rows to a higher reference, 9 to a lower one; p=1 misses: smallest k_c·h_n 2.627 (p=1 estimate 2.622, gmsh 2×1×9.75, lc 0.7) exact, 2.567 (2.563, gmsh 2×1×11, lc 0.7) sampled",
+  "classifier: exact E_z share >= 0.4 (issue #1041); references moved: p=2: 3 rows to a higher reference, 16 to a lower one; p=1: 56 rows to a higher reference, 9 to a lower one; p=1 misses: smallest p=1 k_c·h_n 2.622 (gmsh 2×1×9.75, lc 0.7) exact, 2.563 (gmsh 2×1×11, lc 0.7) sampled",
   "interim law: at or above the box's TM-like mode on 3 rows (1 within reach, 0 straddling the cut, 2 beyond), 0 inconclusive; worst +197.8 % (gmsh 2×1×11.75, lc 0.9); median margin below the face 25.24 %",
   "option 1 (reproduced): at or above the box's TM-like mode on 18 rows (0 within reach, 6 straddling the cut, 12 beyond), 0 inconclusive; worst +301.4 % (gmsh 2×1×11.75, lc 0.9); median margin below the face 5.08 %",
   "option 3 (share-free, 0.98·min): at or above the box's TM-like mode on 173 rows (26 within reach, 109 straddling the cut, 38 beyond), 0 inconclusive; worst +313.3 % (gmsh 2×1×11.75, lc 0.9); median margin below the face 2.17 %",

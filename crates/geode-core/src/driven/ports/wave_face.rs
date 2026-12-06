@@ -1662,14 +1662,14 @@ pub const TM_GUARD_MEASURED_KH: f64 = 3.42;
 /// It marks a **regime, not a predicted failure**. On the 216 long Gmsh
 /// guides of `tm_guard_p2_long_guide_table` (5.5 to 12 deep; Gmsh 4.15.2,
 /// the release build, issue #1916) the p=1 guard is at or above the box's
-/// p=1 TM-like mode on 10 rows (17 by the sampled share), every one at
-/// `k_c·h_n` ≥ 2.627 (`2×1×9.75`, `lc` 0.7, margin 17.3 %); the 5 rows at
+/// p=1 TM-like mode on 10 rows by the exact classifier. The lowest p=1
+/// `k_c·h_n` among these is 2.622 (`2×1×9.75`, `lc` 0.7). The 5 rows at
 /// or below 2.5 have no p=1 miss. But 211 of the 216 rows are above 2.5
 /// and only 10 of them miss (17 by the sampled share), and the set has no
 /// fine long guide, so how often the warning fires on a long guide whose
-/// guard does hold is not measured. 2.5 is margin `δ` = 15.6 %, 4.8 %
-/// below the lowest failing row (2.6 % by the sampled share, whose lowest
-/// failing row is 2.567, `2×1×11` at `lc` 0.7): thin headroom. Issue #1041
+/// guard does hold is not measured. 2.5 is margin `δ` = 15.6 %, 4.65 %
+/// below the lowest failing row (2.45 % by the sampled share, whose lowest
+/// failing row is 2.563, `2×1×11` at `lc` 0.7): thin headroom. Issue #1041
 /// re-checked the 2.5 threshold under the exact `E_z` share classifier and
 /// it held, on the 4.15.2 development build and on the release build: the
 /// lowest failing row is above 2.5 under either classifier. The warning
@@ -1842,8 +1842,8 @@ pub const TM_GUARD_LONG_GUIDE_KH: f64 = 2.5;
 /// 2.94 to 3.44 (margins 21.5 to 29.6 %), with TM-like modes (exact `E_z`
 /// shares 0.42 to 0.62) down to **76 % below** `k_c` (`2×1×11.75`: 0.83
 /// against `k_c` = 3.51), that is `0.065·(k_c·h_n)²`, two and a half times
-/// [`TM_GUARD_AXIAL_COEFF`]. All three modes are below TE₂₀, inside the
-/// single-mode band, and the `2 × 1` one below TE₁₀ too. The `3 × 1 × 12`
+/// [`TM_GUARD_AXIAL_COEFF`]. Both `3 × 1` modes lie in the single-mode
+/// band between TE₁₀ and TE₂₀. The `2 × 1` mode is below TE₁₀. The `3 × 1 × 12`
 /// mode lies within the reach of the port (all of its `E_z` energy); the
 /// `3 × 1 × 11.5` and `2 × 1` ones lie beyond it. These are coarse-mesh
 /// TM-like defect modes, not continuum TM modes. Whether a TE₁₀ drive

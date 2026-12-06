@@ -715,12 +715,13 @@ over the port face extends beyond the guard's window. The sweep still
 runs. The warning says the TM limit is not a bound there and gives the
 fix: refine the whole guide to `h ≤ 2.5/k_c` along its axis, or shorten
 it to within the window. The threshold marks a regime, not a predicted
-failure. All 10 long-guide misses (17 by the sampled share) have `k_c·h_n` ≥ 2.627, and the 5
+failure. The minimum p=1 `k_c·h_n` is 2.622 across the 10 exact-classifier misses
+and 2.563 across the 17 sampled-classifier misses. The 5
 long guides at or below 2.5 have none. But 211 of the 216 long guides
 are above 2.5 and only 10 of them miss (17 by the sampled share), and no fine long guide was
 measured, so how often the warning fires on a guide whose limit does
-hold is unknown. The headroom is thin, 4.8 % below the lowest failing row
-(2.6 % by the sampled share); issue #1041 re-checked the 2.5 threshold
+hold is unknown. The headroom is thin, 4.65 % below the lowest failing row
+(2.45 % by the sampled share); issue #1041 re-checked the 2.5 threshold
 under the exact classifier and it held on both Gmsh builds.
 A guide footprint can include a device region behind the port, so the
 warning says "if the guide continues" that far.
