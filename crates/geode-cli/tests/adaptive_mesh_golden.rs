@@ -14,6 +14,10 @@
 //!   reason;
 //! * `adaptive_mesh` on unsupported analyses / goals / values is
 //!   `invalid_spec` before any mesh work;
+//! * an S-parameter goal (`goal = {"s_param": [i, j]}`, Epic #835 Phase 4)
+//!   refines the two-port box for the off-diagonal `S21`, reports each
+//!   level's `S21` and estimator, selects one adaptation frequency of an
+//!   output sweep, and leaves the final sweep the ordinary one;
 //! * `geode check` reports the worst-case resources and initial kh / PPW
 //!   without solving;
 //! * with `--outdir`, an adaptive run's field `.vtu` (`E_*.vtu` driven,
@@ -49,6 +53,8 @@ use cli_support::{f64_at, geode, json, write_spec};
 #[path = "support/gmsh.rs"]
 mod gmsh;
 use gmsh::gmsh_or_skip;
+#[path = "support/two_port_box.rs"]
+mod two_port_box;
 
 /// Write the box with a port face (`port`), PEC `walls` and `far` end.
 fn write_box(dir: &Path) -> PathBuf {
@@ -119,6 +125,14 @@ fn ok_report(out: &Output) -> Value {
     json(out)
 }
 
+/// The `[re, im]` pair `v`.
+fn complex(v: &Value) -> [f64; 2] {
+    let a = v
+        .as_array()
+        .unwrap_or_else(|| panic!("not a [re, im] pair: {v}"));
+    [f64_at(&a[0]), f64_at(&a[1])]
+}
+
 fn invalid_spec(out: &Output) -> String {
     assert!(!out.status.success(), "expected failure");
     let v = json(out);
@@ -161,8 +175,13 @@ fn driven_reaches_target_and_exported_mesh_reproduces_s() {
         ] {
             assert!(it[k].is_number(), "history[{i}].{k} missing: {it:#}");
         }
-        // `energy`: the goal value is the relative estimate.
+        // `energy`: the goal value is the relative estimate, and an
+        // energy history carries no S-goal fields.
         assert_eq!(it["goal_value"], it["estimate"]);
+        assert!(
+            it.get("goal_value_complex").is_none() && it.get("estimator").is_none(),
+            "history[{i}]: {it:#}"
+        );
         let last = i + 1 == hist.len();
         assert_eq!(it["marked_fraction"].is_null(), last, "history[{i}]");
     }
@@ -263,9 +282,205 @@ fn eigen_tracks_the_mode_and_reports_the_eigenfrequency() {
     // `goal_value` is the tracked eigenfrequency of the final level, i.e.
     // the reported mode (same mesh, same pencil).
     assert!((f_last / f_mode - 1.0).abs() < 1e-9, "{f_last} vs {f_mode}");
+    // An eigenfrequency history carries no S-goal fields either.
+    for it in hist {
+        assert!(
+            it.get("goal_value_complex").is_none() && it.get("estimator").is_none(),
+            "{it:#}"
+        );
+    }
     assert!(
         hist[0]["estimate"].as_f64() > hist.last().unwrap()["estimate"].as_f64(),
         "the estimate falls"
+    );
+}
+
+/// Epic #835 Phase 4: `goal = {"s_param": [1, 0]}` refines the two-port
+/// box for the off-diagonal `S21`. The report names the goal after the
+/// core, every level carries the linear magnitude and the complex pair of
+/// its `S21` and the estimator that ranked its tets (`dwr-p2`), and the
+/// last level's `S21` is the sweep's on the same (final) mesh.
+#[test]
+fn driven_s_param_goal_refines_for_the_off_diagonal_s() {
+    let dir = Scratch::new("geode-adaptive-", "s-param");
+    let mesh = two_port_box::write(&dir);
+    let adaptive = json!({"target_error": 0.01, "max_iterations": 3, "goal": {"s_param": [1, 0]}});
+    let spec = write_spec(
+        &dir,
+        "spec.json",
+        &two_port_box::spec(
+            &mesh,
+            json!({"unit": "ghz", "values": [4.0]}),
+            Some(adaptive),
+        ),
+    );
+    let v = ok_report(&run("driven", &spec));
+
+    let am = &v["adaptive_mesh"];
+    assert_eq!(am["goal"], "s21", "report: {am:#}");
+    let hist = am["history"].as_array().unwrap();
+    assert_eq!(
+        hist.len(),
+        3,
+        "an unmet target stops at max_iterations: {am:#}"
+    );
+    assert_eq!(am["stop_reason"], "max_iterations");
+    for (i, it) in hist.iter().enumerate() {
+        assert_eq!(it["estimator"], "dwr-p2", "history[{i}]: {it:#}");
+        let [re, im] = complex(&it["goal_value_complex"]);
+        let mag = f64_at(&it["goal_value"]);
+        assert!(
+            re.is_finite() && im.is_finite() && mag > 0.0,
+            "history[{i}]: {it:#}"
+        );
+        assert!(
+            ((re * re + im * im).sqrt() - mag).abs() <= 1e-12 * mag,
+            "history[{i}]: |{re} {im}i| vs goal_value {mag}"
+        );
+        // The energy estimate still rides along, and it is what the loop
+        // stops on.
+        assert!(f64_at(&it["estimate"]) > 0.01, "history[{i}]: {it:#}");
+        let last = i + 1 == hist.len();
+        assert_eq!(it["marked_fraction"].is_null(), last, "history[{i}]");
+    }
+    assert!(
+        hist.windows(2)
+            .all(|w| w[1]["n_tets"].as_u64() > w[0]["n_tets"].as_u64()),
+        "every level refines: {am:#}"
+    );
+    let n_tets = v["mesh"]["n_tets"].as_u64();
+    assert_eq!(hist.last().unwrap()["n_tets"].as_u64(), n_tets);
+    assert!(hist[0]["n_tets"].as_u64() < n_tets, "refined at least once");
+
+    // The last level is solved on the final mesh, so its S21 is the one
+    // the sweep reports, both components.
+    let last = complex(&hist.last().unwrap()["goal_value_complex"]);
+    let s21 = complex(&v["results"][0]["s"][1][0]);
+    for (a, b) in last.into_iter().zip(s21) {
+        assert!(
+            (a - b).abs() <= 1e-9,
+            "last level S21 {last:?} vs the sweep's {s21:?}"
+        );
+    }
+}
+
+/// The adaptation operators carry the bulk conduction loss the final sweep
+/// applies (`materials[].conductivity_s_m`): on a conducting two-port box
+/// the last history `S21` (both components) is the sweep's `S21`, already
+/// on the initial mesh (`max_iterations = 1`), where leaving the loss out
+/// of the adaptation differs from the sweep by O(0.4).
+#[test]
+fn driven_s_param_goal_includes_bulk_conductivity() {
+    let dir = Scratch::new("geode-adaptive-", "s-param-sigma");
+    let mesh = two_port_box::write(&dir);
+    let adaptive = json!({"target_error": 0.01, "max_iterations": 1, "goal": {"s_param": [1, 0]}});
+    let mut s = two_port_box::spec(
+        &mesh,
+        json!({"unit": "ghz", "values": [4.0]}),
+        Some(adaptive),
+    );
+    s["materials"] = json!([
+        {"physical_group": "air", "eps_r": [1.0, 0.0], "conductivity_s_m": 1.0}
+    ]);
+    let spec = write_spec(&dir, "spec.json", &s);
+    let v = ok_report(&run("driven", &spec));
+
+    let hist = v["adaptive_mesh"]["history"].as_array().unwrap();
+    let last = complex(&hist.last().unwrap()["goal_value_complex"]);
+    let s21 = complex(&v["results"][0]["s"][1][0]);
+    for (a, b) in last.into_iter().zip(s21) {
+        assert!(
+            (a - b).abs() <= 1e-9,
+            "last level S21 {last:?} vs the conducting sweep's {s21:?}"
+        );
+    }
+}
+
+/// Epic #835 Phase 4: an S goal selects one adaptation frequency of a
+/// multi-point output sweep through `adapt_frequencies`. At that frequency
+/// the last level's `S21` is the sweep's `results[k].s[1][0]`, both
+/// components. The sweep is the ordinary per-port one with the spec's
+/// excitations (not the adaptation's, which drives the input port alone):
+/// a plain solve of the exported mesh reproduces its S-matrix at every
+/// frequency.
+#[test]
+fn driven_s_param_goal_selects_one_frequency_of_a_sweep() {
+    let dir = Scratch::new("geode-adaptive-", "s-param-sweep");
+    let mesh = two_port_box::write(&dir);
+    let adaptive = json!({
+        "target_error": 0.01,
+        "max_iterations": 2,
+        "export_mesh": "final.msh",
+        "goal": {"s_param": [1, 0]},
+        "adapt_frequencies": {"unit": "ghz", "values": [4.0]},
+    });
+    let frequencies = json!({"unit": "ghz", "values": [3.0, 4.0, 5.0]});
+    let mut s = two_port_box::spec(&mesh, frequencies.clone(), Some(adaptive));
+    // Neither port keeps the default excitation: the adaptation zeroes
+    // every port but the goal's input, the final sweep keeps them all.
+    s["ports"][0]["v_inc"] = json!([0.0, 2.0]);
+    s["ports"][1]["v_inc"] = json!([3.0, 0.0]);
+    let spec = write_spec(&dir, "spec.json", &s);
+    let v = ok_report(&run("driven", &spec));
+
+    // The output sweep is the whole `frequencies` list.
+    let results = v["results"].as_array().unwrap();
+    assert_eq!(results.len(), 3, "{:#}", v["results"]);
+    let k = results
+        .iter()
+        .position(|r| (f64_at(&r["frequency_hz"]) / 4.0e9 - 1.0).abs() < 1e-12)
+        .expect("the adaptation frequency is swept");
+    let hist = v["adaptive_mesh"]["history"].as_array().unwrap();
+    assert_eq!(hist.len(), 2, "{:#}", v["adaptive_mesh"]);
+    for it in hist {
+        assert_eq!(it["estimator"], "dwr-p2", "{it:#}");
+    }
+    let last = complex(&hist.last().unwrap()["goal_value_complex"]);
+    let s21 = complex(&results[k]["s"][1][0]);
+    for (a, b) in last.into_iter().zip(s21) {
+        assert!(
+            (a - b).abs() <= 1e-9,
+            "last level S21 {last:?} vs results[{k}].s[1][0] {s21:?}"
+        );
+    }
+
+    // A plain solve of the exported mesh reproduces the S-matrix of every
+    // frequency.
+    let exported = dir.join("final.msh");
+    let plain = write_spec(
+        &dir,
+        "plain.json",
+        &two_port_box::spec(&exported, frequencies, None),
+    );
+    let w = ok_report(&run("driven", &plain));
+    assert!(w.get("adaptive_mesh").is_none());
+    assert_eq!(
+        w["mesh"]["sha256"],
+        v["adaptive_mesh"]["mesh_file"]["sha256"]
+    );
+    let other = w["results"].as_array().unwrap();
+    assert_eq!(other.len(), results.len());
+    let mut scale = 0.0_f64;
+    for (a, b) in results.iter().zip(other) {
+        for row in 0..2 {
+            for col in 0..2 {
+                let (x, y) = (complex(&a["s"][row][col]), complex(&b["s"][row][col]));
+                scale = scale.max(x[0].abs()).max(x[1].abs());
+                for (p, q) in x.into_iter().zip(y) {
+                    assert!(
+                        (p - q).abs() <= 1e-12,
+                        "S{}{} differs by {:e}",
+                        row + 1,
+                        col + 1,
+                        (p - q).abs()
+                    );
+                }
+            }
+        }
+    }
+    assert!(
+        scale > 0.1,
+        "S entries of a useful size were compared: {scale}"
     );
 }
 
@@ -281,13 +496,63 @@ fn adaptive_mesh_misuse_is_invalid_spec() {
     let base = || json!({"target_error": 0.1});
 
     let mut a = base();
-    a["goal"] = json!({"s_param": [0, 0]});
-    let m = driven(a);
-    assert!(m.contains("s_param") && m.contains("Phase 4"), "{m}");
-    let mut a = base();
     a["goal"] = json!({"z0": "port"});
     let m = driven(a);
     assert!(m.contains("z0") && m.contains("Phase 5"), "{m}");
+
+    // The S-parameter goal (Epic #835 Phase 4) on a spec that cannot
+    // deliver it. Every case is rejected before the mesh is read, so the
+    // mesh path is bogus.
+    let bogus = dir.join("does-not-exist.msh");
+    let port = |group: &str| json!({"physical_group": group, "e_hat": [0.0, 1.0, 0.0], "resistance_ohm": 50.0});
+    // `n_ports` lumped ports on the single-port driven spec, refined for
+    // `s_param: [1, 0]`.
+    let s_goal = |n_ports: usize| {
+        let mut v = driven_spec(
+            &bogus,
+            Some(json!({"target_error": 0.1, "goal": {"s_param": [1, 0]}})),
+        );
+        v["ports"] = Value::Array([port("port"), port("far")][..n_ports].to_vec());
+        v
+    };
+
+    // A non-driven analysis.
+    let e = eigen_spec(
+        &bogus,
+        Some(json!({"target_error": 0.1, "goal": {"s_param": [0, 0]}})),
+    );
+    let m = invalid_spec(&run("eigen", &write_spec(&dir, "e.json", &e)));
+    assert!(
+        m.contains("s_param") && m.contains("`driven`") && m.contains("`eigen`"),
+        "{m}"
+    );
+    // An index outside the lumped-port array.
+    let m = invalid_spec(&run("driven", &write_spec(&dir, "d.json", &s_goal(1))));
+    assert!(
+        m.contains("s_param")
+            && m.contains("[1, 0]")
+            && m.contains("`ports`")
+            && m.contains("number of lumped ports (1)"),
+        "{m}"
+    );
+    let m = invalid_spec(&run("driven", &write_spec(&dir, "d.json", &s_goal(0))));
+    assert!(m.contains("number of lumped ports (0)"), "{m}");
+    // Several effective adaptation frequencies: the output sweep (a
+    // `start` / `stop` / `count` one here) without `adapt_frequencies` ...
+    let mut v = s_goal(2);
+    v["frequencies"] = json!({"unit": "ghz", "start": 3.0, "stop": 5.0, "count": 3});
+    let m = invalid_spec(&run("driven", &write_spec(&dir, "d.json", &v)));
+    assert!(m.contains("adapt_frequencies"), "{m}");
+    // ... and a multi-point `adapt_frequencies`.
+    v["adaptive_mesh"]["adapt_frequencies"] = json!({"unit": "ghz", "values": [4.0, 5.0]});
+    let m = invalid_spec(&run("driven", &write_spec(&dir, "d.json", &v)));
+    assert!(m.contains("adapt_frequencies"), "{m}");
+    // An unsupported port kind: the adaptive loop takes lumped ports only.
+    let mut v = s_goal(1);
+    v["adaptive_mesh"]["goal"] = json!({"s_param": [0, 0]});
+    v["wave_ports"] = json!([{"physical_group": "far"}]);
+    let m = invalid_spec(&run("driven", &write_spec(&dir, "d.json", &v)));
+    assert!(m.contains("wave_ports"), "{m}");
     let mut a = base();
     a["goal"] = json!("eigenfrequency");
     assert!(driven(a).contains("eigenfrequency"));
