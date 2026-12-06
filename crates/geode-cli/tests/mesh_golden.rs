@@ -149,7 +149,7 @@ fn missing_gmsh_is_a_clear_actionable_error() {
 #[test]
 fn hung_gmsh_times_out_with_gmsh_failed() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = Scratch::new("geode-mesh-", "gmsh-timeout");
+    let dir = Scratch::new_in("geode-mesh-", "gmsh-timeout", env!("CARGO_TARGET_TMPDIR"));
     let layout = dir.join("layout.json");
     write_json(&layout, &tiny_layout());
     let mesh = dir.join("m.msh");
@@ -242,7 +242,7 @@ fn invalid_layouts_fail_before_gmsh_with_codes() {
 #[cfg(unix)]
 fn geo_script_of(layout: &Path, analysis: &str, tag: &str) -> String {
     use std::os::unix::fs::PermissionsExt;
-    let dir = Scratch::new("geode-mesh-", tag);
+    let dir = Scratch::new_in("geode-mesh-", tag, env!("CARGO_TARGET_TMPDIR"));
     let mesh = dir.join("m.msh");
     let stub = dir.join("fake-gmsh");
     std::fs::write(
@@ -1312,7 +1312,7 @@ fn ihp_inductor_flow_records_the_dof_and_never_passes_a_failed_step() {
         );
         return;
     }
-    let dir = Scratch::new("geode-mesh-", "ihp-flow");
+    let dir = Scratch::new_in("geode-mesh-", "ihp-flow", env!("CARGO_TARGET_TMPDIR"));
     let stub = |name: &str, body: &str| {
         let path = dir.join(name);
         std::fs::write(&path, format!("#!/usr/bin/env python3\n{body}")).unwrap();
