@@ -3407,7 +3407,9 @@ the IHP run in `scripts/ihp-inductor/`). What is read:
   conductor).
 - Refused by name rather than misread: `Variables` / `DerivedLayers` /
   `Tables`, `Reference`-relative positioning, `Resistor` materials, drawn
-  `Type="dielectric"` layers and a `LengthUnit` other than microns.
+  `Type="dielectric"` layers, bounded dielectrics (`Boundary` /
+  `BoundaryDatatype`, which GEODE would otherwise fill across the whole
+  domain) and a `LengthUnit` other than microns.
 
 `geode mesh layout.json --stackup stackup.xml` fills what the layout omits
 from it (values the layout states win): `dielectrics` when absent or empty,

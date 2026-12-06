@@ -10,7 +10,12 @@ IHP example layout:
 generated mesh, `mesh.n_dofs` of the `geode check` report (`dof.txt`,
 `summary.json`). It exits 0 only when every step succeeded and a positive
 DOF count was read; `dof.txt` and the `ok` summary are written on that path
-alone, so a failed or skipped step is never a pass.
+alone, so a failed or skipped step is never a pass. Each run first removes
+the previous run's generated files from `--out` (`layout.json`, `dof.txt`,
+reports, logs), so a rerun in the same directory never reuses them. The
+summary names the IHP repository chain only when the input matches the pinned
+sha256; any other `--gds` records its own path and hash. Tests:
+`python3 scripts/ihp-inductor/test_run_flow.py` (needs `klayout`).
 
 ## Inputs
 

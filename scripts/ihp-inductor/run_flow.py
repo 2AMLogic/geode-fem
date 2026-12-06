@@ -222,6 +222,22 @@ def bbox_um(layout):
     return [min(xs), min(ys), max(xs), max(ys)] if xs else None
 
 
+# What one attempt generates under `--out`. They are removed when the next
+# attempt starts, so a file read or left behind is always this run's: a
+# failed run never sits next to a previous run's `dof.txt` or layout.
+# (`tools/` is a download cache and the GDS is hash-checked on every run.)
+GENERATED = (
+    "layout.json", "inductor.msh", "spec.json", "mesh_report.json",
+    "check_report.json", "summary.json", "commands.txt", "dof.txt",
+)
+
+
+def clear_previous_attempt(out):
+    for name in GENERATED:
+        (out / name).unlink(missing_ok=True)
+    shutil.rmtree(out / "logs", ignore_errors=True)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default=str(HERE / "out"), help="output directory")
@@ -238,6 +254,7 @@ def main(argv=None):
 
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    clear_previous_attempt(out)
     flow = Flow(out)
     summary = {"schema": "geode.ihp-inductor-flow/1", "status": "failed"}
     try:
@@ -258,7 +275,9 @@ def main(argv=None):
         )
         doc = json.loads(layout.read_text())
         conductors = [c["name"] for c in doc["conductors"]]
-        if args.cell not in (doc.get("description") or "") or not conductors:
+        # The converter writes "<cell> flattened from <gds> by ..."; compare
+        # the whole cell name, not a substring of the description.
+        if (doc.get("description") or "").split(" flattened from ", 1)[0] != args.cell or not conductors:
             raise Fail(f"{layout} does not describe cell {args.cell} with conductors: {conductors}")
         flow.run(
             "mesh",
@@ -273,15 +292,17 @@ def main(argv=None):
         if check.get("status") != "ok" or not isinstance(dof, int) or dof <= 0 or dof != m.get("n_edges"):
             raise Fail(f"{check_report} reports no edge DOF count: status {check.get('status')!r}, mesh {m}")
         meshed = json.loads(mesh_report.read_text())["mesh"]
+        gds_info = {"source": source, "sha256": sha256_of(gds), "top_cell": args.cell}
+        if gds_info["sha256"] == GDS_SHA256:
+            # Only the pinned file is the IHP example; a custom input
+            # records just where it came from and its verified hash.
+            gds_info.update(
+                repo_chain=f"{IHP_REPO}@{IHP_REV}:{GDS_SUBMODULE} -> {GDS_REPO}@{GDS_REV}",
+                path=GDS_PATH,
+            )
         summary.update(
             status="ok",
-            gds={
-                "source": source,
-                "repo_chain": f"{IHP_REPO}@{IHP_REV}:{GDS_SUBMODULE} -> {GDS_REPO}@{GDS_REV}",
-                "path": GDS_PATH,
-                "sha256": args.sha256,
-                "top_cell": args.cell,
-            },
+            gds=gds_info,
             tools={"klayout": klayout_version, "gmsh": gmsh_version, "geode": geode_version},
             source_commit=os.environ.get("RS_SOURCE_COMMIT") or None,
             synthetic_head=os.environ.get("RS_SYNTHETIC_HEAD") == "1",

@@ -557,6 +557,19 @@ pub fn parse(xml: &str) -> Result<Stackup, StackupError> {
     let mut cursor = 0.0;
     for t in list.iter().rev() {
         let name = required(t, "Name")?.to_owned();
+        // A bounded dielectric covers a finite GDS footprint; this reader
+        // builds every dielectric as a full-domain slab, which would put
+        // the material outside the footprint too.
+        for attr in ["Boundary", "BoundaryDatatype"] {
+            if let Some(v) = t.attrs.get(attr) {
+                return Err(StackupError::Unsupported {
+                    element: t.name.clone(),
+                    feature: format!(
+                        "bounded dielectric ({attr}={v:?}; dielectrics are full-domain slabs)"
+                    ),
+                });
+            }
+        }
         let material = required(t, "Material")?;
         let Some(m) = lookup(&materials, material) else {
             return Err(StackupError::UnknownMaterial {
@@ -1255,6 +1268,22 @@ mod tests {
                 ),
                 "Material",
                 "Resistor",
+            ),
+            (
+                doc(
+                    &materials(""),
+                    "<Dielectrics><Dielectric Name=\"d\" Material=\"ox\" Thickness=\"1\" Boundary=\"8\"/></Dielectrics><Layers/>",
+                ),
+                "Dielectric",
+                "bounded dielectric",
+            ),
+            (
+                doc(
+                    &materials(""),
+                    "<Dielectrics><Dielectric Name=\"d\" Material=\"ox\" Thickness=\"1\" Boundary=\"8\" BoundaryDatatype=\"0\"/></Dielectrics><Layers/>",
+                ),
+                "Dielectric",
+                "bounded dielectric",
             ),
             (
                 with_layers(
