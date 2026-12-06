@@ -82,6 +82,19 @@ pub struct PointSample {
 
 type V3 = [f64; 3];
 
+/// Signed volume of the tet `(a, b, c, d)` in the `((b−a)×(c−a))·(d−a)/6`
+/// evaluation order.
+///
+/// [`tet_signed_volume`] evaluates `(p1−p0)·((p2−p0)×(p3−p0))/6`; passing the
+/// even cyclic permutation `[a, d, b, c]` forms the `(b−a)×(c−a)` cross
+/// product first and dots it with `d−a`, keeping the module's floating-point
+/// rounding bit-identical to the pre-consolidation helper (including near-zero
+/// barycentric coordinates on sliver-tet edges).
+#[inline]
+fn sample_tet_volume(p: &[V3; 4]) -> f64 {
+    tet_signed_volume(&[p[0], p[3], p[1], p[2]])
+}
+
 /// Split the triangular prism `p[0..3]` (bottom) / `p[3..6]` (top, `p[3+i]`
 /// above `p[i]`) into three tets with consistent quad-face diagonals.
 fn prism_to_tets(p: [V3; 6]) -> [[V3; 4]; 3] {
@@ -164,7 +177,7 @@ fn tet_box_overlap_volume(tet: [V3; 4], cell: &Aabb) -> f64 {
             }
         }
     }
-    cur.iter().map(|t| tet_signed_volume(t).abs()).sum()
+    cur.iter().map(|t| sample_tet_volume(t).abs()).sum()
 }
 
 // -------------------------------------------------------------- accelerator
@@ -299,7 +312,7 @@ fn for_each_cell_overlap(
         }
         let coords = tet_coords(mesh, t);
         let w = if (0..3).all(|d| tl[d] >= cell.min[d] && th[d] <= cell.max[d]) {
-            tet_signed_volume(&coords).abs()
+            sample_tet_volume(&coords).abs()
         } else {
             tet_box_overlap_volume(coords, cell)
         };
@@ -542,16 +555,16 @@ pub fn sample_points(mesh: &TetMesh, phi: &[f64], points: &[[f64; 3]]) -> Vec<Op
             for ti in grid.candidates(p, p) {
                 let t = &mesh.tets[ti as usize];
                 let c = tet_coords(mesh, t);
-                let vol = tet_signed_volume(&c);
+                let vol = sample_tet_volume(&c);
                 if vol == 0.0 {
                     continue;
                 }
                 // λ_i = vol(tet with vertex i replaced by p) / vol.
                 let lam = [
-                    tet_signed_volume(&[p, c[1], c[2], c[3]]) / vol,
-                    tet_signed_volume(&[c[0], p, c[2], c[3]]) / vol,
-                    tet_signed_volume(&[c[0], c[1], p, c[3]]) / vol,
-                    tet_signed_volume(&[c[0], c[1], c[2], p]) / vol,
+                    sample_tet_volume(&[p, c[1], c[2], c[3]]) / vol,
+                    sample_tet_volume(&[c[0], p, c[2], c[3]]) / vol,
+                    sample_tet_volume(&[c[0], c[1], p, c[3]]) / vol,
+                    sample_tet_volume(&[c[0], c[1], c[2], p]) / vol,
                 ];
                 if lam.iter().all(|&l| l >= -BARY_TOL) {
                     let value = (0..4).map(|i| lam[i] * phi[t[i] as usize]).sum();
@@ -581,7 +594,7 @@ mod tests {
 
     fn tet_vol(mesh: &TetMesh, t: usize) -> f64 {
         let c = tet_coords(mesh, &mesh.tets[t]);
-        tet_signed_volume(&c).abs()
+        sample_tet_volume(&c).abs()
     }
 
     /// `m³` boxes tiling `[0, side]³` (deliberately not aligned with the mesh).
@@ -610,7 +623,7 @@ mod tests {
             [0.2, 1.0, 0.1],
             [0.1, 0.3, 1.0],
         ];
-        let full = tet_signed_volume(&tet).abs();
+        let full = sample_tet_volume(&tet).abs();
         // Every vertex-split case: offsets between sorted x coordinates.
         for off in [-0.5, 0.05, 0.15, 0.5, 1.5] {
             let mut lo = Vec::new();
@@ -620,7 +633,7 @@ mod tests {
             let v: f64 = lo
                 .iter()
                 .chain(hi.iter())
-                .map(|t| tet_signed_volume(t).abs())
+                .map(|t| sample_tet_volume(t).abs())
                 .sum();
             assert!((v - full).abs() < 1e-14, "off={off}: {v} vs {full}");
         }
@@ -810,5 +823,59 @@ mod tests {
             avg_change < max_change,
             "cell-average change {avg_change} should be below per-tet max change {max_change}"
         );
+    }
+
+    #[test]
+    fn edge_midpoint_of_sliver_tet_is_located() {
+        let mesh = TetMesh {
+            nodes: vec![
+                [0.0; 3],
+                [0.9, 0.6, 0.5],
+                [0.6, 0.9, 0.3],
+                [1.5, 1.5, 0.8000001],
+            ],
+            tets: vec![[0, 1, 2, 3]],
+            ..Default::default()
+        };
+        let p = mesh.nodes[3].map(|x| x * 0.5);
+        let located = sample_points(&mesh, &[0.0; 4], &[p])[0].map(|s| s.tet);
+        assert_eq!(located, Some(0));
+
+        let phi = linear_phi(&mesh);
+        let s = sample_points(&mesh, &phi, &[p])[0].expect("edge midpoint must locate in tet 0");
+        assert_eq!(s.tet, 0);
+        // Sliver tet thickness is 1e-7, so barycentric rounding is O(1e-9).
+        assert!(
+            (s.phi - dot(A, p)).abs() < 1e-8,
+            "phi={} expected={}",
+            s.phi,
+            dot(A, p)
+        );
+    }
+
+    #[test]
+    fn evaluation_order_matches_original_triple_product_bits() {
+        let tet = [[0.0; 3], [1.0, 0.1, 0.1], [0.1, 1.0, 0.2], [0.1, 0.3, 1.0]];
+        let expected = crate::vec3::dot3(
+            crate::vec3::cross3(
+                crate::vec3::sub3(tet[1], tet[0]),
+                crate::vec3::sub3(tet[2], tet[0]),
+            ),
+            crate::vec3::sub3(tet[3], tet[0]),
+        ) / 6.0;
+        assert_eq!(sample_tet_volume(&tet).to_bits(), expected.to_bits());
+
+        let mesh = TetMesh {
+            nodes: tet.to_vec(),
+            tets: vec![[0, 1, 2, 3]],
+            ..Default::default()
+        };
+        let cell = Aabb {
+            min: [-1.0; 3],
+            max: [2.0; 3],
+        };
+        let avg = sample_cell_average(&mesh, &[[0.0; 3]], &[cell])[0];
+        assert_eq!(avg.volume_covered.to_bits(), expected.abs().to_bits());
+        assert_eq!(avg.volume_covered.to_bits(), 0x3fc3_bbbb_bbbb_bbbc);
     }
 }
