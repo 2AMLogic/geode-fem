@@ -126,6 +126,14 @@ pub struct DielectricLayer {
     /// (default vacuum `[1, 0]`).
     #[serde(default = "vacuum")]
     pub eps_r: [f64; 2],
+    /// Volumetric electrical conductivity σ in S/m (`> 0`), e.g. a
+    /// semiconductor substrate (additive in v1, issue #1288). Omit (or
+    /// `null`) for an insulator. The driven starter spec passes it to the
+    /// slab's material (`materials[].conductivity_s_m`); the static and
+    /// eigen analyses have no conduction term and leave it out, as they
+    /// do the imaginary part of `eps_r`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conductivity_s_m: Option<f64>,
 }
 
 fn vacuum() -> [f64; 2] {
@@ -1261,6 +1269,9 @@ impl Layout {
                     d.name
                 ));
             }
+            if let Some(s) = d.conductivity_s_m {
+                positive(&format!("dielectrics[{}].conductivity_s_m", d.name), s)?;
+            }
         }
         let z_min = self.dielectrics[0].z_bottom;
         let mut z = z_min;
@@ -1856,6 +1867,24 @@ mod tests {
                     .unwrap_err()
                     .contains("conductivity_s_m")
             );
+        }
+    }
+
+    /// A slab's `conductivity_s_m` (issue #1288: a semiconductor
+    /// substrate) is optional, must be `> 0`, and is written only when set.
+    #[test]
+    fn slab_conductivity_is_optional_validated_and_serialised() {
+        let mut l = two_pad_layout();
+        assert!(l.dielectrics.iter().all(|d| d.conductivity_s_m.is_none()));
+        l.dielectrics[0].conductivity_s_m = Some(2.0);
+        assert!(l.clone().resolve().is_ok());
+        let json = serde_json::to_value(&l).unwrap();
+        assert_eq!(json["dielectrics"][0]["conductivity_s_m"], 2.0);
+        assert!(json["dielectrics"][1].get("conductivity_s_m").is_none());
+        for bad in [0.0, -1.0, f64::NAN] {
+            l.dielectrics[0].conductivity_s_m = Some(bad);
+            let e = l.clone().resolve().unwrap_err();
+            assert!(e.contains("dielectrics[substrate].conductivity_s_m"), "{e}");
         }
     }
 
