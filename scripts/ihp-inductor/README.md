@@ -68,12 +68,30 @@ first attempt, `rs-20261206T080704Z-d5f37437`, failed on exactly that).
 
 ## Result
 
-Recorded here from the Spot run; see `summary.json`, `commands.txt` and the
-two reports it collects.
+Spot `repo-script` job `rs-20261206T081216Z-f01f70b2-s00` (2026-12-06,
+08:12:54–08:17:59 UTC): one `c7i.4xlarge` Spot instance on the sim image
+`ami-09c14f55df4958cbd`, script wall 284 s, exit 0, no retry. It ran the
+tree of commit `f01f70b2`; the `geode` reports carry the job's own
+synthetic commit as `git_sha`, and `summary.json` records
+`source_commit` beside it.
 
-| Run | Where | Mesh (nodes / tets / tagged triangles) | GEODE DOF |
-|---|---|---|---|
-| Spot job | | | |
+| | |
+|---|---|
+| Tools | KLayout 0.30.12 (the image), Gmsh `4.15.2-nox` (the pinned SDK), `geode` 0.9.0 built in the job (`cargo build --release -p geode-cli -j 8`) |
+| Layout | conductors `Metal1`, `TopMetal1`, `TopVia2`, `TopMetal2`; footprint −42…130 µm in x and y (the 172 µm ground frame) |
+| Mesh | 27,648 nodes / 151,936 tets / 12,828 tagged triangles, sha256 `be0fe2439eb49e142a3ee7f626d5c51876881d400714085db06097ac86a42b29` |
+| `geode check` | `status: ok`, `mesh.n_edges = mesh.n_dofs = 186002`, `element_order: 1` |
+| **GEODE DOF** | **186,002** |
+
+Physical groups of the mesh report: `substrate` 30,174 tets, `epi`
+23,420, `oxide` 67,650, `passivation` 12,441, `air` 18,251; `Metal1`
+(PEC shell, 5,720 triangles), `ind` (PEC shell: TopMetal2 + TopVia2 +
+TopMetal1 on one net, 3,872 triangles), `outer_boundary` (3,236). The
+starter spec is the capacitance one: terminal `ind`, ground
+`outer_boundary` and `Metal1`.
+
+The same flow on a worker with the same Gmsh build reproduces the mesh
+byte for byte (same sha256) and the count; Gmsh 4.13.1 gives 185,996.
 
 The three commands of the flow, as `commands.txt` records them (paths
 abbreviated):
