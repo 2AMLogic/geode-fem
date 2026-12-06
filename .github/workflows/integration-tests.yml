@@ -174,6 +174,7 @@ jobs:
               --test hybrid_port_lossy \
               --test hybrid_port_microstrip \
               --test hybrid_port_modes \
+              --test hybrid_port_modes_p2 \
               --test hybrid_port_phase5 \
               --test hybrid_strip_line \
               --test hybrid_wave_port \
@@ -331,6 +332,7 @@ jobs:
               --test hybrid_port_lossy \
               --test hybrid_port_microstrip \
               --test hybrid_port_modes \
+              --test hybrid_port_modes_p2 \
               --test hybrid_port_phase5 \
               --test hybrid_strip_line \
               --test hybrid_wave_port \
@@ -744,10 +746,17 @@ jobs:
     # `cfg_attr(debug_assertions, ignore)`, already run in core-tests-a/-b'
     # release default tier.) A separate job, so its build and run time do
     # not push core-tests-a/-b toward their 45-min bound. What stays out, and why,
-    # is in scripts/ci-test-coverage-ignored-allowlist.txt.
+    # is in scripts/ci-test-coverage-ignored-allowlist.txt. Issue #1911:
+    # this job's totals measured from the Actions jobs API span 25-32 min
+    # across the three neighboring passing runs of 2026-12-06, and the
+    # 45-min bound cancelled a slower runner at 45m16s with every completed
+    # test ok: build 10m57s, heavy tier 27m37s (wave_port_p2 860 s,
+    # transmon_diffopt 326 s, each over twice its fastest time on those
+    # runs), and the transmon step 6m19s in (about 6-9 min on those
+    # runs); raised to 60.
     name: cargo test -p geode-core --release (--ignored tiers, linux)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: short

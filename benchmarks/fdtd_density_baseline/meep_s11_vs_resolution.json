@@ -262,8 +262,13 @@
       "benchmarks/patch_antenna_conformal/geometry/rbD_L1_copper_38_sm45.json": "1454c7c750dbc78ff6626b35754f4183d08bb163d45a0d259e19a21e7d38156c"
     },
     "headline_dump": "benchmarks/patch_antenna_conformal/geometry/rbD_L1_copper_38_sm45.json",
-    "blocker": "Harness v2 builds a Yee-aligned rectangular patch from patch_w/patch_l/probe_inset. The dumps hold free-form outlines (32 outline + 4 corner + 2 feed DOFs), so loading one needs a polygon-to-Yee-sheet loader and a re-verified harness. Both are out of scope for #1088 as curated, and the R5 run would take about 18 h (52,858 s at the initial geometry).",
-    "no_new_aws_spend": true
+    "blocker": "Harness v3 (#1427) loads the dumps. Its first live audit on the headline dump (#1428) stops before stepping: the per-column Ey check reports the neighbouring column's sheet, a false alarm in the audit (#1895), and the harness refuses to step while the audit has errors. After that fix R2.5 needs about 2 h and R5 about 15 h on 32 cores with 134 GiB, and the Spot batch fleet has no profile that can host them.",
+    "first_live_checks": {
+      "records": "meep_runs/v3/",
+      "job": "rs-20261206T092606Z-e0aa72e6 (heavy profile, two Spot m7i.4xlarge)",
+      "spend_usd_upper_bound": 1.0
+    },
+    "no_new_aws_spend": false
   },
   "cost_to_accuracy": {
     "reference": {
@@ -353,9 +358,10 @@
   },
   "aws_spend": {
     "this_increment_usd": 0.0,
-    "cumulative_conservative_estimate_usd": 55.7,
+    "fleet_live_checks_usd_upper_bound": 1.0,
+    "cumulative_conservative_estimate_usd": 56.7,
     "cap_usd": 250,
-    "note": "Estimate at the table rate from #1153, not an AWS bill. No instance was launched here."
+    "note": "Estimate at the table rate from #1153, not an AWS bill. The index increment launched no instance; the bound on the #1428 live-check jobs is added to the cumulative figure."
   },
   "verdict": {
     "forward_solve_only": true,
