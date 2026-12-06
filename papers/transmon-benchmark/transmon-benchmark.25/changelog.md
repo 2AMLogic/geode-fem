@@ -11,4 +11,4 @@ Already in `.24`, so not changed: the precision argument is already qualified ("
 
 No number, claim, title, author, affiliation, reference or DOI changed; no computation run.
 
-Not built here: this host has no TeX toolchain, so `main.pdf` is absent from this directory. Build with `papers/build.sh` before the Zenodo re-upload.
+Built: `main.pdf` (21 pages, as `.24`) comes from `papers/build-spot-job.sh` on the Spot batch fleet, with TeX Live 2026 (pdfTeX 1.40.29, LaTeX 2026-11-01) and cm-super, job `rs-20261206T074702Z-a4f4f137`. In the same job the `.24` sources rebuilt to pages that render identically in grayscale, at 100 dpi, to the committed `.24/main.pdf`, and BibTeX reproduced the committed `main.bbl` byte for byte. A word-level diff of the extracted text against `.24` shows no wording change beyond the items above.

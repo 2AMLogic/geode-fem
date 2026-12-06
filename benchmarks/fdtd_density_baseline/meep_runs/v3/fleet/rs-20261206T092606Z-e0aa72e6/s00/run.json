@@ -1,0 +1,24 @@
+{
+  "kind": "repo-script",
+  "repo": "2AMLogic/geode-fem",
+  "commit": "e0aa72e68adb297b67d060feac211ce5b287bd3a",
+  "script": "benchmarks/fdtd_density_baseline/meep_runs/v3/run_v3_fleet.sh",
+  "shard": "s00",
+  "exit_code": 1,
+  "requirements_exit_code": 0,
+  "started_at": "2026-12-06T09:27:26Z",
+  "wall_seconds": 28,
+  "instance_type": "m7i.4xlarge",
+  "image_id": "ami-08688417b66e0c74d",
+  "retry_count": null,
+  "input_sha256": {
+    "source_tarball": "ab6c67fa33affb9d21ec6e85fa7b5c93fc2af991e7ad0a59c0d6066d9bbc0afe",
+    "runner": "6649ba4d3bec681d36e9a98304171ef99f1f097772dbac54bb91949b50ca5565"
+  },
+  "outputs": {
+    "found": [
+      "benchmarks/fdtd_density_baseline/meep_runs/v3"
+    ],
+    "missing": []
+  }
+}
