@@ -494,6 +494,64 @@ pub fn n_dof_2d_p2_lagrange(mesh: &TriMesh) -> usize {
     mesh.n_nodes() + mesh.edges().len()
 }
 
+/// Global DOFs of one triangle in the p=2 layouts of
+/// [`assemble_hybrid_blocks_p2`]: its vertices in ascending node order (the
+/// triple every p=2 kernel is built on), the 8 transverse DOFs in the local
+/// order of [`tri_nedelec2_local`] (`W`, `Q` per edge of
+/// [`TRI_LOCAL_EDGES`], then the two bubbles) and the 6 longitudinal DOFs
+/// in the local order of [`tri_p2_local`] (the vertices, then the edge
+/// midpoints).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct P2TriDofs {
+    /// The triangle's vertices, ascending.
+    pub(super) verts: [u32; 3],
+    /// Transverse DOFs `[W₀, Q₀, W₁, Q₁, W₂, Q₂, I₀, I₁]`.
+    pub(super) t: [usize; 8],
+    /// Longitudinal DOFs `[v0, v1, v2, e0, e1, e2]`.
+    pub(super) z: [usize; 6],
+}
+
+/// The [`P2TriDofs`] of every triangle, in mesh order: the local → global
+/// map of [`assemble_hybrid_blocks_p2`] and of every per-triangle p=2
+/// kernel scatter (the ε″ masses of
+/// [`super::lossy_port_modes::assemble_lossy_hybrid_pencil_p2`]).
+///
+/// # Panics
+///
+/// Panics if an edge of a triangle is missing from [`TriMesh::edges`].
+pub(super) fn p2_tri_dofs(mesh: &TriMesh) -> Vec<P2TriDofs> {
+    let edges = mesh.edges();
+    let n_edges = edges.len();
+    let n_nodes = mesh.n_nodes();
+    mesh.tris
+        .iter()
+        .enumerate()
+        .map(|(t, tri)| {
+            let mut verts = *tri;
+            verts.sort_unstable();
+            let mut dofs = P2TriDofs {
+                verts,
+                t: [0; 8],
+                z: [0; 6],
+            };
+            for (p, &node) in verts.iter().enumerate() {
+                dofs.z[p] = node as usize;
+            }
+            for (k, (a, b)) in [(0usize, 1usize), (0, 2), (1, 2)].into_iter().enumerate() {
+                let e = edges
+                    .binary_search(&[verts[a], verts[b]])
+                    .expect("an edge of a triangle is in the mesh edge table");
+                dofs.t[2 * k] = 2 * e;
+                dofs.t[2 * k + 1] = 2 * e + 1;
+                dofs.z[3 + k] = n_nodes + e;
+            }
+            dofs.t[6] = 2 * n_edges + 2 * t;
+            dofs.t[7] = 2 * n_edges + 2 * t + 1;
+            dofs
+        })
+        .collect()
+}
+
 /// Assemble the full-mesh blocks [`HybridBlocks`] of the **p=2** hybrid
 /// face pencil for per-triangle `eps_r` (module docs, "The p=2 face
 /// pencil"): Nédélec-2 transverse + P2-Lagrange longitudinal, the matched
@@ -519,9 +577,6 @@ pub fn assemble_hybrid_blocks_p2(
         eps_r.len(),
         mesh.n_tris()
     );
-    let edges = mesh.edges();
-    let n_edges = edges.len();
-    let n_nodes = mesh.n_nodes();
     let n_t = n_dof_2d_nedelec2(mesh);
     let n_z = n_dof_2d_p2_lagrange(mesh);
     let n_tris = mesh.n_tris();
@@ -533,30 +588,12 @@ pub fn assemble_hybrid_blocks_p2(
     let mut te_tr = Vec::with_capacity(36 * n_tris);
     let mut t1_tr = Vec::with_capacity(36 * n_tris);
 
-    for (t, tri) in mesh.tris.iter().enumerate() {
-        let mut s = *tri;
-        s.sort_unstable();
-        let coords = s.map(|n| mesh.nodes[n as usize]);
+    for (dofs, &eps) in p2_tri_dofs(mesh).into_iter().zip(eps_r) {
+        let coords = dofs.verts.map(|n| mesh.nodes[n as usize]);
         let (k_loc, m_loc, _signed) = tri_nedelec2_local(&coords);
         let (s_loc, t_loc, _) = tri_p2_local(&coords);
         let g_loc = tri_nedelec2_p2_coupling_local(&coords);
-        let eps = eps_r[t];
-
-        let mut dofs_t = [0usize; 8];
-        let mut dofs_z = [0usize; 6];
-        for (p, &node) in s.iter().enumerate() {
-            dofs_z[p] = node as usize;
-        }
-        for (k, (a, b)) in [(0usize, 1usize), (0, 2), (1, 2)].into_iter().enumerate() {
-            let e = edges
-                .binary_search(&[s[a], s[b]])
-                .expect("an edge of a triangle is in the mesh edge table");
-            dofs_t[2 * k] = 2 * e;
-            dofs_t[2 * k + 1] = 2 * e + 1;
-            dofs_z[3 + k] = n_nodes + e;
-        }
-        dofs_t[6] = 2 * n_edges + 2 * t;
-        dofs_t[7] = 2 * n_edges + 2 * t + 1;
+        let (dofs_t, dofs_z) = (&dofs.t, &dofs.z);
 
         for i in 0..8 {
             for j in 0..8 {
