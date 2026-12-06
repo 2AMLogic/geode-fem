@@ -216,8 +216,11 @@ const EXAMPLES: &[(&str, Option<&str>, Input)] = &[
 mod cli_support;
 #[path = "support/gmsh.rs"]
 mod gmsh;
+#[path = "support/scratch.rs"]
+mod scratch_support;
 use cli_support::{geode, manifest_dir};
 use gmsh::gmsh_or_skip;
+use scratch_support::Scratch;
 
 fn examples() -> PathBuf {
     manifest_dir().join("examples")
@@ -239,14 +242,6 @@ fn ok(out: Output, what: &str) -> Value {
 
 fn s(p: &Path) -> &str {
     p.to_str().unwrap()
-}
-
-/// Fresh scratch dir for one test.
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("cookbook-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
 }
 
 fn schema_validator(kind: &str) -> jsonschema::Validator {
@@ -437,7 +432,7 @@ fn every_cookbook_layout_meshes_to_a_checked_starter_spec() {
         return;
     }
     let (spec_schema, report_schema) = (schema_validator("spec"), schema_validator("report"));
-    let dir = scratch("layouts");
+    let dir = Scratch::new("geode-cookbook-", "layouts");
     for (path, _, input) in EXAMPLES {
         let Input::Layout(analysis) = *input else {
             continue;

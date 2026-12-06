@@ -67,6 +67,7 @@ use geode_core::driven::floquet::FloquetCell;
 use geode_core::driven::floquet_sensitivity::{
     FloquetDesign, FloquetGeometry, FloquetSensitivityOptions, floquet_edge_gamma_vjp,
 };
+use geode_core::elements::ElementOrder;
 use geode_core::mesh::TetMesh;
 use geode_core::shape::floquet_element::{
     ElementGeometry, FloquetElementParam, StackLayer, StandardMaterial,
@@ -74,7 +75,7 @@ use geode_core::shape::floquet_element::{
 use geode_core::shape::min_tet_volume_ratio;
 use geode_optimize::{Epigraph, EvalError, Evaluation, MinMaxPoints, Objective};
 
-use super::tcda_baseline::{BaselineParams, BaselineParts, ScanGrid, build_parts};
+use super::tcda_baseline::{BaselineParams, BaselineParts, ScanGrid, build_parts_ordered};
 
 /// Speed of light in mm/ns, i.e. mm · GHz.
 const C_MM_GHZ: f64 = 299.792_458;
@@ -176,6 +177,24 @@ impl TcdaDesign {
         z_ref: f64,
         grid: &ScanGrid,
     ) -> Result<Self, String> {
+        Self::new_at_order(p, scale, spec, z_ref, grid, ElementOrder::P1)
+    }
+
+    /// [`Self::new`] with the cell's H(curl) space at `order` (issue
+    /// #1581): the PEC mask, and so the assembled cell, follow the order.
+    /// `ElementOrder::P1` is [`Self::new`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::new`].
+    pub fn new_at_order(
+        p: &BaselineParams,
+        scale: f64,
+        spec: ParamSpec,
+        z_ref: f64,
+        grid: &ScanGrid,
+        order: ElementOrder,
+    ) -> Result<Self, String> {
         let ParamSpec {
             layers,
             n_edge,
@@ -195,7 +214,7 @@ impl TcdaDesign {
         if points.is_empty() {
             return Err("the scan grid is empty".into());
         }
-        let parts = build_parts(p, scale);
+        let parts = build_parts_ordered(p, scale, order);
         let g = parts.geom;
         let n_layers = layers.len();
         let param = FloquetElementParam::new(
@@ -241,6 +260,11 @@ impl TcdaDesign {
     /// The baseline parts the driver morphs.
     pub fn parts(&self) -> &BaselineParts {
         &self.parts
+    }
+
+    /// The element order the cell is assembled at.
+    pub fn order(&self) -> ElementOrder {
+        self.parts.order
     }
 
     /// The grid, in driver index order.

@@ -1,9 +1,19 @@
-//! The **share-free** TM cutoff of a p=2 wave port's guide section (issue
-//! #955, option 3), and the TM guard it supports. An **honest negative**:
-//! measured, it does not recover single-mode band safely. Opt-in; nothing
-//! in the crate or the CLI calls it.
+//! Two **opt-in** computations on the guide section of a p=2 wave port
+//! (issue #955). Nothing in the crate or the CLI calls either, and the
+//! interim margin law ([`tm_guard_margin`](super::tm_guard_margin), issue
+//! #905) stays the default.
 //!
-//! # The quantity
+//! - The **share-free** TM cutoff (option 3) and the guard it supports: an
+//!   **honest negative**. Measured, it does not recover single-mode band
+//!   safely ([`share_free_tm_cutoff`],
+//!   [`PortFaceProjection::guide_tm_guard`]).
+//! - The **guide-section diagnostic** (option 1): the lowest TM-like mode
+//!   of the PEC-closed guide section, solved at two depths, on guides
+//!   whose whole extent lies within the section reach
+//!   ([`PortFaceProjection::guide_section_tm_diagnostic`]). It informs a
+//!   warning: it rejects no solve and certifies no frequency band.
+//!
+//! # The share-free cutoff: the quantity
 //!
 //! [`share_free_tm_cutoff`] computes, on a guide section closed with PEC on
 //! its whole boundary,
@@ -93,7 +103,7 @@
 //! interim law fails on 3 rows by the exact share and 4 by the sampled one,
 //! which adds `3×1×10`. The floor misses the same 2 rows by either.
 //!
-//! # The guard
+//! # The share-free guard
 //!
 //! [`PortFaceProjection::guide_tm_guard`] solves the section at
 //! [`PortFaceProjection::guide_axial_spacing`]'s window (`reach`) and at
@@ -117,6 +127,80 @@
 //! port: once per port per run, outside the frequency loop. The section is
 //! solved empty (geometric `k`, like the face estimate); scale by
 //! `1/√(Re ε_n·μ_t)` for a filled guide.
+//!
+//! # The guide-section diagnostic (option 1)
+//!
+//! [`PortFaceProjection::guide_section_tm_diagnostic`] measures what the
+//! 815-row table measures instead of bounding it. It takes the guide
+//! section ([`PortFaceProjection::guide_section`]), closes it with PEC on
+//! its whole boundary, solves the p=2 cavity problem
+//! ([`guide_section_tm_cutoff`]) and keeps the lowest mode whose sampled
+//! `|E·n|²` share is at least [`TM_LIKE_AXIAL_SHARE`], with `n` the port's
+//! own normal. PEC is the closure that leaves the cutoff alone: the
+//! `β = 0` TM field is normal to a cap, so it has no tangential component
+//! there.
+//!
+//! **Two depths.** An unstructured section is cut along a jagged surface,
+//! and a closed box has resonances of its own depth, so the section is
+//! solved at the window depth `reach` clipped to the guide and at
+//! [`TM_GUIDE_SHALLOW_FRACTION`] of it. The estimate is
+//! `(1 − δ_c)·min(k_deep, k_shallow, k_face)` with `δ_c` =
+//! [`TM_SECTION_MARGIN`]: never above the face estimate `k_face`, whose
+//! own modal problem carries the TM mode from `k_face` on. Depths more
+//! than [`TM_SECTION_MARGIN`] apart are not reported
+//! ([`SectionTmFallback::DepthSensitive`]).
+//!
+//! **Eligibility: the guide within reach.** The section is the whole guide
+//! only when every tet over the port face lies within `reach` of the port
+//! plane ([`super::GuideScan::far_extent`] `≤ reach`), and only then is
+//! the estimate computed. A longer guide falls back to the margin law with
+//! [`SectionTmFallback::GuideBeyondReach`] and solves nothing. The reason
+//! is measured (below): on a guide longer than the section the PEC cut
+//! itself creates the failure, and the depth test does not detect it.
+//!
+//! **Measured** (`tests/wave_port_p2.rs`, Gmsh 4.15.2,
+//! `benchmarks/tm_guard_955/measurement_table.toml`). The 815 rows of
+//! `tm_guard_p2_measurement_table` are all boxes shorter than the reach,
+//! so all eligible. There the estimate is below the box's lowest p=2
+//! TM-like mode (exact `E_z` share at least 0.4, issue #1041) on every
+//! row: tightest 2.00 points, median margin below the face 3.91 % against
+//! 21.34 % for the interim guard (the estimate on the 718 rows where it is
+//! computed, the interim guard on the 97 depth-sensitive rows). Where the
+//! depths agree it recovers band the interim law gives up: on the `2 × 1`
+//! guide with `h_n = b` none is lost (interim 45.4 %), and none on the
+//! `3 × 1` fixture. The two `1.5 × 1` fixtures are depth-sensitive and
+//! keep the interim guard (64.1 % and 57.2 % lost, as under the interim
+//! law).
+//!
+//! **What it misses, and why it is eligible-only**
+//! (`benchmarks/tm_guard_955/long_guide_table.toml`). Reproduced **without**
+//! the eligibility rule on the 216 long coarse Gmsh guides of
+//! `tm_guard_p2_long_guide_table` (5.5 to 12 deep, against a reach of 5.0
+//! to 5.7), the same estimate is at or above the whole box's lowest p=2
+//! TM-like mode on **18 rows** on the Gmsh 4.15.2 release build. On 6 the
+//! mode straddles the cut and on 12 it lies beyond it (worst 301.4 % above,
+//! `2×1×11.75` at `lc` 0.9). The TE₁₀ excitation study used the
+//! 4.15.2-git meshes (issue #1032, `excitation_table.toml`). A PEC-capped section of a
+//! longer guide does not contain the modes beyond or across the cut, and
+//! its cap raises the ones it does contain, so the two depths can agree on
+//! a value the guide does not have. All 18 rows lie beyond the reach, so
+//! eligibility keeps them out, and the long-guide table asserts that it
+//! does; 2 of its 216 rows are eligible. The interim law fails on 3 of the
+//! same guides, all beyond the reach as well.
+//!
+//! **It is not a bound.** The evidence is a table of rectangular boxes
+//! with PEC walls, shorter than the reach, meshed by Gmsh 4.15.2 or
+//! structured; the classifier is a sampled share; and nothing here
+//! detects a section that is not convex or not closed by conductors. A
+//! diagnostic result can inform a warning. It must not reject a solve,
+//! and it certifies no frequency band: the margin law
+//! ([`TmCutoffEstimate::guard_k_c`]) is the value to enforce where a
+//! caller enforces one.
+//!
+//! **Cost.** A p=2 eigensolve of the section, twice, per port: once per
+//! run, outside the frequency loop. The section is solved empty
+//! (geometric `k`, like the face estimate); scale by `1/√(Re ε_n·μ_t)`
+//! for a filled guide.
 
 use burn::tensor::backend::Backend;
 use faer::Mat;
@@ -124,11 +208,14 @@ use faer::c64;
 use faer::linalg::solvers::Solve;
 use faer::sparse::{SparseColMat, Triplet};
 
-use super::wave_face::{PortFaceProjection, TmCutoffEstimate};
+use super::wave_face::{PortFaceProjection, TmCutoffEstimate, guide_far_extent};
 use crate::assembly::hcurl_space::HcurlSpace;
 use crate::driven::solve::DrivenMaterials;
 use crate::eigen::hcurl_null::GradientNullSpace;
-use crate::eigen::pec_cavity::assemble_eigen_operator_p2;
+use crate::eigen::pec_cavity::{
+    PecCavityError, PecCavityMaterials, PecCavitySettings, assemble_eigen_operator_p2,
+    solve_pec_cavity_modes_on_space,
+};
 use crate::elements::ElementOrder;
 use crate::mesh::TetMesh;
 
@@ -654,5 +741,465 @@ fn section_mesh(mesh: &TetMesh, tets: &[usize]) -> TetMesh {
             .map(|&t| mesh.tets[t].map(|n| map[n as usize]))
             .collect(),
         physical_groups: Default::default(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The guide-section diagnostic (option 1)
+// ---------------------------------------------------------------------------
+
+/// Relative margin taken below a guide-section estimate
+/// ([`PortFaceProjection::guide_section_tm_diagnostic`]), and the
+/// tolerance within which the estimate's two section depths must agree.
+///
+/// It is not derived. It absorbs what the computation leaves: the
+/// eigensolve tolerance and the cut, whose effect on the measured value is
+/// what the two-depth test bounds. On the 815-row table the tightest row
+/// sits 2.00 points below the box's TM-like mode, and that margin is all
+/// of it (the section is the box there, and the estimate is `0.98` times
+/// its mode). It is **not** a safety bound: the cut of a longer guide
+/// moves the section's mode by far more than 2 % (module docs, "What it
+/// misses").
+pub const TM_SECTION_MARGIN: f64 = 0.02;
+
+/// Largest number of section modes [`guide_section_tm_cutoff`] asks for
+/// before it gives up on finding a TM-like one: 24 at first, doubling
+/// (the settings of the measurement tables of issues #905 and #955).
+pub const MAX_SECTION_MODES: usize = 96;
+
+/// The barycentric points of every tet at which a section mode's axial
+/// share is sampled ([`SectionTmMode::axial_share`]): the centre and four
+/// points near the vertices, as in the measurement tables of issue #905.
+const SHARE_SAMPLES: [[f64; 4]; 5] = [
+    [0.25, 0.25, 0.25, 0.25],
+    [0.55, 0.15, 0.15, 0.15],
+    [0.15, 0.55, 0.15, 0.15],
+    [0.15, 0.15, 0.55, 0.15],
+    [0.15, 0.15, 0.15, 0.55],
+];
+
+/// The lowest TM-like resonance of a PEC-closed guide section
+/// ([`guide_section_tm_cutoff`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SectionTmMode {
+    /// `k` of the mode (geometric, rad / mesh unit).
+    pub k: f64,
+    /// `|E·n|² / |E|²` of the mode, with `n` the port normal, sampled at
+    /// five barycentric points of every tet (the centre and four points
+    /// near the vertices): at least [`TM_LIKE_AXIAL_SHARE`].
+    pub axial_share: f64,
+    /// Modes the solve resolved: 24 (or as many as the section has),
+    /// doubling while no TM-like mode is found, up to
+    /// [`MAX_SECTION_MODES`].
+    pub n_modes: usize,
+}
+
+/// The lowest TM-like resonance of `section`, closed with PEC on its whole
+/// boundary, at p=2 (issue #955, option 1): of the modes nearest
+/// `(0.45·k_ref)²`, the lowest whose `|E·normal|²` share, sampled at five
+/// barycentric points of every tet, is at least [`TM_LIKE_AXIAL_SHARE`].
+/// `k_ref` is the face estimate of the TM cutoff. The first solve asks for
+/// 24 modes (the settings of `tm_guard_p2_measurement_table`), and the
+/// request doubles up to [`MAX_SECTION_MODES`] while no TM-like mode is
+/// found and the modes still end below `k_ref`. `Ok(None)` when none is
+/// found.
+///
+/// The field is read along `normal`, the port's own normal
+/// ([`PortFaceProjection::normal`]), whatever the mesh's orientation.
+///
+/// # Errors
+///
+/// The eigensolve's, and a section whose PEC mask cannot be built.
+pub fn guide_section_tm_cutoff<B: Backend>(
+    section: &TetMesh,
+    normal: [f64; 3],
+    k_ref: f64,
+    device: &B::Device,
+) -> Result<Option<SectionTmMode>, PecCavityError> {
+    let space = HcurlSpace::build(section, ElementOrder::P2);
+    let walls = section.boundary_faces();
+    let mask = space
+        .pec_interior_mask(section, &[&walls])
+        .map_err(|e| PecCavityError::InvalidInput(e.to_string()))?;
+    let eps = vec![1.0; section.n_tets()];
+    let kept: Vec<usize> = (0..space.n_dofs()).filter(|&d| mask[d]).collect();
+    let mut n_modes = 24;
+    let mut exhausted = false;
+    loop {
+        let mut settings = PecCavitySettings::new((0.45 * k_ref).powi(2), n_modes);
+        settings.max_iters = 480.max(5 * n_modes);
+        let modes = match solve_pec_cavity_modes_on_space::<B>(
+            &space,
+            section,
+            &PecCavityMaterials::Isotropic(&eps),
+            &mask,
+            &[],
+            &settings,
+            device,
+        ) {
+            Ok(m) => m.modes.modes,
+            Err(PecCavityError::TooFewModes { found, .. }) if found > 0 && found < n_modes => {
+                exhausted = true;
+                n_modes = found;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let mut shares: Vec<(f64, f64)> = modes
+            .iter()
+            .map(|m| {
+                let mut x = vec![c64::new(0.0, 0.0); space.n_dofs()];
+                for (i, &d) in kept.iter().enumerate() {
+                    x[d] = c64::new(m.vector[i], 0.0);
+                }
+                let (mut axial, mut all) = (0.0, 0.0);
+                for t in 0..section.n_tets() {
+                    for bary in SHARE_SAMPLES {
+                        let e = space.field_at(section, t, bary, &x);
+                        let en = e[0] * normal[0] + e[1] * normal[1] + e[2] * normal[2];
+                        axial += en.norm_sqr();
+                        all += e[0].norm_sqr() + e[1].norm_sqr() + e[2].norm_sqr();
+                    }
+                }
+                (m.k0, axial / all)
+            })
+            .collect();
+        shares.sort_by(|p, q| p.0.total_cmp(&q.0));
+        if let Some(&(k, axial_share)) = shares.iter().find(|m| m.1 >= TM_LIKE_AXIAL_SHARE) {
+            return Ok(Some(SectionTmMode {
+                k,
+                axial_share,
+                n_modes,
+            }));
+        }
+        let top = shares.last().map_or(0.0, |m| m.0);
+        if exhausted || shares.len() < n_modes || top >= k_ref || 2 * n_modes > MAX_SECTION_MODES {
+            return Ok(None);
+        }
+        n_modes *= 2;
+    }
+}
+
+/// Where the TM cutoff estimate of a [`GuideSectionTm`] comes from (issue
+/// #955).
+#[derive(Debug, Clone, PartialEq)]
+pub enum SectionTmSource {
+    /// Computed from the 3-D model: the lowest TM-like mode of the
+    /// PEC-closed guide section at two depths that agree to within
+    /// [`TM_SECTION_MARGIN`].
+    Computed3d {
+        /// The estimate `(1 − δ_c)·min(k_deep, k_shallow, k_face)`, geometric,
+        /// rad / mesh unit, with `δ_c` = [`TM_SECTION_MARGIN`] and `k_face`
+        /// the face estimate ([`TmCutoffEstimate::k_c`]).
+        k_c: f64,
+        /// Maximum nearest-point distance from a tet to the port plane for
+        /// inclusion in the deeper section (mesh units).
+        depth: f64,
+        /// Lowest TM-like mode of the deeper section.
+        k_deep: f64,
+        /// Nearest-point distance threshold for the shallower section (mesh units).
+        depth_shallow: f64,
+        /// Lowest TM-like mode of the shallower section (`k_deep` when both
+        /// depths select the same tets and one solve served both).
+        k_shallow: f64,
+        /// `|E·n|²` share of the lower of the two section modes.
+        axial_share: f64,
+    },
+    /// The interim margin law ([`tm_guard_margin`](super::tm_guard_margin)),
+    /// because the diagnostic does not apply.
+    MarginLaw {
+        /// Why.
+        reason: SectionTmFallback,
+    },
+}
+
+/// Why a [`GuideSectionTm`] fell back to the interim margin law.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SectionTmFallback {
+    /// The estimate guards a p=1 solve: p=1 keeps its law, bit for bit,
+    /// and the mesh is not read.
+    ElementOrderP1,
+    /// Part of the face rim is open (not on a conductor wall), so closing
+    /// the section's lateral boundary with PEC would model another guide.
+    OpenRim,
+    /// The face estimate has no finite TM cutoff.
+    NoFaceCutoff,
+    /// The supplied section reach is NaN.
+    UndefinedReach,
+    /// No tet of the mesh lies over the port face.
+    EmptySection,
+    /// The guide extends beyond the section reach, so a PEC-closed section
+    /// is not the whole guide and its lowest TM-like mode is not the
+    /// guide's (module docs, "What it misses"). Nothing is solved.
+    GuideBeyondReach {
+        /// How far the guide reaches from the port plane
+        /// ([`super::GuideScan::far_extent`], mesh units), larger than
+        /// `reach`.
+        extent: f64,
+        /// The section depth the diagnostic was given (mesh units, either
+        /// side of the port plane).
+        reach: f64,
+    },
+    /// The deeper section has no mode carrying [`TM_LIKE_AXIAL_SHARE`] of
+    /// axial field among those resolved.
+    NoTmLikeMode,
+    /// The cavity eigensolve of the section failed (the message).
+    Eigensolve(String),
+    /// The two section depths disagree by more than
+    /// [`TM_SECTION_MARGIN`], or the shallower section has no TM-like
+    /// mode: the cut, or a box resonance of one depth, moves the value, so
+    /// it is not the guide's.
+    DepthSensitive {
+        /// Nearest-point distance threshold for the deeper section (mesh units).
+        depth: f64,
+        /// Its lowest TM-like mode.
+        k_deep: f64,
+        /// Nearest-point distance threshold for the shallower section (mesh units).
+        depth_shallow: f64,
+        /// Its lowest TM-like mode (`∞` if it has none).
+        k_shallow: f64,
+    },
+}
+
+/// The guide-section TM diagnostic of a **p=2** wave port
+/// ([`PortFaceProjection::guide_section_tm_diagnostic`], issue #955,
+/// option 1): an estimate of the guide's TM-like cutoff measured on the
+/// 3-D mesh where the guide lies within the section reach, and the
+/// interim margin law everywhere else.
+///
+/// It **enforces nothing**. A diagnostic result can inform a warning; it
+/// must not reject a solve, and it certifies no frequency band (module
+/// docs, "It is not a bound").
+#[derive(Debug, Clone, PartialEq)]
+pub struct GuideSectionTm {
+    /// Where the estimate comes from.
+    pub source: SectionTmSource,
+    /// The interim guard on the same estimate
+    /// ([`TmCutoffEstimate::guard_k_c`], geometric, rad / mesh unit): the
+    /// margin law, which stays the default and is the only value to
+    /// enforce where a caller enforces one.
+    pub margin_law_guard_k_c: f64,
+}
+
+impl GuideSectionTm {
+    /// `true` when the estimate was computed from the 3-D model (and the
+    /// two section depths agree).
+    pub fn is_computed(&self) -> bool {
+        matches!(self.source, SectionTmSource::Computed3d { .. })
+    }
+
+    /// The computed estimate of the geometric TM-like cutoff (rad / mesh
+    /// unit; scale by `1/√(Re ε_n·μ_t)` for a filled guide), or `None` on
+    /// a fallback.
+    pub fn k_tm(&self) -> Option<f64> {
+        match self.source {
+            SectionTmSource::Computed3d { k_c, .. } => Some(k_c),
+            SectionTmSource::MarginLaw { .. } => None,
+        }
+    }
+
+    /// A note for a caller that reports the diagnostic: on a computed
+    /// result the estimate and the interim guard; on a fallback, why the
+    /// margin law applies. `None` at p=1, which has no diagnostic. A note
+    /// is never a rejection: under the margin law a coarse but usable mesh
+    /// loses band, it is not blocked.
+    pub fn note(&self) -> Option<String> {
+        let law = self.margin_law_guard_k_c;
+        match &self.source {
+            SectionTmSource::Computed3d {
+                k_c,
+                depth,
+                k_deep,
+                depth_shallow,
+                k_shallow,
+                axial_share,
+            } => Some(format!(
+                "the guide section's lowest TM-like p=2 mode (a diagnostic, not a bound) is \
+                 estimated at k_c {k_c:.4} (tet selection thresholds {depth:.3} and {depth_shallow:.3}: \
+                 {k_deep:.4} and {k_shallow:.4}; |E.n| share {axial_share:.2}); the interim \
+                 margin-law guard is {law:.4}"
+            )),
+            SectionTmSource::MarginLaw {
+                reason: SectionTmFallback::ElementOrderP1,
+            } => None,
+            SectionTmSource::MarginLaw { reason } => {
+                let why = match reason {
+                    SectionTmFallback::ElementOrderP1 => return None,
+                    SectionTmFallback::OpenRim => {
+                        "the port rim is not all on a conductor wall, so the guide section \
+                         cannot be closed with PEC"
+                            .to_string()
+                    }
+                    SectionTmFallback::NoFaceCutoff => {
+                        "the face has no finite TM cutoff estimate".to_string()
+                    }
+                    SectionTmFallback::UndefinedReach => "the section reach is NaN".to_string(),
+                    SectionTmFallback::EmptySection => "no tet lies over the port face".to_string(),
+                    SectionTmFallback::GuideBeyondReach { extent, reach } => format!(
+                        "the guide reaches {extent:.3} from the port plane, beyond the section \
+                         reach {reach:.3}, and a PEC-closed section of a longer guide misses \
+                         TM-like modes beyond or across the cut"
+                    ),
+                    SectionTmFallback::NoTmLikeMode => {
+                        "no mode of the guide section carries axial field among those resolved"
+                            .to_string()
+                    }
+                    SectionTmFallback::Eigensolve(e) => {
+                        format!("the eigensolve of the guide section failed ({e})")
+                    }
+                    SectionTmFallback::DepthSensitive {
+                        depth,
+                        k_deep,
+                        depth_shallow,
+                        k_shallow,
+                    } => format!(
+                        "the guide section's TM-like mode moves with the cut ({k_deep:.4} at \
+                         tet selection threshold {depth:.3}, {k_shallow:.4} at {depth_shallow:.3}: more than \
+                         {:.0} % apart), so it is not the guide's",
+                        100.0 * TM_SECTION_MARGIN
+                    ),
+                };
+                Some(format!(
+                    "the guide-section TM diagnostic of this p=2 port is not available; the \
+                     interim margin law applies (guard k_c {law:.4}): {why}"
+                ))
+            }
+        }
+    }
+}
+
+impl PortFaceProjection {
+    /// The guide-section TM diagnostic of a **p=2** wave port (issue #955,
+    /// option 1; module docs, "The guide-section diagnostic").
+    ///
+    /// `estimate` is the face estimate with its axial spacing set
+    /// ([`PortFaceProjection::tm_cutoff_estimate_at_order`] at p=2 and
+    /// [`TmCutoffEstimate::with_axial_spacing`]); it supplies the interim
+    /// guard, the cap `k_face` and the shift of the section eigensolve.
+    /// `open_rim` is as in [`PortFaceProjection::lowest_tm_cutoff`]. `reach`
+    /// is the section depth either side of the port plane, as for
+    /// [`PortFaceProjection::guide_axial_spacing`]: use
+    /// [`super::tm_guard_axial_reach`].
+    ///
+    /// **Eligible guides.** The estimate is computed only when every tet
+    /// over the port face lies within `reach` of the port plane
+    /// ([`super::GuideScan::far_extent`] `≤ reach`): the section is then
+    /// the whole guide, closed with PEC. A longer guide falls back with
+    /// [`SectionTmFallback::GuideBeyondReach`] and nothing is solved. A NaN reach gives
+    /// [`SectionTmFallback::UndefinedReach`]. Positive infinity covers the whole guide.
+    ///
+    /// The deeper threshold is the reach clipped to the largest nearest-point
+    /// distance among footprint tets. The shallower threshold is
+    /// [`TM_GUIDE_SHALLOW_FRACTION`] times that value. The estimate is `(1 − δ_c)·min(k_deep, k_shallow, k_face)` with
+    /// `δ_c` = [`TM_SECTION_MARGIN`]. Mode cutoffs more than
+    /// [`TM_SECTION_MARGIN`] apart give [`SectionTmFallback::DepthSensitive`].
+    ///
+    /// For a p=1 estimate this returns the interim guard unchanged
+    /// ([`SectionTmFallback::ElementOrderP1`]) without reading the mesh:
+    /// p=1 is untouched, bit for bit.
+    ///
+    /// **Opt-in, and it enforces nothing.** Nothing calls it unless a
+    /// caller asks for the diagnostic. It costs a p=2 eigensolve of the
+    /// section, twice, per port: once per run, outside the frequency loop.
+    /// The result informs a warning; it rejects no solve and certifies no
+    /// frequency band.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `open_rim` is given with a length other than
+    /// `self.edges.len()`.
+    pub fn guide_section_tm_diagnostic<B: Backend>(
+        &self,
+        mesh: &TetMesh,
+        estimate: &TmCutoffEstimate,
+        open_rim: Option<&[bool]>,
+        reach: f64,
+        device: &B::Device,
+    ) -> GuideSectionTm {
+        let interim = estimate.guard_k_c();
+        let fallback = |reason| GuideSectionTm {
+            source: SectionTmSource::MarginLaw { reason },
+            margin_law_guard_k_c: interim,
+        };
+        if estimate.element_order != ElementOrder::P2 {
+            return fallback(SectionTmFallback::ElementOrderP1);
+        }
+        if let Some(o) = open_rim {
+            assert_eq!(
+                o.len(),
+                self.edges.len(),
+                "open_rim must be aligned with the port-face edges"
+            );
+            if o.iter()
+                .zip(&self.interior_edge_mask)
+                .any(|(&open, &interior)| open && !interior)
+            {
+                return fallback(SectionTmFallback::OpenRim);
+            }
+        }
+        let k_face = estimate.k_c();
+        if !(k_face.is_finite() && k_face > 0.0) {
+            return fallback(SectionTmFallback::NoFaceCutoff);
+        }
+        if reach.is_nan() {
+            return fallback(SectionTmFallback::UndefinedReach);
+        }
+        let footprint = self.guide_footprint(mesh);
+        if footprint.is_empty() {
+            return fallback(SectionTmFallback::EmptySection);
+        }
+        // Eligibility, read along the port normal: the section is the whole
+        // guide only if nothing of the guide reaches beyond the window.
+        let extent = guide_far_extent(footprint.iter().map(|&(_, e, d)| (e, d)));
+        if extent > reach {
+            return fallback(SectionTmFallback::GuideBeyondReach { extent, reach });
+        }
+        let span = footprint.iter().fold(0.0_f64, |m, &(_, _, d)| m.max(d));
+        let depth = reach.max(0.0).min(span);
+        let depth_shallow = TM_GUIDE_SHALLOW_FRACTION * depth;
+        let solve =
+            |section: &TetMesh| guide_section_tm_cutoff::<B>(section, self.normal, k_face, device);
+        let deep_mesh = self.guide_section(mesh, depth);
+        let shallow_mesh = self.guide_section(mesh, depth_shallow);
+        let deep = match solve(&deep_mesh) {
+            Ok(Some(m)) => m,
+            Ok(None) => return fallback(SectionTmFallback::NoTmLikeMode),
+            Err(e) => return fallback(SectionTmFallback::Eigensolve(e.to_string())),
+        };
+        // The shallower section is a subset of the deeper one: of equal
+        // size, it is the same section and one solve served both.
+        let shallow = if shallow_mesh.n_tets() == deep_mesh.n_tets() {
+            Some(deep)
+        } else {
+            match solve(&shallow_mesh) {
+                Ok(m) => m,
+                Err(e) => return fallback(SectionTmFallback::Eigensolve(e.to_string())),
+            }
+        };
+        let depth_sensitive = |k_shallow| {
+            fallback(SectionTmFallback::DepthSensitive {
+                depth,
+                k_deep: deep.k,
+                depth_shallow,
+                k_shallow,
+            })
+        };
+        let shallow = match shallow {
+            Some(m) if (deep.k - m.k).abs() <= TM_SECTION_MARGIN * deep.k.max(m.k) => m,
+            Some(m) => return depth_sensitive(m.k),
+            None => return depth_sensitive(f64::INFINITY),
+        };
+        let low = if shallow.k < deep.k { shallow } else { deep };
+        GuideSectionTm {
+            source: SectionTmSource::Computed3d {
+                k_c: (1.0 - TM_SECTION_MARGIN) * low.k.min(k_face),
+                depth,
+                k_deep: deep.k,
+                depth_shallow,
+                k_shallow: shallow.k,
+                axial_share: low.axial_share,
+            },
+            margin_law_guard_k_c: interim,
+        }
     }
 }
