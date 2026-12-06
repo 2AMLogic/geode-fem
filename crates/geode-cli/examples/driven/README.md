@@ -55,6 +55,40 @@ warning). With `--outdir`, `out/E_0000.vtu` carries the final level's per-tet
 error indicator as the `eta` cell array — colour by it in ParaView to see
 where the mesh was refined. Non-adaptive runs write no `eta` array.
 
+### S-parameter goal (`adaptive_mesh.goal`, issue #1897)
+
+`adaptive_mesh_s_param.json` gives the same fixture a lumped port on each
+end (`port_in` is port 0, `port_out` port 1) and refines it for `S21`
+instead of the energy norm:
+
+```json
+"adaptive_mesh": {
+  "target_error": 0.75, "max_iterations": 3,
+  "goal": { "s_param": [1, 0] },
+  "adapt_frequencies": { "unit": "k0", "values": [2.5] }
+}
+```
+
+The indices are zero-based positions in `ports`: port 1 is the output,
+port 0 the excited input. Each level then solves for the excitation of
+`port_in` alone and marks tets by the goal-oriented (`dwr-p2`) estimate of
+`S21`. The loop still stops on the energy-norm `target_error`, and the
+final sweep is the ordinary three-frequency one.
+
+```sh
+geode driven crates/geode-cli/examples/driven/adaptive_mesh_s_param.json -o report.json
+```
+
+`adaptive_mesh.goal` is `"s21"`, and every `history[]` row carries
+`goal_value` (the linear magnitude `|S21|`), `goal_value_complex`
+(`[re, im]`) and `estimator` (`"dwr-p2"`). Here `|S21|` runs
+0.4055 → 0.4072 → 0.4153 over the three levels and `stop_reason` is
+`max_iterations` (the fixture is too coarse for the 0.75 target), which
+raises a warning. The last row's `goal_value_complex` equals
+`results[1].s[1][0]`, the `S21` at the adaptation frequency `k0 = 2.5`. An
+S goal needs exactly one adaptation frequency: when `frequencies` sweeps
+several, select it in `adapt_frequencies` as here.
+
 ## Adaptive 40-point sweep (`sweep.adaptive`, issue #708)
 
 `spiral_inductor_adaptive.json` is the same spiral over a 40-point
