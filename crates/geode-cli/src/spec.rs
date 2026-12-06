@@ -575,7 +575,10 @@ impl JsonSchema for ElementOrderSpec {
 /// levels, or when the next refinement would exceed `max_dofs`; the
 /// report's `adaptive_mesh.stop_reason` says which and a warning is
 /// raised unless it is `target_met`. The reported S-parameters /
-/// eigenvalues are those of an ordinary run on the final mesh.
+/// eigenvalues are those of an ordinary run on the final mesh. With
+/// `goal = {"s_param": [i, j]}` the tets are ranked by the goal-oriented
+/// estimate of that S-parameter instead of the energy norm; the stopping
+/// rule is unchanged.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AdaptiveMeshSpec {
@@ -594,10 +597,14 @@ pub struct AdaptiveMeshSpec {
     /// Dörfler bulk-marking fraction θ in `(0, 1]` (default `0.5`).
     #[serde(default = "default_marking_fraction")]
     pub marking_fraction: f64,
-    /// What the refinement is steered by. `"energy"` (the residual
-    /// energy-norm estimate; default) and `"eigenfrequency"` (`eigen`
-    /// specs) are available; `{"s_param": [i, j]}` arrives with Epic #835
-    /// Phase 4 and `{"z0": port}` with Phase 5.
+    /// What the refinement is steered by: `"energy"` (the residual
+    /// energy-norm estimate; default), `"eigenfrequency"` (`eigen` specs)
+    /// or `{"s_param": [i, j]}` (the lumped-port S-parameter `S_{i+1,j+1}`
+    /// of a `driven` spec, by goal-oriented DWR; Epic #835 Phase 4). The
+    /// indices are zero-based positions in `ports`: port `i` is the
+    /// output, port `j` the excited input. An S goal adapts at exactly
+    /// one frequency: select it in `adapt_frequencies` when `frequencies`
+    /// sweeps several. `{"z0": port}` arrives with Phase 5.
     #[serde(default)]
     pub goal: AdaptiveGoal,
     /// Frequencies the driven estimate is maximised over. Omitted: every
@@ -632,8 +639,9 @@ pub enum AdaptiveGoal {
     Energy,
     /// The tracked eigenfrequency (`eigen` specs).
     Eigenfrequency,
-    /// S-parameter entry `[i, j]` (goal-oriented DWR, Epic #835 Phase 4;
-    /// not yet available).
+    /// S-parameter entry `[i, j]` of the lumped `ports` (goal-oriented
+    /// DWR, Epic #835 Phase 4): `S_{i+1,j+1}`, output port `i` for the
+    /// excitation of input port `j`. `driven` specs only.
     SParam([usize; 2]),
     /// Line impedance of a port (Epic #835 Phase 5; not yet available).
     Z0(String),
