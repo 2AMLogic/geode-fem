@@ -2,21 +2,49 @@
 
 Paper threads written with the Anvil `paper` skill. Each thread lives in
 `papers/<thread>/`. Each version is an immutable `<thread>.N/` dir, with critic
-siblings next to it (`.review/`, `.audit/`, `.numeric/`, ...). The current
-versions are:
+siblings next to it (`.review/`, `.audit/`, `.numeric/`, ...). The current and
+Zenodo-published versions are listed below. Historical inputs used by the
+retained papers and their tools also stay in-tree (see [Archived versions](#archived-versions)).
 
-| Thread | Current version |
+| Thread | Current and published versions |
 |---|---|
 | [`conformal-antenna-diffopt`](conformal-antenna-diffopt/BRIEF.md) | [`conformal-antenna-diffopt.14/`](conformal-antenna-diffopt/conformal-antenna-diffopt.14/main.tex) (v13 text revision, #1231: the dual arithmetic is described as a plain-Rust dual-number type checked against the Burn production kernels, not run inside a tensor stack; `main.pdf` not yet built, build with `papers/build.sh` before the Zenodo re-upload; published Zenodo v1 is [`.13/`](conformal-antenna-diffopt/conformal-antenna-diffopt.13/main.pdf), DOI 10.5281/zenodo.21480892) |
 | [`transmon-benchmark`](transmon-benchmark/BRIEF.md) | [`transmon-benchmark.25/`](transmon-benchmark/transmon-benchmark.25/main.tex) (v24 text revision, #1231: Figure 4 legend reads p = 1 and p = 2, and its panel (b) title reads "tensor − scalar" instead of "gap"; the numbers are unchanged; `main.pdf` not yet built, build with `papers/build.sh` before the Zenodo re-upload; published Zenodo v1 is [`.24/`](transmon-benchmark/transmon-benchmark.24/main.pdf), DOI 10.5281/zenodo.23580545) |
 | [`motor-gradient-optimization`](motor-gradient-optimization/BRIEF.md) | [`motor-gradient-optimization.24/`](motor-gradient-optimization/motor-gradient-optimization.24/main.tex) (v23 text revision, #1231: the validation-anchor mean no longer uses the symbol of vacuum permeability, SLSQP's BFGS estimate is named among the fitted search models, the abstract's pair count and four-start factor are stated unambiguously; the numbers are unchanged; `main.pdf` not yet built, build with `papers/build.sh` before the Zenodo re-upload; published Zenodo v1 is [`.23/`](motor-gradient-optimization/motor-gradient-optimization.23/main.pdf), DOI 10.5281/zenodo.23580548; raw traces DOI 10.5281/zenodo.23580550) |
+
+## Archived versions
+
+The following historical inputs stay in-tree:
+
+- **Conformal antenna v1–v11 and their critic siblings.** The evidence verifier
+  compares these directories with the merge base and reads v9–v11 directly.
+- **Transmon v6–v22.** The v9 and v10 evidence verifiers compare the v6–v8
+  manuscripts, and v9 also reads the v6 bibliography. The figure checks read v9 and v19. The evidence
+  verifier checks the v10–v22 manuscripts and reads the v9 literature search.
+  Anvil also uses the v0 literature search when drafting.
+- **Motor v6, v17 and v19–v22.** The coarse-physics screen reads v6.
+  Published package links resolve to v17 and v22. Anvil runs the motor checks
+  in v22, where they compare earlier versions against v19–v21.
+
+The remaining superseded snapshots and critic siblings pruned in #1416
+are available at the annotated git tag **`papers-archive-2026-11`**.
+To recover one:
+
+```bash
+git checkout papers-archive-2026-11 -- papers/<thread>/<thread>.N
+# or read a single file without touching the tree:
+git show papers-archive-2026-11:papers/transmon-benchmark/transmon-benchmark.3/main.tex
+```
+
+Prose in the `BRIEF.md` files and in older docs that mentions a pruned version
+refers to this archive.
 
 ## Building a paper
 
 The quickest way, from the repo root:
 
 ```bash
-papers/build.sh papers/conformal-antenna-diffopt/conformal-antenna-diffopt.4
+papers/build.sh papers/conformal-antenna-diffopt/conformal-antenna-diffopt.14
 ```
 
 The script runs this sequence inside the version dir:
@@ -37,7 +65,7 @@ labels haven't converged after 5 passes. Full output goes to
 latexmk also works from inside the version dir, and it runs bibtex itself:
 
 ```bash
-cd papers/conformal-antenna-diffopt/conformal-antenna-diffopt.4
+cd papers/conformal-antenna-diffopt/conformal-antenna-diffopt.14
 latexmk -pdf -interaction=nonstopmode main.tex
 ```
 
@@ -85,11 +113,10 @@ only ever hold class or style files, and never a `.bbl` or `.aux`.
   is just the version dir. When `paper-revise` creates `<thread>.N+1/`, copy
   `anvil-paper.cls` forward along with `figures/`. For a new thread, copy it
   from `papers/_shared/`.
-- **Don't edit the copies in historical versions.** They're frozen snapshots.
+- **Don't edit the copies in published versions.** They're frozen snapshots.
   `build.sh` prints a note if a version's copy differs from `_shared`.
 - **`_shared` is pinned on purpose.** It matches, byte for byte, the copy that
-  `transmon-benchmark.1`–`.6` and `conformal-antenna-diffopt.4` were built
-  against (sha256 `04d59909…a565e`, header "Default LaTeX class for
+  `transmon-benchmark.1`–`.6` and `conformal-antenna-diffopt.4` were built against (sha256 `04d59909…a565e`, header "Default LaTeX class for
   anvil:pub"). Upstream Anvil has since revised the class: it loads
   `longtable`, `array`, and `calc` before `caption` (anvil#1328). Refreshing
   `_shared` from upstream is a deliberate change, and you should rebuild the
