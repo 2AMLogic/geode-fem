@@ -65,7 +65,7 @@ for i, sp in enumerate('ab'):
         a.axvline(120, color='0.45', lw=0.8, zorder=0)
         if (i, j) == (0, 0):
             a.text(52, 2.2, 'checkpoint', rotation=90, ha='right', va='top', fontsize=6.3, color='0.35')
-            a.text(140, 2.2, 'budget', rotation=90, ha='left', va='top', fontsize=6.3, color='0.35')
+            a.text(104, 2.2, 'budget', rotation=90, ha='right', va='top', fontsize=6.3, color='0.35')
         for m in METHODS:
             xs, ys, end = curve(RUN[(m, sp, st, 1)])
             if xs:
@@ -85,6 +85,11 @@ for i, sp in enumerate('ab'):
         if i == 1: a.set_xlabel('wall-time units')
 fig.legend(loc='lower center', ncol=3, frameon=False, bbox_to_anchor=(0.5, -0.01))
 fig.tight_layout(rect=(0, 0.1, 1, 1), w_pad=0.6, h_pad=0.4)
+fig.canvas.draw()
+frame = ax[0, 0].get_window_extent()
+for label in ax[0, 0].texts:
+    box = label.get_window_extent()
+    assert frame.x0 <= box.x0 <= box.x1 <= frame.x1 and frame.y0 <= box.y0 <= box.y1 <= frame.y1, label.get_text()
 save(fig, 'exp2-quality')
 
 # v18: one marker shape per start, so the paired starts can be followed across methods.

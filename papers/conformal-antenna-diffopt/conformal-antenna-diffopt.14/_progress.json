@@ -12,6 +12,6 @@
     "iteration": 14,
     "max_iterations": 4,
     "revised_from": 13,
-    "note": "Published-paper v2 text revision (geode-fem#1231): the dual-arithmetic sentence in the shape-adjoint section no longer places the derivative inside the Burn tensor stack. No number, figure, table, reference, title or DOI changed; no computation run. main.pdf not built on the revising host (no TeX)."
+    "note": "Published-paper v2 text revision (geode-fem#1231): the dual-arithmetic sentence in the shape-adjoint section no longer places the derivative inside the Burn tensor stack. No number, figure, table, reference, title or DOI changed; no computation run. main.pdf built with papers/build-spot-job.sh on the Spot batch fleet (TeX Live 2026), 23 pages as v13."
   }
 }
