@@ -29,6 +29,7 @@
 
 use crate::assembly::electrostatic::recover_e_field;
 use crate::mesh::TetMesh;
+use crate::vec3::{dot3 as dot, tet_signed_volume};
 
 /// Barycentric tolerance used by [`sample_points`]: a point is inside a tet
 /// when every barycentric coordinate is `>= -BARY_TOL`. A point on a shared
@@ -80,27 +81,6 @@ pub struct PointSample {
 // ---------------------------------------------------------------- geometry
 
 type V3 = [f64; 3];
-
-fn sub(a: V3, b: V3) -> V3 {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn cross(a: V3, b: V3) -> V3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-fn dot(a: V3, b: V3) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-/// Signed volume of the tet `(a, b, c, d)`.
-fn signed_volume(a: V3, b: V3, c: V3, d: V3) -> f64 {
-    dot(cross(sub(b, a), sub(c, a)), sub(d, a)) / 6.0
-}
 
 /// Split the triangular prism `p[0..3]` (bottom) / `p[3..6]` (top, `p[3+i]`
 /// above `p[i]`) into three tets with consistent quad-face diagonals.
@@ -184,9 +164,7 @@ fn tet_box_overlap_volume(tet: [V3; 4], cell: &Aabb) -> f64 {
             }
         }
     }
-    cur.iter()
-        .map(|t| signed_volume(t[0], t[1], t[2], t[3]).abs())
-        .sum()
+    cur.iter().map(|t| tet_signed_volume(t).abs()).sum()
 }
 
 // -------------------------------------------------------------- accelerator
@@ -321,7 +299,7 @@ fn for_each_cell_overlap(
         }
         let coords = tet_coords(mesh, t);
         let w = if (0..3).all(|d| tl[d] >= cell.min[d] && th[d] <= cell.max[d]) {
-            signed_volume(coords[0], coords[1], coords[2], coords[3]).abs()
+            tet_signed_volume(&coords).abs()
         } else {
             tet_box_overlap_volume(coords, cell)
         };
@@ -564,16 +542,16 @@ pub fn sample_points(mesh: &TetMesh, phi: &[f64], points: &[[f64; 3]]) -> Vec<Op
             for ti in grid.candidates(p, p) {
                 let t = &mesh.tets[ti as usize];
                 let c = tet_coords(mesh, t);
-                let vol = signed_volume(c[0], c[1], c[2], c[3]);
+                let vol = tet_signed_volume(&c);
                 if vol == 0.0 {
                     continue;
                 }
                 // λ_i = vol(tet with vertex i replaced by p) / vol.
                 let lam = [
-                    signed_volume(p, c[1], c[2], c[3]) / vol,
-                    signed_volume(c[0], p, c[2], c[3]) / vol,
-                    signed_volume(c[0], c[1], p, c[3]) / vol,
-                    signed_volume(c[0], c[1], c[2], p) / vol,
+                    tet_signed_volume(&[p, c[1], c[2], c[3]]) / vol,
+                    tet_signed_volume(&[c[0], p, c[2], c[3]]) / vol,
+                    tet_signed_volume(&[c[0], c[1], p, c[3]]) / vol,
+                    tet_signed_volume(&[c[0], c[1], c[2], p]) / vol,
                 ];
                 if lam.iter().all(|&l| l >= -BARY_TOL) {
                     let value = (0..4).map(|i| lam[i] * phi[t[i] as usize]).sum();
@@ -603,7 +581,7 @@ mod tests {
 
     fn tet_vol(mesh: &TetMesh, t: usize) -> f64 {
         let c = tet_coords(mesh, &mesh.tets[t]);
-        signed_volume(c[0], c[1], c[2], c[3]).abs()
+        tet_signed_volume(&c).abs()
     }
 
     /// `m³` boxes tiling `[0, side]³` (deliberately not aligned with the mesh).
@@ -632,7 +610,7 @@ mod tests {
             [0.2, 1.0, 0.1],
             [0.1, 0.3, 1.0],
         ];
-        let full = signed_volume(tet[0], tet[1], tet[2], tet[3]).abs();
+        let full = tet_signed_volume(&tet).abs();
         // Every vertex-split case: offsets between sorted x coordinates.
         for off in [-0.5, 0.05, 0.15, 0.5, 1.5] {
             let mut lo = Vec::new();
@@ -642,7 +620,7 @@ mod tests {
             let v: f64 = lo
                 .iter()
                 .chain(hi.iter())
-                .map(|t| signed_volume(t[0], t[1], t[2], t[3]).abs())
+                .map(|t| tet_signed_volume(t).abs())
                 .sum();
             assert!((v - full).abs() < 1e-14, "off={off}: {v} vs {full}");
         }
