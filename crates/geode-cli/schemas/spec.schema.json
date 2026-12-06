@@ -15,7 +15,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "S-parameter entry `[i, j]` (goal-oriented DWR, Epic #835 Phase 4;\nnot yet available).",
+          "description": "S-parameter entry `[i, j]` of the lumped `ports` (goal-oriented\nDWR, Epic #835 Phase 4): `S_{i+1,j+1}`, output port `i` for the\nexcitation of input port `j`. `driven` specs only.",
           "properties": {
             "s_param": {
               "items": {
@@ -50,7 +50,7 @@
     },
     "AdaptiveMeshSpec": {
       "additionalProperties": false,
-      "description": "Adaptive **mesh** refinement of a `driven` or `eigen` spec (issue\n#1267). Distinct from [`AdaptiveSweepSpec`] (`sweep.adaptive`, the\nreduced-order *frequency* sweep).\n\nThe loop is [`geode_core::adapt::driver`]: residual a-posteriori\nestimate, Dörfler bulk marking, conforming bisection. It stops when the\nrelative estimate reaches `target_error`, after `max_iterations`\nlevels, or when the next refinement would exceed `max_dofs`; the\nreport's `adaptive_mesh.stop_reason` says which and a warning is\nraised unless it is `target_met`. The reported S-parameters /\neigenvalues are those of an ordinary run on the final mesh.",
+      "description": "Adaptive **mesh** refinement of a `driven` or `eigen` spec (issue\n#1267). Distinct from [`AdaptiveSweepSpec`] (`sweep.adaptive`, the\nreduced-order *frequency* sweep).\n\nThe loop is [`geode_core::adapt::driver`]: residual a-posteriori\nestimate, Dörfler bulk marking, conforming bisection. It stops when the\nrelative estimate reaches `target_error`, after `max_iterations`\nlevels, or when the next refinement would exceed `max_dofs`; the\nreport's `adaptive_mesh.stop_reason` says which and a warning is\nraised unless it is `target_met`. The reported S-parameters /\neigenvalues are those of an ordinary run on the final mesh. With\n`goal = {\"s_param\": [i, j]}` the tets are ranked by the goal-oriented\nestimate of that S-parameter instead of the energy norm; the stopping\nrule is unchanged.",
       "properties": {
         "adapt_frequencies": {
           "anyOf": [
@@ -73,7 +73,7 @@
         "goal": {
           "$ref": "#/$defs/AdaptiveGoal",
           "default": "energy",
-          "description": "What the refinement is steered by. `\"energy\"` (the residual\nenergy-norm estimate; default) and `\"eigenfrequency\"` (`eigen`\nspecs) are available; `{\"s_param\": [i, j]}` arrives with Epic #835\nPhase 4 and `{\"z0\": port}` with Phase 5."
+          "description": "What the refinement is steered by: `\"energy\"` (the residual\nenergy-norm estimate; default), `\"eigenfrequency\"` (`eigen` specs)\nor `{\"s_param\": [i, j]}` (the lumped-port S-parameter `S_{i+1,j+1}`\nof a `driven` spec, by goal-oriented DWR; Epic #835 Phase 4). The\nindices are zero-based positions in `ports`: port `i` is the\noutput, port `j` the excited input. An S goal adapts at exactly\none frequency: select it in `adapt_frequencies` when `frequencies`\nsweeps several. `{\"z0\": port}` arrives with Phase 5."
         },
         "marking_fraction": {
           "default": 0.5,

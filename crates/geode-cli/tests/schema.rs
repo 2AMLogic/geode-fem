@@ -34,6 +34,8 @@ use cli_support::{geode, manifest_dir};
 mod msh;
 #[path = "support/slab_guide.rs"]
 mod slab_guide;
+#[path = "support/two_port_box.rs"]
+mod two_port_box;
 
 fn stdout_json(out: &Output) -> Value {
     serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
@@ -286,7 +288,7 @@ fn schema_rejects_what_serde_rejects() {
     assert_eq!(check_code(&dir, "base", &base), None);
 
     type Edit = fn(&mut Value);
-    let cases: [(&str, Edit, &str); 7] = [
+    let cases: [(&str, Edit, &str); 8] = [
         (
             "unknown_top_level_key",
             |v| v["mesh_path"] = json!("x"),
@@ -323,6 +325,11 @@ fn schema_rejects_what_serde_rejects() {
             "schema_version_2",
             |v| v["schema_version"] = json!(2),
             "schema_version",
+        ),
+        (
+            "s_param_wrong_length",
+            |v| v["adaptive_mesh"] = json!({"target_error": 0.1, "goal": {"s_param": [0, 1, 2]}}),
+            "spec_parse",
         ),
     ];
     for (name, edit, code) in cases {
@@ -478,6 +485,43 @@ fn eigen_report_validates() {
 #[test]
 fn extract_report_validates() {
     run_and_validate(&["extract", &fixture("patch_extract_smoke.json")]);
+}
+
+/// The `adaptive_mesh` S-parameter goal (Epic #835 Phase 4, issue #1897):
+/// the spec schema admits `goal = {"s_param": [i, j]}`, and the report of
+/// the run it steers — whose history carries the additive
+/// `goal_value_complex` and `estimator` — validates against the committed
+/// report schema, as does the energy history that omits both.
+#[test]
+fn adaptive_s_param_goal_report_validates() {
+    let dir = scratch("adaptive-s-param");
+    let mesh = two_port_box::write(&dir);
+    let frequencies = json!({"unit": "ghz", "values": [4.0]});
+    let spec = two_port_box::spec(
+        &mesh,
+        frequencies.clone(),
+        Some(json!({"target_error": 0.01, "max_iterations": 1, "goal": {"s_param": [1, 0]}})),
+    );
+    assert!(validator("spec").is_valid(&spec));
+    let v = run_and_validate(&["driven", &write_spec(&dir, "s-param", &spec)]);
+    let hist = v["adaptive_mesh"]["history"].as_array().unwrap();
+    assert_eq!(hist.len(), 1, "{hist:#?}");
+    assert_eq!(
+        hist[0]["goal_value_complex"].as_array().map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(hist[0]["estimator"], "dwr-p2");
+
+    let spec = two_port_box::spec(
+        &mesh,
+        frequencies,
+        Some(json!({"target_error": 0.01, "max_iterations": 1})),
+    );
+    let v = run_and_validate(&["driven", &write_spec(&dir, "energy", &spec)]);
+    let hist = v["adaptive_mesh"]["history"].as_array().unwrap();
+    assert_eq!(hist.len(), 1, "{hist:#?}");
+    assert!(hist[0].get("goal_value_complex").is_none(), "{hist:#?}");
+    assert!(hist[0].get("estimator").is_none(), "{hist:#?}");
 }
 
 #[test]
