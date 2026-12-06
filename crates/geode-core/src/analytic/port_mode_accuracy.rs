@@ -392,8 +392,13 @@ fn prolong_p2(mesh: &TriMesh, fine: &TriMesh, coarse: &[f64]) -> Vec<f64> {
         let mut parent = *tri;
         parent.sort_unstable();
         let coeff = p2_indices(parent, &edges, t).map(|i| coarse[i]);
-        for c in 4 * t..4 * t + 4 {
-            let mut child = fine.tris[c];
+        let first_child = 4 * t;
+        for (offset, mut child) in fine.tris[first_child..first_child + 4]
+            .iter()
+            .copied()
+            .enumerate()
+        {
+            let c = first_child + offset;
             child.sort_unstable();
             let vertices = child.map(|v| {
                 if (v as usize) < mesh.n_nodes() {
