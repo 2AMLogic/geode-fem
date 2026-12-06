@@ -814,6 +814,7 @@ pub fn guide_section_tm_cutoff<B: Backend>(
     let eps = vec![1.0; section.n_tets()];
     let kept: Vec<usize> = (0..space.n_dofs()).filter(|&d| mask[d]).collect();
     let mut n_modes = 24;
+    let mut exhausted = false;
     loop {
         let mut settings = PecCavitySettings::new((0.45 * k_ref).powi(2), n_modes);
         settings.max_iters = 480.max(5 * n_modes);
@@ -828,6 +829,7 @@ pub fn guide_section_tm_cutoff<B: Backend>(
         ) {
             Ok(m) => m.modes.modes,
             Err(PecCavityError::TooFewModes { found, .. }) if found > 0 && found < n_modes => {
+                exhausted = true;
                 n_modes = found;
                 continue;
             }
@@ -861,7 +863,7 @@ pub fn guide_section_tm_cutoff<B: Backend>(
             }));
         }
         let top = shares.last().map_or(0.0, |m| m.0);
-        if shares.len() < n_modes || top >= k_ref || 2 * n_modes > MAX_SECTION_MODES {
+        if exhausted || shares.len() < n_modes || top >= k_ref || 2 * n_modes > MAX_SECTION_MODES {
             return Ok(None);
         }
         n_modes *= 2;
@@ -880,12 +882,12 @@ pub enum SectionTmSource {
         /// rad / mesh unit, with `δ_c` = [`TM_SECTION_MARGIN`] and `k_face`
         /// the face estimate ([`TmCutoffEstimate::k_c`]).
         k_c: f64,
-        /// The deeper section's depth (mesh units, either side of the
-        /// port plane): the reach clipped to the guide's own extent.
+        /// Maximum nearest-point distance from a tet to the port plane for
+        /// inclusion in the deeper section (mesh units).
         depth: f64,
         /// Lowest TM-like mode of the deeper section.
         k_deep: f64,
-        /// The shallower section's depth.
+        /// Nearest-point distance threshold for the shallower section (mesh units).
         depth_shallow: f64,
         /// Lowest TM-like mode of the shallower section (`k_deep` when both
         /// depths select the same tets and one solve served both).
@@ -912,6 +914,8 @@ pub enum SectionTmFallback {
     OpenRim,
     /// The face estimate has no finite TM cutoff.
     NoFaceCutoff,
+    /// The supplied section reach is NaN.
+    UndefinedReach,
     /// No tet of the mesh lies over the port face.
     EmptySection,
     /// The guide extends beyond the section reach, so a PEC-closed section
@@ -936,11 +940,11 @@ pub enum SectionTmFallback {
     /// mode: the cut, or a box resonance of one depth, moves the value, so
     /// it is not the guide's.
     DepthSensitive {
-        /// The deeper section's depth.
+        /// Nearest-point distance threshold for the deeper section (mesh units).
         depth: f64,
         /// Its lowest TM-like mode.
         k_deep: f64,
-        /// The shallower section's depth.
+        /// Nearest-point distance threshold for the shallower section (mesh units).
         depth_shallow: f64,
         /// Its lowest TM-like mode (`∞` if it has none).
         k_shallow: f64,
@@ -1001,7 +1005,7 @@ impl GuideSectionTm {
                 axial_share,
             } => Some(format!(
                 "the guide section's lowest TM-like p=2 mode (a diagnostic, not a bound) is \
-                 estimated at k_c {k_c:.4} (depths {depth:.3} and {depth_shallow:.3}: \
+                 estimated at k_c {k_c:.4} (tet selection thresholds {depth:.3} and {depth_shallow:.3}: \
                  {k_deep:.4} and {k_shallow:.4}; |E.n| share {axial_share:.2}); the interim \
                  margin-law guard is {law:.4}"
             )),
@@ -1019,6 +1023,7 @@ impl GuideSectionTm {
                     SectionTmFallback::NoFaceCutoff => {
                         "the face has no finite TM cutoff estimate".to_string()
                     }
+                    SectionTmFallback::UndefinedReach => "the section reach is NaN".to_string(),
                     SectionTmFallback::EmptySection => "no tet lies over the port face".to_string(),
                     SectionTmFallback::GuideBeyondReach { extent, reach } => format!(
                         "the guide reaches {extent:.3} from the port plane, beyond the section \
@@ -1039,7 +1044,7 @@ impl GuideSectionTm {
                         k_shallow,
                     } => format!(
                         "the guide section's TM-like mode moves with the cut ({k_deep:.4} at \
-                         depth {depth:.3}, {k_shallow:.4} at {depth_shallow:.3}: more than \
+                         tet selection threshold {depth:.3}, {k_shallow:.4} at {depth_shallow:.3}: more than \
                          {:.0} % apart), so it is not the guide's",
                         100.0 * TM_SECTION_MARGIN
                     ),
@@ -1070,12 +1075,13 @@ impl PortFaceProjection {
     /// over the port face lies within `reach` of the port plane
     /// ([`super::GuideScan::far_extent`] `≤ reach`): the section is then
     /// the whole guide, closed with PEC. A longer guide falls back with
-    /// [`SectionTmFallback::GuideBeyondReach`] and nothing is solved.
+    /// [`SectionTmFallback::GuideBeyondReach`] and nothing is solved. A NaN reach gives
+    /// [`SectionTmFallback::UndefinedReach`]. Positive infinity covers the whole guide.
     ///
-    /// On an eligible guide the section is solved at the reach clipped to
-    /// the guide's extent and at [`TM_GUIDE_SHALLOW_FRACTION`] of it, and
-    /// the estimate is `(1 − δ_c)·min(k_deep, k_shallow, k_face)` with
-    /// `δ_c` = [`TM_SECTION_MARGIN`]. Depths more than
+    /// The deeper threshold is the reach clipped to the largest nearest-point
+    /// distance among footprint tets. The shallower threshold is
+    /// [`TM_GUIDE_SHALLOW_FRACTION`] times that value. The estimate is `(1 − δ_c)·min(k_deep, k_shallow, k_face)` with
+    /// `δ_c` = [`TM_SECTION_MARGIN`]. Mode cutoffs more than
     /// [`TM_SECTION_MARGIN`] apart give [`SectionTmFallback::DepthSensitive`].
     ///
     /// For a p=1 estimate this returns the interim guard unchanged
@@ -1124,6 +1130,9 @@ impl PortFaceProjection {
         let k_face = estimate.k_c();
         if !(k_face.is_finite() && k_face > 0.0) {
             return fallback(SectionTmFallback::NoFaceCutoff);
+        }
+        if reach.is_nan() {
+            return fallback(SectionTmFallback::UndefinedReach);
         }
         let footprint = self.guide_footprint(mesh);
         if footprint.is_empty() {

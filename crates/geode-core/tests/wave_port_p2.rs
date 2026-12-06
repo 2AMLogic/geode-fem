@@ -3486,6 +3486,7 @@ fn option1_section_cutoff(section: &TetMesh, k_ref: f64) -> Option<f64> {
         [0.15, 0.15, 0.15, 0.55],
     ];
     let mut n_modes = 24;
+    let mut exhausted = false;
     loop {
         let mut settings = PecCavitySettings::new((0.45 * k_ref).powi(2), n_modes);
         settings.max_iters = 480.max(5 * n_modes);
@@ -3500,6 +3501,7 @@ fn option1_section_cutoff(section: &TetMesh, k_ref: f64) -> Option<f64> {
         ) {
             Ok(m) => m.modes.modes,
             Err(PecCavityError::TooFewModes { found, .. }) if found > 0 && found < n_modes => {
+                exhausted = true;
                 n_modes = found;
                 continue;
             }
@@ -3528,7 +3530,7 @@ fn option1_section_cutoff(section: &TetMesh, k_ref: f64) -> Option<f64> {
             return Some(k);
         }
         let top = shares.last().map_or(0.0, |m| m.0);
-        if shares.len() < n_modes || top >= k_ref || 2 * n_modes > 96 {
+        if exhausted || shares.len() < n_modes || top >= k_ref || 2 * n_modes > 96 {
             return None;
         }
         n_modes *= 2;
@@ -3671,6 +3673,7 @@ fn section_class(d: &GuideSectionTm) -> &'static str {
             SectionTmFallback::ElementOrderP1 => "ElementOrderP1",
             SectionTmFallback::OpenRim => "OpenRim",
             SectionTmFallback::NoFaceCutoff => "NoFaceCutoff",
+            SectionTmFallback::UndefinedReach => "UndefinedReach",
             SectionTmFallback::EmptySection => "EmptySection",
             SectionTmFallback::GuideBeyondReach { .. } => "GuideBeyondReach",
             SectionTmFallback::NoTmLikeMode => "NoTmLikeMode",
@@ -4450,6 +4453,18 @@ fn guide_section_tm_diagnostic_falls_back_typed() {
             && note.contains(&format!("{:.4}", p2.guard_k_c())),
         "{note}"
     );
+    let undefined =
+        face.guide_section_tm_diagnostic::<B>(&long.mesh, &p2, None, f64::NAN, &device());
+    assert_eq!(
+        undefined.source,
+        SectionTmSource::MarginLaw {
+            reason: SectionTmFallback::UndefinedReach
+        }
+    );
+    assert_eq!(
+        undefined.margin_law_guard_k_c.to_bits(),
+        p2.guard_k_c().to_bits()
+    );
     // A reach that covers the guide: eligible, the same estimate as with
     // the window of the guard, and a note that says it is not a bound.
     let (face, p2, reach) = face_estimate(&g.mesh, &g.port1_faces, ElementOrder::P2);
@@ -4458,6 +4473,9 @@ fn guide_section_tm_diagnostic_falls_back_typed() {
     let wide = face.guide_section_tm_diagnostic::<B>(&g.mesh, &p2, None, extent, &device());
     assert!(d.is_computed() && wide.is_computed(), "{d:?}");
     assert_eq!(d.source, wide.source);
+    let unbounded =
+        face.guide_section_tm_diagnostic::<B>(&g.mesh, &p2, None, f64::INFINITY, &device());
+    assert_eq!(d.source, unbounded.source);
     assert_eq!(d.margin_law_guard_k_c.to_bits(), p2.guard_k_c().to_bits());
     let note = d.note().expect("note");
     assert!(
@@ -4466,6 +4484,32 @@ fn guide_section_tm_diagnostic_falls_back_typed() {
             && note.contains(&format!("margin-law guard is {:.4}", p2.guard_k_c())),
         "{note}"
     );
+}
+
+#[test]
+fn guide_section_tm_diagnostic_exhausts_physical_modes() {
+    // Both physical modes are below the face cutoff and neither is TM-like.
+    let mesh = TetMesh {
+        nodes: vec![
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0., 4., 0.],
+            [0., 0., 1.5],
+            [0., 0., -1.5],
+        ],
+        tets: vec![[0, 1, 2, 3], [0, 2, 1, 4]],
+        physical_groups: Default::default(),
+    };
+    let (face, est, _) = face_estimate(&mesh, &[[0, 1, 3], [0, 4, 1]], ElementOrder::P2);
+    let reach = tm_guard_axial_reach(est.k_c(), est.k_c() / 8.);
+    let d = face.guide_section_tm_diagnostic::<B>(&mesh, &est, None, reach, &device());
+    assert_eq!(
+        d.source,
+        SectionTmSource::MarginLaw {
+            reason: SectionTmFallback::NoTmLikeMode
+        }
+    );
+    assert_eq!(d.margin_law_guard_k_c.to_bits(), est.guard_k_c().to_bits());
 }
 
 /// The library's guide-section diagnostic is the option 1 the #955 tables
