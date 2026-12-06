@@ -4,7 +4,7 @@ Roadmap generated from the current GitHub label state by the Loom Guide role.
 Everything between the markers below is regenerated; do not edit it by hand.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-04T09:59:28Z (snapshot; compare against live labels)_
+_Generated: 2026-12-06T05:30:37Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -22,12 +22,13 @@ _None._
 `loom:important`; taken before unlabelled work.
 
 - **#1626**: Bring CHANGELOG [Unreleased] up to date with features merged since v0.9.0
+- **#1629**: Research note: can Palace model the Design A Floquet cell for the #1581 cross-check?
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-_None._
+- **#1629**: Research note: can Palace model the Design A Floquet cell for the #1581 cross-check?
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -71,15 +72,13 @@ Issues carrying `loom:curated`.
 - **#1237**: Resolve remaining archive and parser dependency security advisories *(curated)* *(held)*
 - **#1255**: [#1251 P1b] Layout schema v2 for IC stacks — holes, 45°, via nets, finite-σ shells, SG13G2 stackup import *(curated)* *(held)*
 - **#1259**: [#841 P2a] Material physics gradients — tan δ, dispersive-model (DS/Debye/Drude) and anisotropic ε/μ parameters *(curated)* *(held)*
-- **#1266**: [#835 P4] Goal-oriented DWR for S-parameters and eigenfrequency — GoalFunctional shared with the adjoint gradients *(curated)* *(held)*
 - **#1288**: layout v2: gds2palace XML stackup importer and scripts/gds2geode-layout.py (IHP 400 pH inductor) *(curated)* *(held)*
 - **#1299**: mshio: error Display dumps unbounded hex of remaining input *(curated)*
 - **#1416**: Prune superseded papers version snapshots (~440 MB tracked) *(curated)*
 - **#1428**: Meep R2.5/R5 Spot runs on the optimized E4 geometry with harness v3 (split from #1427) *(curated)* *(held)*
 - **#1488**: Honest GEODE-vs-Palace comparison (manuscript section) *(curated)*
 - **#1626**: Bring CHANGELOG [Unreleased] up to date with features merged since v0.9.0 *(curated)*
-- **#1629**: Research note: can Palace model the Design A Floquet cell for the #1581 cross-check? *(curated)* *(held)*
-- **#1741**: CI: m-z integration default-tier step (core-tests-b) has no in-script bound or log-retention step — a hang there burns the 45-min job bound and discards the log *(curated)* *(held)*
+- **#1629**: Research note: can Palace model the Design A Floquet cell for the #1581 cross-check? *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -100,13 +99,13 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
-| Important | 1 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| Important | 2 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
 | In Progress (`loom:building`) | 4 |
 | Held, no other bucket | 14 |
 | PRs awaiting review | 3 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 18 |
+| Curated | 16 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 6 |
 <!-- guide:plan-body:end -->
