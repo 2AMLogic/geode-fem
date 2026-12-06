@@ -466,7 +466,7 @@ pub fn discrete_gradient(mesh: &TriMesh) -> SparseColMat<usize, f64> {
 /// one affine triangle: the 8 hierarchical Nédélec-2 functions
 /// ([`tri_nedelec2_basis`]) against the 6 P2-Lagrange gradients
 /// ([`tri_p2_basis`]), in the local orders of [`tri_nedelec2_local`] and
-/// [`tri_p2_local`]. The integrand is at most degree 2 (`N_i` is degree 1,
+/// [`tri_p2_local`]. The integrand is at most degree 3 (interior `N_i` are quadratic,
 /// `∇φ_k` is degree 1), which [`TRI_QUAD_DEG4`] integrates exactly.
 ///
 /// This is deliberately **not** `M₁ D`: the unit test
@@ -601,7 +601,7 @@ pub fn assemble_hybrid_blocks_p2(
 /// The `W` coefficients are those of [`discrete_gradient`] (`∇λ_p`), and the
 /// triangle bubbles never appear. The result is the face analogue of the
 /// Phase 2 gradient ([`crate::eigen::hcurl_null`]): in a hierarchical
-/// scalar basis `(λ_p, 4·λ_aλ_b)` it reads `±1` on `W` and `1` on `Q`, and
+/// scalar basis `(λ_p, λ_aλ_b)` it reads `±1` on `W` and `1` on `Q`, and
 /// a Lagrange hat is `φ_p = λ_p − 2λ_pλ_q − 2λ_pλ_r`.
 pub fn discrete_gradient_p2(mesh: &TriMesh) -> SparseColMat<usize, f64> {
     let n_nodes = mesh.n_nodes();
@@ -823,7 +823,7 @@ impl Default for HybridPortOpts {
     }
 }
 
-/// One hybrid port mode of the p=1 mixed pencil.
+/// One hybrid port mode on the transverse and longitudinal layouts of its pencil.
 #[derive(Debug, Clone)]
 pub struct HybridPortMode {
     /// Squared propagation constant (negative: evanescent).
@@ -1158,8 +1158,7 @@ pub fn solve_hybrid_port_modes(
     opts: &HybridPortOpts,
 ) -> Result<HybridPortModeSet, HybridPortError> {
     assert!(k0 > 0.0, "k0 must be positive; got {k0}");
-    let eps_max = eps_r.iter().copied().fold(f64::MIN, f64::max);
-    assert!(eps_max > 0.0, "eps_r must be positive");
+    let eps_max = max_positive_permittivity(eps_r);
     let blocks = assemble_hybrid_blocks(mesh, eps_r)?;
     solve_hybrid_pencil_modes(
         &blocks,
@@ -1190,7 +1189,7 @@ pub fn solve_hybrid_port_modes(
 ///
 /// # Panics
 ///
-/// Panics unless `k0 > 0` and every `eps_r` is positive.
+/// Panics unless `k0 > 0` and each triangle has a finite, positive permittivity.
 pub fn solve_hybrid_port_modes_p2(
     mesh: &TriMesh,
     eps_r: &[f64],
@@ -1200,8 +1199,7 @@ pub fn solve_hybrid_port_modes_p2(
     opts: &HybridPortOpts,
 ) -> Result<HybridPortModeSet, HybridPortError> {
     assert!(k0 > 0.0, "k0 must be positive; got {k0}");
-    let eps_max = eps_r.iter().copied().fold(f64::MIN, f64::max);
-    assert!(eps_max > 0.0, "eps_r must be positive");
+    let eps_max = max_positive_permittivity(eps_r);
     let blocks = assemble_hybrid_blocks_p2(mesh, eps_r)?;
     solve_hybrid_pencil_modes(
         &blocks,
@@ -1211,6 +1209,17 @@ pub fn solve_hybrid_port_modes_p2(
         eps_max,
         opts,
     )
+}
+
+fn max_positive_permittivity(eps_r: &[f64]) -> f64 {
+    assert!(!eps_r.is_empty(), "eps_r must contain per-triangle values");
+    eps_r.iter().copied().fold(0.0, |max, eps| {
+        assert!(
+            eps.is_finite() && eps > 0.0,
+            "eps_r must be finite and positive on every triangle"
+        );
+        max.max(eps)
+    })
 }
 
 /// The order-agnostic solver core behind [`solve_hybrid_port_modes`] (p=1)

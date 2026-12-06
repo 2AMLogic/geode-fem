@@ -1778,39 +1778,6 @@ pub fn tri_nedelec2_local(coords: &[[f64; 2]; 3]) -> ([[f64; 8]; 8], [[f64; 8]; 
     (k_local, m_local, area)
 }
 
-/// Closed-form local **quadratic (P2) scalar Lagrange** stiffness and mass
-/// matrices for an affine triangle — the second-order element kernel of the
-/// 2-D scalar-Poisson operator `−∇·(ν∇u) = f`.
-///
-/// Second-order sibling of [`tri_p1_local`]. The six DOFs are the three
-/// vertices plus the three edge midpoints, in the order
-/// `[v0, v1, v2, e0, e1, e2]` where the edges follow [`TRI_LOCAL_EDGES`]
-/// (`e0 = (0,1)`, `e1 = (0,2)`, `e2 = (1,2)`). This matches the global
-/// DOF numbering the P2 magnetostatic assembler uses: vertex DOFs keep the
-/// node index; edge-midpoint DOFs are offset by `n_nodes` via
-/// [`TriMesh::edges`]/[`TriMesh::tri_edges`] (the edge *sign* is irrelevant
-/// for unsigned scalar Lagrange DOFs, unlike the signed Nédélec assembler).
-///
-/// The quadratic basis in barycentric coordinates is
-///
-/// ```text
-///   vertex p:   φ_p   = λ_p (2 λ_p − 1) ,   ∇φ_p  = (4 λ_p − 1) ∇λ_p
-///   edge (a,b): φ_ab  = 4 λ_a λ_b ,         ∇φ_ab = 4 (λ_a ∇λ_b + λ_b ∇λ_a)
-/// ```
-///
-/// so the basis gradients are **linear** in the barycentrics; the stiffness
-/// integrand `∇φ_i·∇φ_j` is degree-2 and the mass integrand `φ_i φ_j` is
-/// degree-4. Both are integrated exactly by the shared degree-4 rule
-/// [`TRI_QUAD_DEG4`] (the same rule [`tri_nedelec2_local`] uses), and the
-/// barycentric gradients / signed area come from the shared
-/// `tri_bary_grads` helper so the P1, P2, and Nédélec element geometry
-/// cannot drift apart.
-///
-/// Returns `(k_local, m_local, signed_area)` where `k_local` (6×6) is the
-/// Dirichlet-energy stiffness `∫ ∇φ_p·∇φ_q dA`, `m_local` (6×6) is the
-/// consistent mass `∫ φ_p φ_q dA`, and the signed area is positive for CCW
-/// vertex order. As with [`tri_p1_local`], the per-element reluctivity
-/// `ν = 1/μ_r` weights the stiffness at assembly time.
 /// Evaluate the six P2-Lagrange basis **values and gradients** at the
 /// barycentric point `lam = (λ₀, λ₁, λ₂)` of an affine triangle with
 /// barycentric gradients `grad = ∇λ_p` ([`tri_bary_grads`]) — the single
@@ -1847,6 +1814,39 @@ pub(crate) fn tri_p2_basis(grad: &[[f64; 2]; 3], lam: [f64; 3]) -> ([f64; 6], [[
     (val, gr)
 }
 
+/// Closed-form local **quadratic (P2) scalar Lagrange** stiffness and mass
+/// matrices for an affine triangle — the second-order element kernel of the
+/// 2-D scalar-Poisson operator `−∇·(ν∇u) = f`.
+///
+/// Second-order sibling of [`tri_p1_local`]. The six DOFs are the three
+/// vertices plus the three edge midpoints, in the order
+/// `[v0, v1, v2, e0, e1, e2]` where the edges follow [`TRI_LOCAL_EDGES`]
+/// (`e0 = (0,1)`, `e1 = (0,2)`, `e2 = (1,2)`). This matches the global
+/// DOF numbering the P2 magnetostatic assembler uses: vertex DOFs keep the
+/// node index; edge-midpoint DOFs are offset by `n_nodes` via
+/// [`TriMesh::edges`]/[`TriMesh::tri_edges`] (the edge *sign* is irrelevant
+/// for unsigned scalar Lagrange DOFs, unlike the signed Nédélec assembler).
+///
+/// The quadratic basis in barycentric coordinates is
+///
+/// ```text
+///   vertex p:   φ_p   = λ_p (2 λ_p − 1) ,   ∇φ_p  = (4 λ_p − 1) ∇λ_p
+///   edge (a,b): φ_ab  = 4 λ_a λ_b ,         ∇φ_ab = 4 (λ_a ∇λ_b + λ_b ∇λ_a)
+/// ```
+///
+/// so the basis gradients are **linear** in the barycentrics; the stiffness
+/// integrand `∇φ_i·∇φ_j` is degree-2 and the mass integrand `φ_i φ_j` is
+/// degree-4. Both are integrated exactly by the shared degree-4 rule
+/// [`TRI_QUAD_DEG4`] (the same rule [`tri_nedelec2_local`] uses), and the
+/// barycentric gradients / signed area come from the shared
+/// `tri_bary_grads` helper so the P1, P2, and Nédélec element geometry
+/// cannot drift apart.
+///
+/// Returns `(k_local, m_local, signed_area)` where `k_local` (6×6) is the
+/// Dirichlet-energy stiffness `∫ ∇φ_p·∇φ_q dA`, `m_local` (6×6) is the
+/// consistent mass `∫ φ_p φ_q dA`, and the signed area is positive for CCW
+/// vertex order. As with [`tri_p1_local`], the per-element reluctivity
+/// `ν = 1/μ_r` weights the stiffness at assembly time.
 pub fn tri_p2_local(coords: &[[f64; 2]; 3]) -> ([[f64; 6]; 6], [[f64; 6]; 6], f64) {
     let (grad, _gram, signed_area, area_abs) = tri_bary_grads(coords);
 

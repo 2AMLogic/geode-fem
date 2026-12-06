@@ -21,10 +21,17 @@
 
 use faer::c64;
 use geode_core::analytic::loaded_guide::{LoadedGuideMode, LsFamily, SlabLoadedGuide};
+use geode_core::analytic::port_mode_accuracy::{
+    UniformRefinement, match_refined_modes, mode_local_indicator,
+};
+use geode_core::analytic::port_mode_sensitivity::{
+    FaceDesign, FaceModes, PortFace, PortModeSensitivityError, cluster_sensitivity, real_eps,
+};
 use geode_core::analytic::port_modes::{
     HybridPecMasks, HybridPecMasksP2, HybridPortMode, HybridPortModeSet, HybridPortOpts,
     NULL_BETA_SQ_TOL, assemble_hybrid_blocks_p2, assemble_hybrid_pencil, discrete_gradient_p2,
-    solve_hybrid_port_modes_p2, sparse_matvec, transverse_pairing_vector_p2,
+    solve_hybrid_port_modes, solve_hybrid_port_modes_p2, sparse_matvec,
+    transverse_pairing_vector_p2,
 };
 use geode_core::analytic::waveguide::{TriMesh, rect_tri_mesh};
 
@@ -89,6 +96,79 @@ fn solve(f: &Fixture, k0: f64, n_evanescent: usize) -> HybridPortModeSet {
     .unwrap_or_else(|e| panic!("solve: {e}"))
 }
 
+#[test]
+fn p1_apis_reject_quadratic_modes() {
+    let f = fixture(4, 2.25, 1.0);
+    let k0 = 3.0;
+    let quadratic = solve(&f, k0, 0);
+    let coarse = &quadratic.modes[0];
+    let masks = HybridPecMasks::from_mesh(&f.mesh, None);
+    let face = PortFace {
+        mesh: &f.mesh,
+        interior_edge_mask: &masks.interior_edge_mask,
+        free_node_mask: &masks.free_node_mask,
+        k0,
+    };
+    let err = cluster_sensitivity(
+        face,
+        &real_eps(&f.eps_r),
+        FaceModes::Real(&quadratic),
+        0,
+        &FaceDesign::new(&f.mesh),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, PortModeSensitivityError::InvalidInput(msg) if msg.contains("DOF layout mismatch"))
+    );
+
+    let refinement = UniformRefinement::new(
+        &f.mesh,
+        &f.eps_r,
+        face.interior_edge_mask,
+        face.free_node_mask,
+    );
+    let refined = solve_hybrid_port_modes(
+        &refinement.mesh,
+        &refinement.eps_r,
+        &refinement.interior_edge_mask,
+        &refinement.free_node_mask,
+        k0,
+        &HybridPortOpts::default(),
+    )
+    .unwrap();
+    assert!(
+        std::panic::catch_unwind(|| match_refined_modes(&refinement, &[coarse], &refined)).is_err()
+    );
+    assert!(
+        std::panic::catch_unwind(|| mode_local_indicator(&refinement, coarse, &refined.modes[0]))
+            .is_err()
+    );
+}
+
+#[test]
+#[should_panic(expected = "positive on every triangle")]
+fn p2_rejects_one_negative_permittivity() {
+    let mut f = fixture(4, 2.25, 1.0);
+    f.eps_r[0] = -0.1;
+    solve(&f, 3.0, 0);
+}
+
+#[test]
+#[should_panic(expected = "positive on every triangle")]
+fn p1_rejects_one_negative_permittivity() {
+    let mut f = fixture(4, 2.25, 1.0);
+    f.eps_r[0] = -0.1;
+    let masks = HybridPecMasks::from_mesh(&f.mesh, None);
+    let _ = solve_hybrid_port_modes(
+        &f.mesh,
+        &f.eps_r,
+        &masks.interior_edge_mask,
+        &masks.free_node_mask,
+        3.0,
+        &HybridPortOpts::default(),
+    );
+}
+
 fn beta_abs(beta_sq: f64) -> f64 {
     beta_sq.abs().sqrt()
 }
@@ -98,36 +178,25 @@ fn beta_err(fem: f64, oracle: f64) -> f64 {
     (beta_abs(fem) - beta_abs(oracle)).abs() / beta_abs(oracle)
 }
 
-/// Convergence summary of one mode over `[TRIPLE]`: its relative `β` error
-/// at `h = b/16`, the `β²` rate of the finest doubling (`b/16 → b/32`) and
-/// the mean rate over both doublings (`½·log₂(e_b/8 / e_b/32)`).
-fn converge(vals: [f64; 3], oracle: f64) -> (f64, f64, f64) {
-    let e: [f64; 3] = vals.map(|b| (b - oracle).abs());
-    let finest = (e[1] / e[2]).log2();
-    let mean = 0.5 * (e[0] / e[2]).log2();
-    (beta_err(vals[1], oracle), finest, mean)
-}
-
 /// Assert the issue's bars for one mode over `[TRIPLE]`: `β` error
 /// `≤ BETA_TOL` at `h = b/16` and `β²` rate `≥ RATE_MIN` on both doublings.
 fn check(label: &str, vals: [f64; 3], oracle: f64) {
-    let (err16, finest, mean) = converge(vals, oracle);
+    let err16 = beta_err(vals[1], oracle);
     let e: [f64; 3] = vals.map(|b| (b - oracle).abs());
+    let coarse = (e[0] / e[1]).log2();
+    let finest = (e[1] / e[2]).log2();
     println!(
-        "{label}: |Δβ²| b/8 {:#.3e} b/16 {:#.3e} b/32 {:#.3e}; β² rate b/8→b/16 {:.2}, \
-         b/16→b/32 {finest:.2} (mean {mean:.2}); β err b/16 {err16:.2e}",
-        e[0],
-        e[1],
-        e[2],
-        (e[0] / e[1]).log2(),
+        "{label}: |Δβ²| b/8 {:#.3e} b/16 {:#.3e} b/32 {:#.3e}; β² rate b/8→b/16 {coarse:.2}, \
+         b/16→b/32 {finest:.2}; β err b/16 {err16:.2e}",
+        e[0], e[1], e[2],
     );
     assert!(
         err16 <= BETA_TOL,
         "{label}: β error at b/16 is {err16:.3e} > {BETA_TOL:.1e}"
     );
     assert!(
-        finest >= RATE_MIN && mean >= RATE_MIN,
-        "{label}: β² rate {finest:.2} (b/16→b/32) / {mean:.2} (b/8→b/32) < {RATE_MIN}"
+        coarse >= RATE_MIN && finest >= RATE_MIN,
+        "{label}: β² rate below {RATE_MIN} on a refinement: {coarse:.2} (b/8→b/16), {finest:.2} (b/16→b/32)"
     );
 }
 
