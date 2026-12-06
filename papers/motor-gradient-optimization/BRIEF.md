@@ -15,6 +15,8 @@ public_repo_url: "https://github.com/rjwalters/geode-fem"
 science_card_id: 3
 ---
 
+> **Archived versions.** The current and published versions and their historical inputs stay in-tree. See the [archive guide](../README.md#archived-versions) for the retained inputs and how to recover other snapshots from `papers-archive-2026-11`.
+
 # v23 — published on Zenodo (v1), 2026-10-25 — CURRENT
 
 **Published.** `motor-gradient-optimization.23/` is the paper of record for Zenodo v1, 43 pages.
