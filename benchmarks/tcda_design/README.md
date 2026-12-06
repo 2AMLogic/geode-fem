@@ -373,6 +373,7 @@ question #1581 asked.
 | H(curl) DOFs before the periodic constraint | 68334 | 13123 |
 | one 50-point forward pass | **7279.1 s** (2.02 h) | 216.6 s |
 | per point | 124.5 - 203.3 s (mean 145.5) | 4 - 5 s |
+| peak memory, one p=2 solve | 24.7 GB | |
 
 The sweep is **resumable**: each `Gamma_active` is appended to
 `results_p2.points.toml` as soon as it is solved, and a restart reuses them
@@ -446,8 +447,10 @@ without a solve:
 - the headline is restated as literals (-3.86 dB, +2.41 dB, floor missed), so
   a re-solve that moves it fails a test instead of only rewriting the record.
 
-The solve pin is `#[ignore]`d, one p=2 factorization being minutes and tens
-of GB:
+The solve pin is `#[ignore]`d, one p=2 factorization being about 130 s and
+25 GB of RAM at peak (24.7 GB maximum resident set size with 4 threads,
+measured on the dispatch worker). Run once by hand on the merged tree it
+printed `p=2: ω/π=1.1 θ=60° φ=0°: -3.86 dB (recorded -3.86)`:
 
 ```sh
 cargo test --release -j2 -p geode-core --test tcda_design -- --ignored --nocapture \

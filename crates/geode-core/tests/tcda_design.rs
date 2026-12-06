@@ -32,8 +32,8 @@
 //!    shift and gate follow from that journal and the p=1 record; and the
 //!    headline numbers are restated in one place, so a re-solve that moves
 //!    them fails a test instead of only rewriting the record. The solve
-//!    itself is a separate `#[ignore]`d pin — one p=2 factorization is
-//!    minutes and tens of GB.
+//!    itself is a separate `#[ignore]`d pin: one p=2 factorization of this
+//!    mesh takes about 130 s and 25 GB of RAM at peak.
 //!
 //! The direct solves are release-only, like `tcda_baseline.rs`.
 
@@ -1259,14 +1259,16 @@ fn the_recorded_p2_worst_case_and_shift_are_the_recorded_numbers() {
 /// **The #1581 pin.** Rebuilds the driver at p=2 with the recorded
 /// `n_edge` and the recorded design, and re-solves the recorded p=2 worst
 /// point against the p=2 record, within `TOL_DB`. One p=2 factorization of
-/// this mesh is minutes and needs tens of GB, so it is not in any CI tier:
+/// this mesh takes about 130 s and 25 GB of RAM at peak (measured: 24.7 GB
+/// maximum resident set size, 4 threads, on a shared host), so it is not in
+/// any CI tier:
 ///
 /// ```sh
 /// cargo test --release -j2 -p geode-core --test tcda_design -- --ignored \
 ///     the_recorded_p2_forward_run_reproduces_its_worst_case
 /// ```
 #[test]
-#[ignore = "one p=2 factorization is minutes and tens of GB: run it where both are available"]
+#[ignore = "one p=2 factorization is about 130 s and 25 GB of RAM: run it where both are available"]
 fn the_recorded_p2_forward_run_reproduces_its_worst_case() {
     let doc = p2_record();
     let theta = float_list(&doc, &["run", "final_theta_mm"]);
