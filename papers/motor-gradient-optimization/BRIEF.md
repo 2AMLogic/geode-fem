@@ -15,7 +15,7 @@ public_repo_url: "https://github.com/rjwalters/geode-fem"
 science_card_id: 3
 ---
 
-> **Archived versions.** Only the current and the Zenodo-published version of this thread are kept in-tree. Earlier `<thread>.N/` snapshots and their critic siblings (mentioned in the history below) were pruned from `main` in #1416 and live at the git tag `papers-archive-2026-11`; recover one with `git checkout papers-archive-2026-11 -- papers/<thread>/<thread>.N`.
+> **Archived versions.** The current and published versions and their historical inputs stay in-tree. See the [archive guide](../README.md#archived-versions) for the retained inputs and how to recover other snapshots from `papers-archive-2026-11`.
 
 # v23 — published on Zenodo (v1), 2026-10-25 — CURRENT
 

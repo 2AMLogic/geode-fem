@@ -2,10 +2,9 @@
 
 Paper threads written with the Anvil `paper` skill. Each thread lives in
 `papers/<thread>/`. Each version is an immutable `<thread>.N/` dir, with critic
-siblings next to it (`.review/`, `.audit/`, `.numeric/`, ...). Only the current
-version and the Zenodo-published version of each thread are kept in-tree; older
-versions are archived (see [Archived versions](#archived-versions)). The kept
-versions are:
+siblings next to it (`.review/`, `.audit/`, `.numeric/`, ...). The current and
+Zenodo-published versions are listed below. Historical inputs used by the
+retained papers and their tools also stay in-tree (see [Archived versions](#archived-versions)).
 
 | Thread | Current and published versions |
 |---|---|
@@ -15,10 +14,20 @@ versions are:
 
 ## Archived versions
 
-The superseded `<thread>.N/` snapshots and their critic siblings were pruned
-from `main` in #1416. They are preserved at the annotated git tag
-**`papers-archive-2026-11`**, which points at the last commit that still had
-them. To recover one:
+The following historical inputs stay in-tree:
+
+- **Conformal antenna v1–v11 and their critic siblings.** The evidence verifier
+  compares these directories with the merge base and reads v9–v11 directly.
+- **Transmon v9–v22.** The figure checks read v9 and v19, and the evidence
+  verifier checks the v10–v22 manuscripts and reads the v9 literature search.
+  Anvil also uses the v0 literature search when drafting.
+- **Motor v6, v17 and v19–v22.** The coarse-physics screen reads v6.
+  Published package links resolve to v17 and v22. Anvil runs the motor checks
+  in v22, where they compare earlier versions against v19–v21.
+
+The remaining superseded snapshots and critic siblings pruned in #1416
+are available at the annotated git tag **`papers-archive-2026-11`**.
+To recover one:
 
 ```bash
 git checkout papers-archive-2026-11 -- papers/<thread>/<thread>.N
@@ -106,8 +115,7 @@ only ever hold class or style files, and never a `.bbl` or `.aux`.
 - **Don't edit the copies in published versions.** They're frozen snapshots.
   `build.sh` prints a note if a version's copy differs from `_shared`.
 - **`_shared` is pinned on purpose.** It matches, byte for byte, the copy that
-  `transmon-benchmark.1`–`.6` and `conformal-antenna-diffopt.4` (both archived,
-  see below) were built against (sha256 `04d59909…a565e`, header "Default LaTeX class for
+  `transmon-benchmark.1`–`.6` and `conformal-antenna-diffopt.4` were built against (sha256 `04d59909…a565e`, header "Default LaTeX class for
   anvil:pub"). Upstream Anvil has since revised the class: it loads
   `longtable`, `array`, and `calc` before `caption` (anvil#1328). Refreshing
   `_shared` from upstream is a deliberate change, and you should rebuild the
