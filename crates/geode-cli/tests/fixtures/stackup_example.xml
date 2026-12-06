@@ -1,21 +1,34 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Self-authored example stackup (issue #1288). Not derived from any
-     gds2palace / IHP file; the layers are deliberately listed out of
-     z-order. Units: microns. -->
-<Stackup Unit="1e-6">
+     gds2palace or foundry file: only the element and attribute names are
+     the public gds2palace stackup format's (its format reference,
+     doc/XML_stackup_format/XML_stackup_format.md); the stack itself is a
+     made-up two-metal test case, and its layers are deliberately listed
+     out of z-order.
+
+     Values are in microns. <Dielectrics> are listed top to bottom: the
+     ones with a Thickness stack upward from z = 0, the one with Zmin /
+     Zmax sits where it says. <Substrate Offset> shifts every <Layer>. -->
+<Stackup schemaVersion="2.0">
   <Materials>
-    <Material Name="Si"   Type="Dielectric" Permittivity="11.9"/>
-    <Material Name="SiO2" Type="Dielectric" Permittivity="4.1"/>
+    <Material Name="Si"   Type="Semiconductor" Permittivity="11.9" Conductivity="2"/>
+    <Material Name="SiO2" Type="Dielectric" Permittivity="4.1" DielectricLossTangent="0.01"/>
     <Material Name="Nit"  Type="Dielectric" Permittivity="6.6"/>
-    <Material Name="Cu"   Type="Conductor"  Conductivity="5.8e7"/>
-    <Material Name="PEC"  Type="Conductor"/>
+    <Material Name="Cu"   Type="Conductor" Conductivity="5.8e7"/>
   </Materials>
-  <Layers>
-    <Layer Name="top_pec"     Material="PEC" Zmin="6"   Zmax="7"/>
-    <Layer Name="passivation" Material="Nit" Zmin="8"   Zmax="10"/>
-    <Layer Name="oxide"       Material="SiO2" Zmin="0"  Zmax="8"/>
-    <Layer Name="via_sheet"   Material="Cu"  Zmin="3"   Zmax="3"/>
-    <Layer Name="m1"          Material="Cu"  Zmin="2"   Zmax="3"/>
-    <Layer Name="substrate"   Material="Si"  Zmin="-20" Zmax="0"/>
-  </Layers>
+  <ELayers LengthUnit="um">
+    <Dielectrics>
+      <!-- Undeclared AIR is the format's built-in vacuum. -->
+      <Dielectric Name="air"         Material="AIR"  Zmin="30" Zmax="40"/>
+      <Dielectric Name="passivation" Material="Nit"  Thickness="2"/>
+      <Dielectric Name="oxide"       Material="SiO2" Thickness="8"/>
+      <Dielectric Name="substrate"   Material="Si"   Thickness="20"/>
+    </Dielectrics>
+    <Layers>
+      <Substrate Offset="1"/>
+      <Layer Name="top_pec"   Type="sheet"     Material="PEC" Zmin="5" Zmax="5" Layer="250"/>
+      <Layer Name="via_sheet" Type="via"       Material="Cu"  Zmin="2" Zmax="2" Layer="19"/>
+      <Layer Name="m1"        Type="conductor" Material="Cu"  Zmin="1" Zmax="2" Layer="8"/>
+    </Layers>
+  </ELayers>
 </Stackup>

@@ -15,12 +15,18 @@ Arguments (`-rd key=value`):
 Layer map JSON:
   {
     "layers": [{"layer": 8, "datatype": 0, "name": "TopMetal1",
-                "z_bottom": 4.0, "thickness": 2.0}, ...],
+                "z_bottom": 4.0, "thickness": 2.0, "net": "ind", ...}, ...],
     "template": {"dielectrics": [...], "margin": 20.0, "mesh": {...},
                  "ports": [...]}           # optional; merged into the output
   }
 Coordinates are emitted in microns (`length_unit_m` = 1e-6); z_bottom and
-thickness in the layer map are therefore microns too.
+thickness in the layer map are therefore microns too. `datatype` defaults
+to 0 and `thickness` to 0 (a sheet); omit `z_bottom` / `thickness` and pass
+`geode mesh --stackup <xml>` to have the stackup layer of the same name
+fill them. An optional `net` puts every polygon of that layer into the
+conductor group of the same name, so stacked metal and its vias resolve as
+one conductor (`geode mesh --analysis capacitance` requires that of touching
+layers).
 Hierarchy and array instances are flattened. Polygons come out as outer ring
 plus holes (KLayout `Region.merged()`), so touching shapes on one layer merge.
 """
@@ -68,6 +74,8 @@ def convert(gds, cell_name, layermap, out):
                 "name": f"{ent['name']}_{i}",
                 "outer": _ring(poly.each_point_hull(), layout.dbu),
             }
+            if ent.get("net"):
+                entry["net"] = ent["net"]
             holes = [
                 _ring(poly.each_point_hole(h), layout.dbu)
                 for h in range(poly.holes())
@@ -77,14 +85,14 @@ def convert(gds, cell_name, layermap, out):
             polys.append(entry)
         if not polys:
             continue
-        conductors.append(
-            {
-                "name": ent["name"],
-                "z_bottom": ent["z_bottom"],
-                "thickness": ent.get("thickness", 0.0),
-                "polygons": polys,
-            }
-        )
+        conductor = {"name": ent["name"], "polygons": polys}
+        # Omit `z_bottom` / `thickness` to let `geode mesh --stackup`
+        # fill them from the stackup layer of the same name.
+        if "z_bottom" in ent:
+            conductor["z_bottom"] = ent["z_bottom"]
+        if "thickness" in ent:
+            conductor["thickness"] = ent["thickness"]
+        conductors.append(conductor)
     doc = {"schema_version": 1, "length_unit_m": 1e-6}  # coordinates are emitted in microns
     doc["description"] = f"{cell.name} flattened from {gds} by gds2geode-layout.py"
     doc.update(lm.get("template", {}))
