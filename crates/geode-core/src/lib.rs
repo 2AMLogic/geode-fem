@@ -1,32 +1,50 @@
 //! GEODE-FEM core: solver primitives over Burn tensor IR.
 //!
-//! This is the bootstrap surface (issue #2). The traits below are
-//! intentionally thin placeholders that establish the directional
-//! shape of the API; concrete implementations arrive with scalar
-//! Helmholtz (#3) and the eigenmode solver work that follows.
+//! The crate root re-exports three thin, backend-parameterized traits
+//! ([`Mesh`], [`Element`], [`Operator`]). They are reserved API surface:
+//! nothing in this workspace implements or consumes them today, and the
+//! solver paths use concrete types instead. They are kept (not removed or
+//! deprecated) as the crate's conceptual entry point — see epic #377,
+//! open question 1.
 
+#[cfg(feature = "tensor")]
 pub mod adapt;
+#[cfg(feature = "tensor")]
 pub mod adjoint;
+#[cfg(feature = "tensor")]
 pub mod analytic;
 pub mod assembly;
 pub mod constants;
+#[cfg(feature = "tensor")]
 pub(crate) mod dense_ops;
 pub mod derham;
+#[cfg(feature = "tensor")]
 pub mod driven;
+#[cfg(feature = "tensor")]
+pub(crate) mod dual;
 pub mod eigen;
 pub mod elements;
+#[cfg(feature = "tensor")]
 pub mod interop;
 pub mod mesh;
+#[cfg(feature = "tensor")]
 pub mod postproc;
+#[cfg(feature = "tensor")]
 pub mod prelude;
+#[cfg(feature = "tensor")]
 pub mod quantum;
+pub(crate) mod rng;
+#[cfg(feature = "tensor")]
 pub mod shape;
+#[cfg(feature = "tensor")]
 pub mod solver;
 pub(crate) mod sparse_ops;
+#[cfg(feature = "tensor")]
 pub mod traits;
 pub(crate) mod vec3;
 
 #[cfg(feature = "testing")]
+#[cfg(feature = "tensor")]
 pub mod testing;
 
 // Core traits stay reachable at the crate root WITHOUT deprecation (epic
@@ -35,4 +53,5 @@ pub mod testing;
 // `mesh/mod.rs`. Every other former flat-root re-export has moved to its
 // canonical module home (`geode_core::<module>::<item>` or
 // `geode_core::prelude::*`) — see epic #377.
+#[cfg(feature = "tensor")]
 pub use traits::{Element, Mesh, Operator};

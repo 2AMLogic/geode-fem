@@ -53,6 +53,8 @@
 
 use std::f64::consts::PI;
 
+use crate::analytic::fiber::bessel_j0;
+
 /// Speed of light in vacuum (m/s) and free-space impedance η₀ (Ω),
 /// re-exported from [`crate::constants`] so existing
 /// `patch::{C_M_PER_S, ETA_0_OHM}` paths keep resolving.
@@ -166,13 +168,6 @@ impl PatchCavity {
         r_ohm
     }
 
-    /// Inset-fed input resistance at probe/inset depth `y0` from a
-    /// radiating edge (Balanis 14-20a): `R_in(y0) = R_in(0) cos²(π y0/L)`.
-    pub fn inset_resistance(&self, y0: f64) -> f64 {
-        let taper = (PI * y0 / self.length).cos();
-        self.edge_resistance() * taper * taper
-    }
-
     /// Loss-limited quality factor `Q ≈ 1 / tan δ` — the dielectric
     /// dissipation factor that dominates the patch loaded-Q for a lossy
     /// FR-4 substrate (radiation and conductor Q are higher, so the
@@ -264,46 +259,6 @@ impl PatchCavity {
         // Broadside intensity is amp(0, ·)² = 1.
         4.0 * PI / integral
     }
-
-    /// Resonant physical length that places `f_res` at the target
-    /// frequency `f_r` for this `W`/`h`/`ε_r` (Balanis 14-6 design
-    /// inversion): `L = c/(2 f_r √ε_eff) − 2ΔL`. (ΔL and ε_eff depend
-    /// only on `W/h` and `ε_r`, not on `L`, so `self.length` is
-    /// ignored.)
-    pub fn design_length(&self, f_r: f64) -> f64 {
-        let e = self.epsilon_eff();
-        C_M_PER_S / (2.0 * f_r * e.sqrt()) - 2.0 * self.delta_l()
-    }
-}
-
-/// Bessel function of the first kind, order 0, via a polynomial
-/// approximation (Abramowitz & Stegun 9.4.1 / 9.4.3). Used only by the
-/// mutual-conductance slot integral, where `< 1e-7` accuracy is far
-/// more than the cavity model itself warrants.
-fn bessel_j0(x: f64) -> f64 {
-    let ax = x.abs();
-    if ax < 8.0 {
-        let y = x * x;
-        let p1 = 57_568_490_574.0
-            + y * (-13_362_590_354.0
-                + y * (651_619_640.7
-                    + y * (-11_214_424.18 + y * (77_392.330_17 + y * -184.905_245_6))));
-        let p2 = 57_568_490_411.0
-            + y * (1_029_532_985.0
-                + y * (9_494_680.718 + y * (59_272.648_53 + y * (267.853_271_2 + y))));
-        p1 / p2
-    } else {
-        let z = 8.0 / ax;
-        let y = z * z;
-        let xx = ax - std::f64::consts::FRAC_PI_4;
-        let p1 = 1.0
-            + y * (-0.109_862_86e-2
-                + y * (0.273_451_04e-4 + y * (-0.207_337_84e-5 + y * 0.209_388_72e-6)));
-        let p2 = -0.156_249_995e-1
-            + y * (0.143_048_8e-3
-                + y * (-0.691_114_6e-5 + y * (0.762_109_5e-6 + y * -0.934_945_2e-7)));
-        (std::f64::consts::FRAC_2_PI / ax).sqrt() * (xx.cos() * p1 - z * xx.sin() * p2)
-    }
 }
 
 #[cfg(test)]
@@ -368,21 +323,9 @@ mod tests {
         );
     }
 
-    /// The design inversion (Balanis 14-6) recovers the published
-    /// L = 0.906 cm for the 10 GHz target.
-    #[test]
-    fn balanis_design_length() {
-        let l_cm = balanis_example_14_1().design_length(10e9) * 100.0;
-        assert!(
-            (l_cm - 0.906).abs() < 1e-3,
-            "design L = {l_cm:.5} cm, Balanis Ex 14.1 reports 0.906 cm"
-        );
-    }
-
     /// The edge input resistance of the Balanis example sits in the
     /// textbook hundreds-of-ohms range for a half-wave patch (Balanis
-    /// notes edge resistances of ~200–300 Ω, tapered down by an inset
-    /// to match 50 Ω).
+    /// notes edge resistances of ~200–300 Ω).
     #[test]
     fn balanis_edge_resistance_in_range() {
         let r = balanis_example_14_1().edge_resistance();
@@ -390,16 +333,6 @@ mod tests {
             (100.0..400.0).contains(&r),
             "edge R_in(0) = {r:.1} Ω outside the expected (100, 400) Ω band"
         );
-        // An inset to the patch center shorts the radiating-edge field,
-        // driving R_in → 0.
-        let r_center = balanis_example_14_1().inset_resistance(0.906e-2 / 2.0);
-        assert!(
-            r_center < 1.0,
-            "R_in at the patch center should taper to ~0, got {r_center:.3} Ω"
-        );
-        // The inset taper is monotone decreasing from the edge inward.
-        let r_quarter = balanis_example_14_1().inset_resistance(0.906e-2 / 4.0);
-        assert!(r_quarter < r && r_quarter > r_center);
     }
 
     /// Pinned cavity-model resonance for the FR-4 fixture geometry

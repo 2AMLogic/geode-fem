@@ -43,9 +43,9 @@ use std::collections::HashMap;
 use faer::c64;
 use faer::sparse::{SparseColMat, SparseColMatRef};
 
-use super::hybrid::{
-    HybridComplexLineReport, HybridLineReport, HybridPortFace, PortAccuracyOpts, PortWarning,
-    PortWarningKind,
+use super::hybrid::HybridPortFace;
+use super::hybrid_report::{
+    HybridComplexLineReport, HybridLineReport, PortAccuracyOpts, PortWarning, PortWarningKind,
 };
 use crate::analytic::lossy_port_modes::{LossyHybridMode, dot_u, lossy_pairing_vector, rmatvec};
 use crate::analytic::port_modes::{
@@ -687,6 +687,71 @@ impl ZOutcome {
     }
 }
 
+/// The outcome of every channel when its refined (`h/2`) solve failed (`why`):
+/// [`ZOutcome::Unavailable`] for a channel with a coarse line impedance
+/// (`coarse_z[c]` is `Some`), [`ZOutcome::NotApplicable`] for the rest.
+pub(super) fn unavailable_z(coarse_z: &[Option<LineZ>], why: &str) -> Vec<ZOutcome> {
+    coarse_z
+        .iter()
+        .map(|l| {
+            l.as_ref().map_or(ZOutcome::NotApplicable, |_| {
+                ZOutcome::Unavailable(why.to_string())
+            })
+        })
+        .collect()
+}
+
+/// The [`ZOutcome`] of every channel of one frequency from its coarse line
+/// impedances `coarse_z[c]` (`None`: no line impedance — no conductor, not
+/// propagating, or no net conductor current, #953), its degenerate
+/// `cluster_sizes[c]`, its refined (`h/2`) counterpart `matched[c]`, the `h/2`
+/// line operators `z_h2` (`None`: they failed to assemble), the observed
+/// impedance rates `z_rates`, and `refined_line(g2, j)`: the refined line
+/// impedances of counterpart `j` on `g2` (`None`: it is not propagating).
+pub(super) fn channel_z_outcomes(
+    coarse_z: &[Option<LineZ>],
+    cluster_sizes: &[usize],
+    matched: &[Option<(usize, f64)>],
+    z_h2: Option<&LineGeom>,
+    z_rates: Option<&[[Option<f64>; 3]]>,
+    mut refined_line: impl FnMut(&LineGeom, usize) -> Option<LineZ>,
+) -> Vec<ZOutcome> {
+    coarse_z
+        .iter()
+        .enumerate()
+        .map(|(c, l1)| {
+            let Some(l1) = l1 else {
+                return ZOutcome::NotApplicable;
+            };
+            let Some(g2) = z_h2 else {
+                return ZOutcome::Unavailable(
+                    "the refined (h/2) line operators did not assemble".into(),
+                );
+            };
+            if cluster_sizes[c] > 1 {
+                return ZOutcome::Unavailable(format!(
+                    "the channel is one of an exactly degenerate cluster of {} modes, whose \
+                     refined counterpart is not unique",
+                    cluster_sizes[c]
+                ));
+            }
+            let Some((j, _)) = matched[c] else {
+                return ZOutcome::Unavailable("no refined (h/2) counterpart matched".into());
+            };
+            let Some(l2) = refined_line(g2, j) else {
+                return ZOutcome::Unavailable(
+                    "the refined (h/2) counterpart is not propagating".into(),
+                );
+            };
+            let rates = z_rates.map_or([None; 3], |r| r[c]);
+            match impedance_accuracy(l1, &l2, &rates) {
+                Some(a) => ZOutcome::Estimate(a),
+                None => ZOutcome::Unavailable("a refined line impedance is not finite".into()),
+            }
+        })
+        .collect()
+}
+
 /// Pending impedance warnings of one port over a sweep: the worst
 /// above-threshold estimate, the first unavailable one and the first
 /// no-net-current one (#953) per channel.
@@ -938,5 +1003,94 @@ mod tests {
         // Diverging: clamped to 0.5.
         assert_eq!(r(46.0, 48.0, 52.0), Some(MIN_IMPEDANCE_RATE));
         assert_eq!(r(48.0, 48.0, 49.0), None);
+    }
+
+    /// #953: a channel without a line impedance is never unavailable, and a
+    /// failed refined solve leaves every other channel without an estimate.
+    #[test]
+    fn unavailable_z_needs_a_line_impedance() {
+        let line = [Some(c64::new(46.0, 0.0)), None, None];
+        let out = unavailable_z(&[Some(line), None], "the refined (h/2) solve failed");
+        assert!(matches!(
+            &out[0],
+            ZOutcome::Unavailable(reason) if reason == "the refined (h/2) solve failed"
+        ));
+        assert!(matches!(out[1], ZOutcome::NotApplicable));
+    }
+
+    /// Every way an estimate is ruled out, in the order
+    /// [`channel_z_outcomes`] rules them out, then the estimate itself with
+    /// the counterpart's index and the observed rate passed through.
+    #[test]
+    fn channel_z_outcomes_rule_out_in_order() {
+        let mesh = TriMesh {
+            nodes: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            tris: vec![[0, 1, 2]],
+        };
+        let geom = LineGeom::new(
+            &mesh,
+            &[1.0],
+            &LineLevel {
+                conductors: Vec::new(),
+                paths: Vec::new(),
+            },
+        )
+        .unwrap();
+        let line = |re: f64| Some([Some(c64::new(re, 0.0)), None, None]);
+        let matched = Some((0, 0.9));
+
+        let outcome = |coarse, cluster, matched, z_h2, refined| {
+            channel_z_outcomes(&[coarse], &[cluster], &[matched], z_h2, None, |_, _| {
+                refined
+            })
+            .pop()
+            .unwrap()
+        };
+        let refined = line(48.0);
+        assert!(matches!(
+            outcome(None, 1, matched, Some(&geom), refined),
+            ZOutcome::NotApplicable
+        ));
+        assert!(matches!(
+            outcome(line(46.0), 1, matched, None, refined),
+            ZOutcome::Unavailable(r) if r == "the refined (h/2) line operators did not assemble"
+        ));
+        assert!(matches!(
+            outcome(line(46.0), 2, matched, Some(&geom), refined),
+            ZOutcome::Unavailable(r) if r
+                == "the channel is one of an exactly degenerate cluster of 2 modes, whose \
+                    refined counterpart is not unique"
+        ));
+        assert!(matches!(
+            outcome(line(46.0), 1, None, Some(&geom), refined),
+            ZOutcome::Unavailable(r) if r == "no refined (h/2) counterpart matched"
+        ));
+        assert!(matches!(
+            outcome(line(46.0), 1, matched, Some(&geom), None),
+            ZOutcome::Unavailable(r) if r == "the refined (h/2) counterpart is not propagating"
+        ));
+        assert!(matches!(
+            outcome(line(46.0), 1, matched, Some(&geom), line(f64::NAN)),
+            ZOutcome::Unavailable(r) if r == "a refined line impedance is not finite"
+        ));
+
+        // Only counterpart 3 has a refined line: its index must arrive.
+        let outcomes = channel_z_outcomes(
+            &[line(46.0)],
+            &[1],
+            &[Some((3, 0.9))],
+            Some(&geom),
+            Some(&[[Some(1.5); 3]]),
+            |_, j| (j == 3).then(|| line(48.0).unwrap()),
+        );
+        // p = 1.5: est = (2/48) / (1 − 2^-1.5).
+        let want = (2.0 / 48.0) / (1.0 - 2f64.powf(-1.5));
+        assert!(matches!(
+            &outcomes[0],
+            ZOutcome::Estimate(ImpedanceAccuracy {
+                z_pi: ImpedanceEstimate { rate, rate_observed: true, estimate, .. },
+                ..
+            }) if *rate == 1.5 && (*estimate - want).abs() < 1e-12
+        ));
     }
 }

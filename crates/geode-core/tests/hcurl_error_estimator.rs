@@ -33,6 +33,13 @@
 //! cargo test -p geode-core --release --test hcurl_error_estimator -- --nocapture
 //! ```
 
+mod common;
+use common::box_fixtures::{box_mesh_with, fit_slope};
+
+#[path = "common/edge_interp.rs"]
+mod edge_interp;
+use edge_interp::edge_interpolant;
+
 use std::f64::consts::PI;
 use std::time::Instant;
 
@@ -72,114 +79,9 @@ const ZERO: c64 = c64 { re: 0.0, im: 0.0 };
 // Test-local meshes
 // ---------------------------------------------------------------------------
 
-/// A structured box `origin + [0, len]` with `n` cells per axis, each hex
-/// split into the 6 tets of `cube_tet_mesh` (so the same diagonal pattern),
-/// keeping only the cells where `keep(i, j, k)`. Unused nodes are dropped
-/// (relative order preserved, so the lower-index-first edge orientation is
-/// unchanged).
-fn box_mesh(
-    n: [usize; 3],
-    len: [f64; 3],
-    origin: [f64; 3],
-    keep: impl Fn(usize, usize, usize) -> bool,
-) -> TetMesh {
-    let np = [n[0] + 1, n[1] + 1, n[2] + 1];
-    let idx = |i: usize, j: usize, k: usize| (i + j * np[0] + k * np[0] * np[1]) as u32;
-    let mut nodes = Vec::with_capacity(np[0] * np[1] * np[2]);
-    for k in 0..np[2] {
-        for j in 0..np[1] {
-            for i in 0..np[0] {
-                nodes.push([
-                    origin[0] + len[0] * i as f64 / n[0] as f64,
-                    origin[1] + len[1] * j as f64 / n[1] as f64,
-                    origin[2] + len[2] * k as f64 / n[2] as f64,
-                ]);
-            }
-        }
-    }
-    let mut tets = Vec::new();
-    for k in 0..n[2] {
-        for j in 0..n[1] {
-            for i in 0..n[0] {
-                if !keep(i, j, k) {
-                    continue;
-                }
-                let q = [
-                    idx(i, j, k),
-                    idx(i + 1, j, k),
-                    idx(i + 1, j + 1, k),
-                    idx(i, j + 1, k),
-                    idx(i, j, k + 1),
-                    idx(i + 1, j, k + 1),
-                    idx(i + 1, j + 1, k + 1),
-                    idx(i, j + 1, k + 1),
-                ];
-                tets.push([q[0], q[1], q[2], q[6]]);
-                tets.push([q[0], q[2], q[3], q[6]]);
-                tets.push([q[0], q[3], q[7], q[6]]);
-                tets.push([q[0], q[7], q[4], q[6]]);
-                tets.push([q[0], q[4], q[5], q[6]]);
-                tets.push([q[0], q[5], q[1], q[6]]);
-            }
-        }
-    }
-    // Compact.
-    let mut used = vec![false; nodes.len()];
-    for t in &tets {
-        for &v in t {
-            used[v as usize] = true;
-        }
-    }
-    let mut remap = vec![u32::MAX; nodes.len()];
-    let mut kept = Vec::new();
-    for (i, p) in nodes.iter().enumerate() {
-        if used[i] {
-            remap[i] = kept.len() as u32;
-            kept.push(*p);
-        }
-    }
-    for t in &mut tets {
-        for v in t.iter_mut() {
-            *v = remap[*v as usize];
-        }
-    }
-    TetMesh {
-        nodes: kept,
-        tets,
-        physical_groups: Default::default(),
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Analytic helpers
 // ---------------------------------------------------------------------------
-
-/// 4-point Gauss–Legendre on [0, 1].
-const GL4: [(f64, f64); 4] = [
-    (0.5 - 0.430_568_155_797_026, 0.173_927_422_568_727),
-    (0.5 - 0.169_990_521_792_428, 0.326_072_577_431_273),
-    (0.5 + 0.169_990_521_792_428, 0.326_072_577_431_273),
-    (0.5 + 0.430_568_155_797_026, 0.173_927_422_568_727),
-];
-
-/// Edge interpolant `∫_e E · dl`, lower → higher global node.
-fn interpolate(mesh: &TetMesh, e: impl Fn([f64; 3]) -> [c64; 3]) -> Vec<c64> {
-    mesh.edges()
-        .iter()
-        .map(|ed| {
-            let p = mesh.nodes[ed[0] as usize];
-            let q = mesh.nodes[ed[1] as usize];
-            let dl = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
-            let mut acc = ZERO;
-            for &(s, w) in &GL4 {
-                let x = [p[0] + s * dl[0], p[1] + s * dl[1], p[2] + s * dl[2]];
-                let v = e(x);
-                acc += (v[0] * dl[0] + v[1] * dl[1] + v[2] * dl[2]) * w;
-            }
-            acc
-        })
-        .collect()
-}
 
 /// The exact energy-norm error `‖E − E_h‖_E` by degree-4 (64-point)
 /// quadrature, with the same weights as the estimator's energy norm.
@@ -224,18 +126,6 @@ fn spread(v: &[f64]) -> f64 {
     max / min
 }
 
-/// Least-squares slope of `log y` against `log x`.
-fn fitted_slope(x: &[f64], y: &[f64]) -> f64 {
-    let lx: Vec<f64> = x.iter().map(|v| v.ln()).collect();
-    let ly: Vec<f64> = y.iter().map(|v| v.ln()).collect();
-    let n = lx.len() as f64;
-    let mx = lx.iter().sum::<f64>() / n;
-    let my = ly.iter().sum::<f64>() / n;
-    let num: f64 = lx.iter().zip(&ly).map(|(a, b)| (a - mx) * (b - my)).sum();
-    let den: f64 = lx.iter().map(|a| (a - mx) * (a - mx)).sum();
-    num / den
-}
-
 fn pec_everywhere(_: [u32; 3]) -> BoundaryFaceKind {
     BoundaryFaceKind::Pec
 }
@@ -260,7 +150,7 @@ struct DrivenLevel {
 /// by `s`), driven at `ω = π / s`, with `f = iωJ = (2π² − π²)/s² · E` and the
 /// analytic `f` passed to the estimator.
 fn driven_cube_level(n: usize, s: f64) -> DrivenLevel {
-    let mesh = box_mesh([n; 3], [s; 3], [0.0; 3], |_, _, _| true);
+    let mesh = box_mesh_with([n; 3], [s; 3], [0.0; 3], |_, _, _| true);
     let omega = PI / s;
     let amp = (2.0 * PI * PI - PI * PI) / (s * s);
     let psi = move |x: [f64; 3]| (PI * x[0] / s).sin() * (PI * x[1] / s).sin();
@@ -391,11 +281,11 @@ fn golden1_driven_manufactured_cube_effectivity() {
 
     let hs: Vec<f64> = levels[1..].iter().map(|l| l.h).collect();
     let etas: Vec<f64> = levels[1..].iter().map(|l| l.eta).collect();
-    let rate = fitted_slope(&hs, &etas);
+    let rate = fit_slope(&hs, &etas);
     let errs: Vec<f64> = levels[1..].iter().map(|l| l.err).collect();
     eprintln!(
         "golden1 observed rate in h (n = 4, 8, 16): eta {rate:.4}, true error {:.4}",
-        fitted_slope(&hs, &errs)
+        fit_slope(&hs, &errs)
     );
     assert!(
         (rate - 1.0).abs() <= 0.15,
@@ -523,7 +413,7 @@ fn box_lambda(s: f64) -> f64 {
 }
 
 fn box_mesh_level(m: usize, s: f64) -> TetMesh {
-    box_mesh(
+    box_mesh_with(
         [5 * m, 4 * m, 3 * m],
         [BOX[0] * s, BOX[1] * s, BOX[2] * s],
         [0.0; 3],
@@ -744,7 +634,7 @@ fn slab_k0() -> f64 {
 fn slab_level(m: usize) -> EigenLevel {
     // Cells of h = 0.125/m; the interface y = 0.25 is a grid plane.
     let n = [8 * m, 4 * m, 6 * m];
-    let mesh = box_mesh(n, SLAB, [0.0; 3], |_, _, _| true);
+    let mesh = box_mesh_with(n, SLAB, [0.0; 3], |_, _, _| true);
     let eps: Vec<f64> = (0..mesh.n_tets())
         .map(|t| {
             if centroid(&mesh, t)[1] < SLAB_D {
@@ -813,7 +703,7 @@ fn golden3b_normal_jump_is_load_bearing_for_gradient_errors() {
     let mut with = Vec::new();
     let mut without = Vec::new();
     for n in [4usize, 8, 16] {
-        let mesh = box_mesh([n; 3], [1.0; 3], [0.0; 3], |_, _, _| true);
+        let mesh = box_mesh_with([n; 3], [1.0; 3], [0.0; 3], |_, _, _| true);
         let space = HcurlSpace::build(&mesh, ElementOrder::P1);
         let eps: Vec<c64> = (0..mesh.n_tets())
             .map(|t| {
@@ -831,7 +721,7 @@ fn golden3b_normal_jump_is_load_bearing_for_gradient_errors() {
             .position(|p| p.iter().all(|&q| (q - 0.5).abs() < 1e-12))
             .expect("centre node") as u32;
         let delta = 0.05;
-        let mut x = interpolate(&mesh, |_| a);
+        let mut x = edge_interpolant(&mesh, |_| a);
         for (xi, e) in x.iter_mut().zip(mesh.edges()) {
             // ∫_e ∇φ_v · dl = φ_v(e[1]) − φ_v(e[0]).
             if e[1] == v {
@@ -918,7 +808,7 @@ fn golden3c_tangential_jump_is_load_bearing_for_curl_errors() {
     let mut without = Vec::new();
     for n in [4usize, 8, 16] {
         let h = 1.0 / n as f64;
-        let mesh = box_mesh([n; 3], [1.0; 3], [0.0; 3], |_, _, _| true);
+        let mesh = box_mesh_with([n; 3], [1.0; 3], [0.0; 3], |_, _, _| true);
         let space = HcurlSpace::build(&mesh, ElementOrder::P1);
         let eps: Vec<c64> = (0..mesh.n_tets())
             .map(|t| {
@@ -943,7 +833,7 @@ fn golden3c_tangential_jump_is_load_bearing_for_curl_errors() {
             .position(|e| (e[0] == v && e[1] == w) || (e[0] == w && e[1] == v))
             .expect("centre edge");
         let delta = 0.05;
-        let mut x = interpolate(&mesh, |_| a);
+        let mut x = edge_interpolant(&mesh, |_| a);
         x[edge] += c(delta);
         let eps_ref = &eps;
         let f = move |t: usize, _: [f64; 3]| a.map(|ad| -k2 * eps_ref[t] * ad);
@@ -1009,7 +899,7 @@ fn golden3c_tangential_jump_is_load_bearing_for_curl_errors() {
 #[test]
 fn golden4_exactness() {
     let n = 4;
-    let mesh = box_mesh([n; 3], [1.0; 3], [0.0; 3], |_, _, _| true);
+    let mesh = box_mesh_with([n; 3], [1.0; 3], [0.0; 3], |_, _, _| true);
     let space = HcurlSpace::build(&mesh, ElementOrder::P1);
     let eps: Vec<c64> = (0..mesh.n_tets())
         .map(|t| {
@@ -1035,7 +925,7 @@ fn golden4_exactness() {
                 a[2] + c(bb[0] * x[1] - bb[1] * x[0]),
             ]
         };
-        let x = interpolate(&mesh, field);
+        let x = edge_interpolant(&mesh, field);
         let eps_ref = &eps;
         let f = move |t: usize, p: [f64; 3]| {
             let e = field(p);
@@ -1166,7 +1056,7 @@ fn golden4b_every_term_and_weight_matches_its_closed_form() {
     use std::collections::BTreeMap;
 
     let n = 4;
-    let mesh = box_mesh([n; 3], [1.0; 3], [0.0; 3], |_, _, _| true);
+    let mesh = box_mesh_with([n; 3], [1.0; 3], [0.0; 3], |_, _, _| true);
     let space = HcurlSpace::build(&mesh, ElementOrder::P1);
     let n_tets = mesh.n_tets();
     let k2 = c64::new(2.5, -0.4);
@@ -1218,7 +1108,7 @@ fn golden4b_every_term_and_weight_matches_its_closed_form() {
         ]
     };
     let g = move |x: [f64; 3]| -> [c64; 3] { [gamma * x[0], c(0.5 * x[2]), c(-0.7 * x[1])] };
-    let x = interpolate(&mesh, field);
+    let x = edge_interpolant(&mesh, field);
     let f = move |_: usize, p: [f64; 3]| {
         let (e, gp) = (field(p), g(p));
         [-k2 * e[0] + gp[0], -k2 * e[1] + gp[1], -k2 * e[2] + gp[2]]
@@ -1355,9 +1245,9 @@ fn golden4b_every_term_and_weight_matches_its_closed_form() {
 #[test]
 fn golden6_coverage_counts_uncovered_faces() {
     let n = 4;
-    let mesh = box_mesh([n; 3], [1.0; 3], [0.0; 3], |_, _, _| true);
+    let mesh = box_mesh_with([n; 3], [1.0; 3], [0.0; 3], |_, _, _| true);
     let space = HcurlSpace::build(&mesh, ElementOrder::P1);
-    let x = interpolate(&mesh, |p| [c(p[1]), c(p[2] * p[0]), c(1.0)]);
+    let x = edge_interpolant(&mesh, |p| [c(p[1]), c(p[2] * p[0]), c(1.0)]);
     let eps = vec![c(1.0); mesh.n_tets()];
     let nu = vec![1.0; mesh.n_tets()];
     let bf = mesh.boundary_faces();
@@ -1441,7 +1331,7 @@ fn golden7_thick_l_localisation() {
     let m = 8; // cells per unit length: h = 1/8
     let h = 1.0 / m as f64;
     let n = [2 * m, 2 * m, 2];
-    let mesh = box_mesh(n, [2.0, 2.0, 0.25], [-1.0, -1.0, 0.0], |i, j, _| {
+    let mesh = box_mesh_with(n, [2.0, 2.0, 0.25], [-1.0, -1.0, 0.0], |i, j, _| {
         !(i >= m && j < m)
     });
     let t_top = 0.25;
@@ -1548,7 +1438,7 @@ fn periodic_cube_matches_doubled_cube() {
     let natural = |_: [u32; 3]| BoundaryFaceKind::Natural;
 
     // Torus.
-    let mut torus = box_mesh([n; 3], [1.0; 3], [0.0; 3], |_, _, _| true);
+    let mut torus = box_mesh_with([n; 3], [1.0; 3], [0.0; 3], |_, _, _| true);
     let pairs = box_periodic_pairs(&torus, &[0]);
     let map = PeriodicMap::build(&mut torus, &pairs, &PeriodicMatchOptions::default())
         .expect("periodic map");
@@ -1573,7 +1463,7 @@ fn periodic_cube_matches_doubled_cube() {
         }
     };
     let space_t = HcurlSpace::build(&torus, ElementOrder::P1);
-    let x_t = interpolate(&torus, field);
+    let x_t = edge_interpolant(&torus, field);
     let eps_t = vec![c(1.0); torus.n_tets()];
     let nu_t = vec![1.0; torus.n_tets()];
     let src = VolumeSource {
@@ -1593,9 +1483,9 @@ fn periodic_cube_matches_doubled_cube() {
     );
 
     // Doubled cube.
-    let doubled = box_mesh([2 * n, n, n], [2.0, 1.0, 1.0], [0.0; 3], |_, _, _| true);
+    let doubled = box_mesh_with([2 * n, n, n], [2.0, 1.0, 1.0], [0.0; 3], |_, _, _| true);
     let space_d = HcurlSpace::build(&doubled, ElementOrder::P1);
-    let x_d = interpolate(&doubled, field);
+    let x_d = edge_interpolant(&doubled, field);
     let eps_d = vec![c(1.0); doubled.n_tets()];
     let nu_d = vec![1.0; doubled.n_tets()];
     let est_d = estimate_hcurl(
@@ -1642,7 +1532,7 @@ fn periodic_cube_matches_doubled_cube() {
 #[test]
 fn p1_field_in_p2_space_gives_the_same_estimate() {
     let level = driven_cube_level(4, 1.0);
-    let mesh = box_mesh([4; 3], [1.0; 3], [0.0; 3], |_, _, _| true);
+    let mesh = box_mesh_with([4; 3], [1.0; 3], [0.0; 3], |_, _, _| true);
     let s1 = HcurlSpace::build(&mesh, ElementOrder::P1);
     let s2 = HcurlSpace::build(&mesh, ElementOrder::P2);
     // Re-solve to get the p=1 vector on this mesh (identical mesh to the
@@ -1702,7 +1592,7 @@ fn p1_field_in_p2_space_gives_the_same_estimate() {
 #[test]
 fn vtu_export_writes_per_tet_indicators() {
     let level = driven_cube_level(2, 1.0);
-    let mesh = box_mesh([2; 3], [1.0; 3], [0.0; 3], |_, _, _| true);
+    let mesh = box_mesh_with([2; 3], [1.0; 3], [0.0; 3], |_, _, _| true);
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     let path = dir.join("hcurl_error_estimator_cube2.vtu");
     write_estimate_vtu(&path, &mesh, &level.estimate, None).expect("write vtu");
@@ -1735,7 +1625,7 @@ fn vtu_export_writes_per_tet_indicators() {
         assert!((v - w.sqrt()).abs() <= 1e-12 * w.sqrt().max(1e-300));
     }
     // A mismatched estimate is an error, not a panic.
-    let other = box_mesh([1; 3], [1.0; 3], [0.0; 3], |_, _, _| true);
+    let other = box_mesh_with([1; 3], [1.0; 3], [0.0; 3], |_, _, _| true);
     assert!(write_estimate_vtu(&path, &other, &level.estimate, None).is_err());
     let _ = std::fs::remove_file(&path);
 }
@@ -1803,9 +1693,9 @@ fn estimator_wall_time_on_largest_fixture() {
 #[test]
 fn nu_eps_source_coscaling_leaves_eta_rel_unchanged() {
     let n = 4;
-    let mesh = box_mesh([n; 3], [1.0; 3], [0.0; 3], |_, _, _| true);
+    let mesh = box_mesh_with([n; 3], [1.0; 3], [0.0; 3], |_, _, _| true);
     let space = HcurlSpace::build(&mesh, ElementOrder::P1);
-    let x = interpolate(&mesh, |p| {
+    let x = edge_interpolant(&mesh, |p| {
         [c(p[1] * p[2]), c((p[0] * 3.0).sin()), c(p[0] * p[1] + 0.2)]
     });
     let nu0: Vec<f64> = (0..mesh.n_tets())
@@ -1915,11 +1805,12 @@ impl RobinSolved {
 
 /// The side a boundary face of `[0, s]³` lies on: `(axis, 0 | 1)`.
 fn face_side(mesh: &TetMesh, f: &[u32; 3], s: f64) -> (usize, usize) {
-    for d in 0..3 {
+    for d in 0..3usize {
         for (k, v) in [(0usize, 0.0), (1, s)] {
-            if f.iter()
-                .all(|&i| (mesh.nodes[i as usize][d] - v).abs() <= 1e-9 * s)
-            {
+            if f.iter().all(|&i| {
+                let [x, y, z] = mesh.nodes[i as usize];
+                ([x, y, z].into_iter().nth(d).unwrap() - v).abs() <= 1e-9 * s
+            }) {
                 return (d, k);
             }
         }
@@ -1945,7 +1836,7 @@ fn robin_solve(
     f: impl Fn([f64; 3]) -> [c64; 3] + Sync + 'static,
     div_f: impl Fn([f64; 3]) -> c64 + Sync + 'static,
 ) -> RobinSolved {
-    let mesh = box_mesh([n; 3], [s; 3], [0.0; 3], |_, _, _| true);
+    let mesh = box_mesh_with([n; 3], [s; 3], [0.0; 3], |_, _, _| true);
     let space = HcurlSpace::build(&mesh, ElementOrder::P1);
     let n_s = surfaces.len();
     let mut pec_faces = Vec::new();
@@ -2438,7 +2329,7 @@ fn tet_bary_of_face_point(tet: &[u32; 4], face: &[u32; 3], mu: [f64; 3]) -> [f64
 #[test]
 fn golden8d_every_robin_term_and_weight_matches_its_closed_form() {
     let n = 3;
-    let mesh = box_mesh([n; 3], [1.0; 3], [0.0; 3], |_, _, _| true);
+    let mesh = box_mesh_with([n; 3], [1.0; 3], [0.0; 3], |_, _, _| true);
     let space = HcurlSpace::build(&mesh, ElementOrder::P1);
     let x: Vec<c64> = (0..space.n_dofs())
         .map(|i| c64::new((0.37 * i as f64).sin(), (0.11 * i as f64 + 0.3).cos()))
@@ -2704,7 +2595,7 @@ fn p2_fit(mesh: &TetMesh, space: &HcurlSpace, e: impl Fn([f64; 3]) -> [c64; 3]) 
 #[test]
 fn golden8e_robin_exactness_p1_and_p2() {
     let n = 2;
-    let mesh = box_mesh([n; 3], [1.0; 3], [0.0; 3], |_, _, _| true);
+    let mesh = box_mesh_with([n; 3], [1.0; 3], [0.0; 3], |_, _, _| true);
     let k2 = c64::new(2.0, 0.3);
     let eps = vec![c(1.0); mesh.n_tets()];
     let nu = vec![1.0; mesh.n_tets()];
@@ -2719,7 +2610,7 @@ fn golden8e_robin_exactness_p1_and_p2() {
 
     // p=1.
     let space1 = HcurlSpace::build(&mesh, ElementOrder::P1);
-    let x1 = interpolate(&mesh, |_| [c(1.0), ZERO, ZERO]);
+    let x1 = edge_interpolant(&mesh, |_| [c(1.0), ZERO, ZERO]);
     let f1 = move |_: usize, _: [f64; 3]| [-k2, ZERO, ZERO];
     let div0 = |_: usize, _: [f64; 3]| ZERO;
     let run1 = |r: RobinBoundary| {

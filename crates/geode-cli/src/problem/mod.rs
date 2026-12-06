@@ -42,9 +42,9 @@ use crate::dispersion::DispersionModel;
 use crate::error::CliError;
 use crate::spec::{
     Analysis, BlochPathSpec, BlochPointSpec, BlochSpec, DEFAULT_N_TERMINATION_EVANESCENT,
-    DEFAULT_SENSITIVITY_MIN_REL_GAP, FrequencyUnit, ImpedanceDefinition, ProblemSpec,
-    RoughnessSpec, SPEC_SCHEMA_VERSION, SensitivityParameterKind, ShapeMotion, SolverSpec,
-    WavePortSpec,
+    DEFAULT_SENSITIVITY_MIN_REL_GAP, FrequencyUnit, ImpedanceDefinition, LumpedPortSpec,
+    ProblemSpec, RoughnessSpec, SPEC_SCHEMA_VERSION, SensitivityParameterKind, ShapeMotion,
+    SolverSpec, WavePortSpec,
 };
 
 /// How a volume region's permittivity was chosen.
@@ -151,6 +151,35 @@ fn norm3(v: [f64; 3]) -> f64 {
     (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
+/// One resolved Floquet port (Epic #837 Phase 4b).
+#[derive(Debug, Clone)]
+pub struct FloquetPortDef {
+    /// The open face.
+    pub surface: Surface,
+    /// Real relative permittivity of the half-space beyond it.
+    pub eps_r: f64,
+    /// Evanescent termination rings.
+    pub n_evanescent: usize,
+}
+
+/// The resolved Floquet-port analysis: the two ports and the incidence
+/// angles to solve.
+#[derive(Debug, Clone)]
+pub struct FloquetSetup {
+    /// The two open faces, in spec order.
+    pub ports: [FloquetPortDef; 2],
+    /// `(theta_deg, phi_deg)` per solved angle, in spec order (a scan is
+    /// theta-major).
+    pub angles: Vec<[f64; 2]>,
+    /// Incident polarizations solved at every point.
+    pub pols: Vec<geode_core::driven::floquet::FloquetPolarization>,
+    /// Whether the spec is an `incidence` (single angle) or a `scan`.
+    pub is_scan: bool,
+    /// The fixed transverse wave vector of a `fixed_k_t` spec (then
+    /// `angles` is empty).
+    pub fixed_k_t: Option<[f64; 3]>,
+}
+
 /// A resolved `eigen.bloch` request.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BlochTarget {
@@ -220,33 +249,6 @@ pub(crate) fn roughness_natural(r: RoughnessSpec, length_unit_m: f64) -> Surface
             n_balls,
             tile_area: tile_area_m2 / (length_unit_m * length_unit_m),
         },
-    }
-}
-
-/// Validate a spec roughness block (issue #758).
-fn validate_roughness(group: &str, r: &RoughnessSpec) -> Result<(), CliError> {
-    let check = |name: &str, v: f64, allow_zero: bool| {
-        let ok = v.is_finite() && (v > 0.0 || (allow_zero && v == 0.0));
-        if ok {
-            Ok(())
-        } else {
-            Err(invalid(format!(
-                "leontovich[{group}].roughness.{name} must be finite and {} (got {v})",
-                if allow_zero { ">= 0" } else { "> 0" }
-            )))
-        }
-    };
-    match *r {
-        RoughnessSpec::Hammerstad { rms_m } => check("rms_m", rms_m, true),
-        RoughnessSpec::Huray {
-            ball_radius_m,
-            n_balls,
-            tile_area_m2,
-        } => {
-            check("ball_radius_m", ball_radius_m, false)?;
-            check("n_balls", n_balls, true)?;
-            check("tile_area_m2", tile_area_m2, false)
-        }
     }
 }
 
@@ -498,6 +500,125 @@ impl CapacitanceTarget {
     }
 }
 
+/// A resolved `conduction` section (issue #1479).
+#[derive(Debug, Clone)]
+pub struct ConductionTarget {
+    /// Terminals, in spec (= matrix row/column) order.
+    pub terminals: Vec<Conductor>,
+    /// Optional lumped series resistance (Ω) per terminal.
+    pub r_ext: Vec<Option<f64>>,
+    /// Per-tet conductivity (S/m); `0` in unlisted (insulating) regions.
+    pub sigma_s_m: Vec<f64>,
+}
+
+/// A fixed-temperature surface of a thermal / self-heating spec.
+#[derive(Debug, Clone)]
+pub struct FixedTemperature {
+    /// The surface and its distinct nodes (the Dirichlet node set).
+    pub conductor: Conductor,
+    /// Prescribed temperature (K).
+    pub temperature_k: f64,
+}
+
+/// One resolved volume region of a thermal / self-heating spec.
+#[derive(Debug, Clone)]
+pub struct HeatRegion {
+    /// Physical-group name.
+    pub name: String,
+    /// Numeric physical tag.
+    pub tag: i32,
+    /// Number of tets.
+    pub n_tets: usize,
+}
+
+/// A resolved `thermal` section (issue #1804).
+#[derive(Debug, Clone)]
+pub struct ThermalTarget {
+    /// Fixed-temperature surfaces, in spec order.
+    pub fixed: Vec<FixedTemperature>,
+    /// Volume regions, in spec order.
+    pub regions: Vec<HeatRegion>,
+    /// Per-tet thermal conductivity (W/m/K).
+    pub k_w_m_k: Vec<f64>,
+    /// Per-tet volumetric heat source (W/m³).
+    pub q_w_m3: Vec<f64>,
+}
+
+/// Per-tet resistivity law `σ = σ_ref / (1 + α (T − T_ref))`.
+#[derive(Debug, Clone, Copy)]
+pub struct SigmaLaw {
+    /// Conductivity at `t_ref_k` (S/m).
+    pub sigma_ref_s_m: f64,
+    /// Resistivity temperature coefficient (1/K).
+    pub alpha_per_k: f64,
+    /// Reference temperature (K).
+    pub t_ref_k: f64,
+}
+
+/// A resolved `self_heating` section (issue #1804).
+#[derive(Debug, Clone)]
+pub struct SelfHeatingTarget {
+    /// Voltage-driven terminals, in spec order.
+    pub terminals: Vec<Conductor>,
+    /// Terminal voltages (V), parallel to `terminals`.
+    pub voltages_v: Vec<f64>,
+    /// Fixed-temperature surfaces, in spec order.
+    pub fixed: Vec<FixedTemperature>,
+    /// Uniform initial temperature (K).
+    pub t_initial_k: f64,
+    /// Volume regions, in spec order.
+    pub regions: Vec<HeatRegion>,
+    /// Per-tet conductivity law.
+    pub sigma_law: Vec<SigmaLaw>,
+    /// Per-tet thermal conductivity (W/m/K).
+    pub k_w_m_k: Vec<f64>,
+}
+
+/// A named volume region (`materials[]` group) of an `eqs` spec, over which
+/// the mean field is reported (issue #1494).
+#[derive(Debug, Clone)]
+pub struct EqsRegionTarget {
+    /// Material physical-group name.
+    pub name: String,
+    /// Tet indices.
+    pub tets: Vec<usize>,
+}
+
+/// Time-domain or frequency-domain mode of a resolved `eqs` section.
+#[derive(Debug, Clone)]
+pub enum EqsMode {
+    /// θ-method transient with `n_steps` steps of `dt` seconds.
+    Transient {
+        /// Time step (s).
+        dt: f64,
+        /// Number of steps.
+        n_steps: usize,
+        /// θ-method weight.
+        theta: f64,
+    },
+    /// Small-signal admittance at these frequencies (Hz).
+    Frequencies(Vec<f64>),
+}
+
+/// A resolved `eqs` section (issue #1494).
+#[derive(Debug, Clone)]
+pub struct EqsTarget {
+    /// Driven terminals, in spec (= report) order.
+    pub terminals: Vec<Conductor>,
+    /// Floating conductors, in spec order.
+    pub floating: Vec<Conductor>,
+    /// Drive waveform per terminal (`Some` in transient mode).
+    pub waveforms: Vec<Option<crate::spec::WaveformSpec>>,
+    /// Per-tet absolute permittivity (F/m; vacuum in unlisted regions).
+    pub eps_f_m: Vec<f64>,
+    /// Per-tet conductivity (S/m); `0` in unlisted regions.
+    pub sigma_s_m: Vec<f64>,
+    /// `materials[]` volume groups, for the per-region field report.
+    pub regions: Vec<EqsRegionTarget>,
+    /// Transient or admittance.
+    pub mode: EqsMode,
+}
+
 /// One resolved open current path of an inductance spec.
 #[derive(Debug, Clone)]
 pub struct CurrentPath {
@@ -732,14 +853,29 @@ pub struct Problem {
     pub capacitance: Option<CapacitanceTarget>,
     /// The resolved `inductance` section (inductance specs only).
     pub inductance: Option<InductanceTarget>,
+    /// The resolved `conduction` section (conduction specs only).
+    pub conduction: Option<ConductionTarget>,
+    /// The resolved `eqs` section (eqs specs only).
+    pub eqs: Option<EqsTarget>,
+    /// The resolved `thermal` section (thermal specs only).
+    pub thermal: Option<ThermalTarget>,
+    /// The resolved `self_heating` section (self-heating specs only).
+    pub self_heating: Option<SelfHeatingTarget>,
     /// The resolved `sensitivity` section, if present (issue #707).
     pub sensitivity: Option<SensitivityTarget>,
+    /// Final-level per-tet error indicator `η_T`, parallel to
+    /// `tagged.mesh.tets`, set only by an `adaptive_mesh` driven run
+    /// (issue #1267); exported as the `eta` cell array of the field `.vtu`.
+    pub adaptive_eta: Option<Vec<f64>>,
     /// The resolved periodic boundary pairs (`boundary_conditions.periodic`;
     /// `None` when the spec lists none).
     pub periodic: Option<PeriodicSetup>,
     /// The resolved `eigen.bloch` request (`None` for a cavity eigen
     /// spec).
     pub bloch: Option<BlochTarget>,
+    /// The resolved Floquet-port analysis (`None` without
+    /// `floquet_ports`).
+    pub floquet: Option<FloquetSetup>,
 }
 
 impl Problem {
@@ -1062,115 +1198,6 @@ pub fn read_spec(path: &Path) -> Result<ProblemSpec, CliError> {
     Ok(spec)
 }
 
-/// Validate the `adaptive_mesh` section (issue #1267, Epic #835 Phase 6).
-/// Scalar and structural checks only; nothing here reads the mesh.
-fn validate_adaptive_mesh(spec: &ProblemSpec, analysis: Analysis) -> Result<(), CliError> {
-    use crate::spec::AdaptiveGoal;
-    let Some(a) = &spec.adaptive_mesh else {
-        return Ok(());
-    };
-    if !matches!(analysis, Analysis::Driven | Analysis::Eigen) {
-        return Err(invalid(format!(
-            "`adaptive_mesh` is not supported for a `{}` spec: adaptive meshing is available \
-             for `driven` and `eigen` specs only (the capacitance, inductance and extract \
-             analyses need H¹ / scalar estimators, a follow-on of Epic #835)",
-            analysis.name()
-        )));
-    }
-    if !(a.target_error.is_finite() && a.target_error >= 0.0) {
-        return Err(invalid(format!(
-            "adaptive_mesh.target_error must be finite and >= 0 (got {})",
-            a.target_error
-        )));
-    }
-    if a.max_iterations == 0 {
-        return Err(invalid(
-            "adaptive_mesh.max_iterations must be >= 1 (level 0 is the initial mesh)",
-        ));
-    }
-    if a.max_dofs == 0 {
-        return Err(invalid("adaptive_mesh.max_dofs must be >= 1"));
-    }
-    if !(a.marking_fraction.is_finite() && a.marking_fraction > 0.0 && a.marking_fraction <= 1.0) {
-        return Err(invalid(format!(
-            "adaptive_mesh.marking_fraction (Dörfler θ) must be in (0, 1] (got {})",
-            a.marking_fraction
-        )));
-    }
-    match (&a.goal, analysis) {
-        (AdaptiveGoal::SParam(_), _) => {
-            return Err(invalid(
-                "adaptive_mesh.goal `s_param` needs goal-oriented error estimation, which \
-                 arrives with Epic #835 Phase 4; use \"energy\" for now",
-            ));
-        }
-        (AdaptiveGoal::Z0(_), _) => {
-            return Err(invalid(
-                "adaptive_mesh.goal `z0` needs goal-oriented error estimation, which arrives \
-                 with Epic #835 Phase 5; use \"energy\" for now",
-            ));
-        }
-        (AdaptiveGoal::Eigenfrequency, Analysis::Driven) => {
-            return Err(invalid(
-                "adaptive_mesh.goal \"eigenfrequency\" applies to `eigen` specs; a `driven` \
-                 spec uses \"energy\"",
-            ));
-        }
-        _ => {}
-    }
-    if a.adapt_frequencies.is_some() && analysis != Analysis::Driven {
-        return Err(invalid(
-            "adaptive_mesh.adapt_frequencies applies to `driven` specs only (an `eigen` spec \
-             adapts to its modes)",
-        ));
-    }
-    if let Some(f) = &a.adapt_frequencies {
-        f.expand().map_err(invalid)?;
-    }
-    let unsupported = |what: &str| {
-        Err(invalid(format!(
-            "`adaptive_mesh` does not support {what} yet: the adaptive loop models PEC, \
-             natural, impedance-wall and lumped-port boundaries and constant isotropic \
-             materials"
-        )))
-    };
-    if !spec.wave_ports.is_empty() {
-        return unsupported("`wave_ports`");
-    }
-    if !spec.absorbing_regions.is_empty() {
-        return unsupported("`absorbing_regions` (UPML)");
-    }
-    if spec.sensitivity.is_some() {
-        return unsupported("a `sensitivity` section");
-    }
-    // The periodic pairing is matched at load time on one snapped mesh;
-    // refinement would not preserve it.
-    if !spec.boundary_conditions.periodic.is_empty() {
-        return unsupported("`boundary_conditions.periodic`");
-    }
-    if spec.sweep.as_ref().is_some_and(|s| s.adaptive.is_some()) {
-        return unsupported("`sweep.adaptive` together with it");
-    }
-    if spec
-        .materials
-        .iter()
-        .any(|m| m.dispersion.is_some() || m.eps_r_diag.is_some() || m.mu_r_diag.is_some())
-    {
-        return unsupported("dispersive or anisotropic materials");
-    }
-    if analysis == Analysis::Eigen {
-        if spec.materials.iter().any(|m| m.eps_r[1] != 0.0) {
-            return unsupported("a lossy `eigen` problem (complex `eps_r`)");
-        }
-        if !spec.boundary_conditions.leontovich.is_empty()
-            || !spec.boundary_conditions.silver_muller.is_empty()
-        {
-            return unsupported("impedance walls in an `eigen` spec");
-        }
-    }
-    Ok(())
-}
-
 fn invalid(msg: impl Into<String>) -> CliError {
     CliError::InvalidSpec(msg.into())
 }
@@ -1197,6 +1224,15 @@ pub fn p2_support(analysis: Analysis) -> P2Support {
             "`capacitance` specs have no CLI order-2 path: the electrostatic solve is scalar P1 \
              (the scalar P2 kernels exist in the library but are not wired to the CLI)",
         ),
+        Analysis::Conduction => P2Support::Unsupported(
+            "`conduction` specs have no CLI order-2 path: the DC conduction solve is scalar P1",
+        ),
+        Analysis::Eqs => P2Support::Unsupported(
+            "`eqs` specs have no CLI order-2 path: the EQS solve is scalar P1",
+        ),
+        Analysis::Thermal | Analysis::SelfHeating => P2Support::Unsupported(
+            "`thermal` / `self_heating` specs have no CLI order-2 path: the heat solve is scalar P1",
+        ),
         Analysis::Inductance => P2Support::Unsupported(
             "`inductance` specs have no CLI order-2 path: the magnetostatic P2 kernels are not \
              wired to the CLI",
@@ -1204,68 +1240,77 @@ pub fn p2_support(analysis: Analysis) -> P2Support {
     }
 }
 
-/// Reject every `element_order = 2` combination the CLI cannot honour, with
-/// a message naming the feature and the unblocking issue / phase. Order 2
-/// is never silently solved at order 1 (the #804 rule). Runs before the mesh
-/// is read; a no-op at order 1.
-pub fn validate_element_order(spec: &ProblemSpec) -> Result<(), CliError> {
-    if spec.element_order != crate::spec::ElementOrderSpec::P2 {
-        return Ok(());
-    }
-    let analysis = spec.analysis();
-    if let P2Support::Unsupported(why) = p2_support(analysis) {
-        return Err(invalid(format!(
-            "element_order = 2 is not supported: {why}"
-        )));
-    }
-    let no = |feature: &str, why: &str| {
-        Err(invalid(format!(
-            "element_order = 2 is not supported with {feature}: {why}; use element_order = 1"
-        )))
-    };
-    if spec.sensitivity.is_some() {
-        return no("`sensitivity`", "p=2 sensitivities need Epic #836 Phase 4");
-    }
-    if spec.adaptive_mesh.is_some() {
-        return no(
-            "`adaptive_mesh`",
-            "the adaptive loop's estimator and bisection run at order 1 (Epic #835 x #836)",
-        );
-    }
-    if !spec.absorbing_regions.is_empty() {
-        return no(
-            "`absorbing_regions` (UPML)",
-            "the order-2 UPML pencil is not wired to the CLI (Epic #836 Phase 5 follow-up)",
-        );
-    }
-    if !matches!(spec.solver, SolverSpec::Direct {}) {
-        return no(
-            "`solver.mode = \"iterative\"`",
-            "matrix-free / AMS / Jacobi iteration has no order-2 path (principle 5 of Epic #836)",
-        );
-    }
-    if spec.materials.iter().any(|m| m.dispersion.is_some()) {
-        return no(
-            "`materials[].dispersion`",
-            "per-frequency order-2 assembly is not wired to the CLI",
-        );
-    }
-    if analysis == Analysis::Driven {
-        if !spec.wave_ports.is_empty() {
-            return no(
-                "`wave_ports`",
-                "hybrid ports at p=2 are Epic #836 Phase 3b, and the geometric wave-port sweep is \
-                 not wired to the CLI yet",
-            );
-        }
-        if spec.sweep.as_ref().is_some_and(|s| s.adaptive.is_some()) {
-            return no(
-                "`sweep.adaptive`",
-                "the order-2 reduced-order sweep is not wired to the CLI",
-            );
-        }
-    }
-    Ok(())
+/// Every physical group a spec names, resolved to its mesh tag.
+///
+/// The columns hold plain `i32`: [`resolve_group_tags`] returns `Err`
+/// unless every one of them resolved, so nothing downstream has to unwrap.
+///
+/// `sensitivity` is the sole exception, and its `None` is a value rather
+/// than a failure: a shape or wall parameter binds no volume group, so
+/// there is no name to resolve. `resolve_sensitivity` returns early for
+/// those kinds, and the column stays `Option<i32>` to carry the
+/// distinction.
+struct GroupTags {
+    material: Vec<i32>,
+    pec: Vec<i32>,
+    leontovich: Vec<i32>,
+    port: Vec<i32>,
+    silver_muller: Vec<i32>,
+    wave: Vec<i32>,
+    periodic: Vec<[i32; 2]>,
+    upml: Vec<i32>,
+    floquet: Vec<i32>,
+    capacitance_terminal: Vec<i32>,
+    capacitance_ground: Vec<i32>,
+    conduction_terminal: Vec<i32>,
+    eqs_terminal: Vec<i32>,
+    eqs_floating: Vec<i32>,
+    heat_region: Vec<i32>,
+    heat_fixed: Vec<i32>,
+    heat_terminal: Vec<i32>,
+    inductance_path: Vec<[i32; 3]>,
+    sensitivity: Vec<Option<i32>>,
+}
+
+/// The resolved material tables: the per-tet vectors the assembler reads,
+/// the dispersive regions, the per-region summary the report prints, and
+/// the per-tag conductivity the conduction / EQS phases index.
+struct MaterialTables {
+    eps: Vec<c64>,
+    mu_r: Vec<f64>,
+    sigma_tet: Vec<f64>,
+    eps_diag: Vec<Option<[c64; 3]>>,
+    mu_diag: Vec<Option<[f64; 3]>>,
+    dispersion: Vec<DispersiveRegion>,
+    regions: Vec<Region>,
+    sigma_by_tag: BTreeMap<i32, f64>,
+}
+
+/// Per-tet SI conductivity (S/m), zero outside every conducting region.
+///
+/// Both the conduction and the EQS phase assemble from this; a spec
+/// describes one analysis, so only ever one of them calls it.
+fn sigma_si_per_tet(tet_physical_tags: &[i32], sigma_by_tag: &BTreeMap<i32, f64>) -> Vec<f64> {
+    tet_physical_tags
+        .iter()
+        .map(|t| sigma_by_tag.get(t).copied().unwrap_or(0.0))
+        .collect()
+}
+
+/// The PEC mask and, at order 2, the H(curl) space it is taken over.
+///
+/// A current path's source and sink are PEC contacts too — the current
+/// enters and leaves through the return conductor there — so they join the
+/// spec's own PEC surfaces in the mask.
+struct PecMask {
+    edges: Vec<[u32; 2]>,
+    /// The edge mask at order 1; at order 2 the kept-DOF mask over
+    /// [`PecMask::hcurl_space`] (issue #1265).
+    pec_mask: Vec<bool>,
+    /// The edge mask, whatever the order.
+    pec_mask_p1: Vec<bool>,
+    element_order: ElementOrder,
+    hcurl_space: Option<HcurlSpace>,
 }
 
 /// Parse, validate and resolve the spec at `spec_path` (no solve).
@@ -1296,6 +1341,10 @@ pub fn load_parsed(
         ("extract", spec.extract.is_some()),
         ("capacitance", spec.capacitance.is_some()),
         ("inductance", spec.inductance.is_some()),
+        ("conduction", spec.conduction.is_some()),
+        ("eqs", spec.eqs.is_some()),
+        ("thermal", spec.thermal.is_some()),
+        ("self_heating", spec.self_heating.is_some()),
     ]
     .into_iter()
     .filter_map(|(name, present)| present.then_some(name))
@@ -1303,7 +1352,7 @@ pub fn load_parsed(
     if sections.len() > 1 {
         return Err(invalid(format!(
             "a spec describes one analysis: it cannot have more than one of the `eigen` / \
-             `extract` / `capacitance` / `inductance` sections (found `{}`)",
+             `extract` / `capacitance` / `inductance` / `conduction` / `eqs` / `thermal` / `self_heating` sections (found `{}`)",
             sections.join("` and `")
         )));
     }
@@ -1326,134 +1375,26 @@ pub fn load_parsed(
             "mesh.length_unit_m must be finite and > 0 (got {lu})"
         )));
     }
-    for m in &spec.materials {
-        let [re, im] = m.eps_r;
-        if !(re.is_finite() && im.is_finite()) {
-            return Err(invalid(format!(
-                "materials[{}].eps_r must be finite",
-                m.physical_group
-            )));
-        }
-        if im > 0.0 {
-            return Err(invalid(format!(
-                "materials[{}].eps_r has Im > 0 (gain); lossy media need Im(eps_r) <= 0 \
-                 under the exp(+jwt) convention",
-                m.physical_group
-            )));
-        }
-        validate_diagonal_material(m, analysis)?;
-        if let Some(sigma) = m.conductivity_s_m {
-            if !(sigma.is_finite() && sigma >= 0.0) {
-                return Err(invalid(format!(
-                    "materials[{}].conductivity_s_m must be finite and >= 0 (got {sigma})",
-                    m.physical_group
-                )));
-            }
-            if sigma != 0.0 && !matches!(analysis, Analysis::Driven | Analysis::Extract) {
-                return Err(invalid(format!(
-                    "materials[{}].conductivity_s_m is only supported by `geode driven` and \
-                     `geode extract` in schema v1; the {} solver has no conduction term and \
-                     would silently ignore it",
-                    m.physical_group,
-                    analysis.name()
-                )));
-            }
-        }
-        if let Some(d) = &m.dispersion {
-            validate_dispersion(&m.physical_group, m.eps_r, d, &spec, analysis)?;
-        }
-        if !(m.mu_r.is_finite() && m.mu_r > 0.0) {
-            return Err(invalid(format!(
-                "materials[{}].mu_r must be finite and > 0 (got {})",
-                m.physical_group, m.mu_r
-            )));
-        }
-        if m.mu_r != 1.0 && analysis != Analysis::Inductance {
-            return Err(invalid(format!(
-                "materials[{}].mu_r = {} is only supported by `geode inductance` in schema v1; \
-                 the {} solver has no permeability term and would silently ignore it",
-                m.physical_group,
-                m.mu_r,
-                analysis.name()
-            )));
-        }
-    }
-    for l in &spec.boundary_conditions.leontovich {
-        if !(l.conductivity_s_m.is_finite() && l.conductivity_s_m > 0.0) {
-            return Err(invalid(format!(
-                "leontovich[{}].conductivity_s_m must be finite and > 0",
-                l.physical_group
-            )));
-        }
-        if let Some(r) = &l.roughness {
-            validate_roughness(&l.physical_group, r)?;
-        }
-    }
+    validate_materials(&spec, analysis)?;
+    validate_leontovich(&spec)?;
     match analysis {
-        Analysis::Driven | Analysis::Extract => {
-            let kind = analysis.name();
-            if analysis == Analysis::Extract && !spec.wave_ports.is_empty() {
-                return Err(invalid(
-                    "an extract spec cannot have `wave_ports`: L / R / Q and L0 come from the \
-                     lumped-port impedance Z_kk, which a wave port does not define (a mixed \
-                     lumped + wave-port network has no Z-matrix either; mixed specs are \
-                     `driven`-only) — use lumped `ports` only",
-                ));
-            }
-            if spec.ports.is_empty() && spec.wave_ports.is_empty() {
-                return Err(invalid(if analysis == Analysis::Driven {
-                    format!(
-                        "at least one lumped port (or wave port) is required for a `{kind}` spec"
-                    )
-                } else {
-                    format!("at least one lumped port is required for a `{kind}` spec")
-                }));
-            }
-            if spec.frequencies.is_none() {
-                return Err(invalid(format!(
-                    "a `{kind}` spec needs a `frequencies` section"
-                )));
-            }
-        }
+        Analysis::Driven | Analysis::Extract => validate_driven(&spec, analysis)?,
         Analysis::Eigen => validate_eigen(&spec)?,
         Analysis::Capacitance => validate_capacitance(&spec)?,
         Analysis::Inductance => validate_inductance(&spec)?,
+        Analysis::Conduction => validate_conduction(&spec)?,
+        Analysis::Eqs => validate_eqs(&spec)?,
+        Analysis::Thermal | Analysis::SelfHeating => validate_heat(&spec)?,
     }
     validate_sensitivity(&spec, analysis)?;
     validate_sweep(&spec, analysis)?;
     validate_open_boundaries(&spec)?;
+    validate_floquet(&spec, analysis)?;
     let bloch = validate_periodic(&spec, analysis)?;
     validate_surface_roles(&spec)?;
     // Duplicate / conflicting surface roles were rejected above
     // (`validate_surface_roles`).
-    for p in &spec.ports {
-        let name = &p.physical_group;
-        if !(p.resistance_ohm.is_finite() && p.resistance_ohm > 0.0) {
-            return Err(invalid(format!(
-                "ports[{name}].resistance_ohm must be finite and > 0"
-            )));
-        }
-        let n2: f64 = p.e_hat.iter().map(|x| x * x).sum();
-        if !(n2.is_finite() && n2 > 0.0) {
-            return Err(invalid(format!(
-                "ports[{name}].e_hat must be a finite non-zero vector"
-            )));
-        }
-        if p.v_inc == [0.0, 0.0] || !p.v_inc.iter().all(|x| x.is_finite()) {
-            return Err(invalid(format!(
-                "ports[{name}].v_inc must be finite and non-zero"
-            )));
-        }
-        for (field, v) in [("width", p.width), ("length", p.length)] {
-            if let Some(v) = v
-                && !(v.is_finite() && v > 0.0)
-            {
-                return Err(invalid(format!(
-                    "ports[{name}].{field} must be finite and > 0"
-                )));
-            }
-        }
-    }
+    validate_lumped_ports(&spec)?;
     let raw_freqs = match &spec.frequencies {
         Some(f) => f.expand().map_err(invalid)?,
         None => Vec::new(),
@@ -1501,133 +1442,7 @@ pub fn load_parsed(
     })?;
 
     // ---- resolve every named group, collecting all failures ----------
-    let mut missing: Vec<String> = Vec::new();
-    let mut resolve = |dim: i32, name: &str, role: &str| -> Option<i32> {
-        let tag = tagged.physical_group_tag(dim, name);
-        if tag.is_none() {
-            missing.push(format!("`{name}` (dim {dim}, {role})"));
-        }
-        tag
-    };
-    let material_tags: Vec<Option<i32>> = spec
-        .materials
-        .iter()
-        .map(|m| resolve(3, &m.physical_group, "material"))
-        .collect();
-    let pec_tags: Vec<Option<i32>> = spec
-        .boundary_conditions
-        .pec
-        .iter()
-        .map(|n| resolve(2, n, "pec"))
-        .collect();
-    let leon_tags: Vec<Option<i32>> = spec
-        .boundary_conditions
-        .leontovich
-        .iter()
-        .map(|l| resolve(2, &l.physical_group, "leontovich"))
-        .collect();
-    let port_tags: Vec<Option<i32>> = spec
-        .ports
-        .iter()
-        .map(|p| resolve(2, &p.physical_group, "port"))
-        .collect();
-    let sm_tags: Vec<Option<i32>> = spec
-        .boundary_conditions
-        .silver_muller
-        .iter()
-        .map(|n| resolve(2, n, "silver_muller"))
-        .collect();
-    let periodic_tags: Vec<[Option<i32>; 2]> = spec
-        .boundary_conditions
-        .periodic
-        .iter()
-        .map(|p| {
-            [
-                resolve(2, &p.master, "periodic master"),
-                resolve(2, &p.slave, "periodic slave"),
-            ]
-        })
-        .collect();
-    let upml_tags: Vec<Option<i32>> = spec
-        .absorbing_regions
-        .iter()
-        .map(|u| resolve(3, &u.physical_group, "absorbing_region"))
-        .collect();
-    let wave_tags: Vec<Option<i32>> = spec
-        .wave_ports
-        .iter()
-        .map(|w| resolve(2, &w.physical_group, "wave_port"))
-        .collect();
-    let (terminal_tags, ground_tags): (Vec<Option<i32>>, Vec<Option<i32>>) = match &spec.capacitance
-    {
-        Some(c) => (
-            c.terminals
-                .iter()
-                .map(|n| resolve(2, n, "capacitance terminal"))
-                .collect(),
-            c.ground
-                .iter()
-                .map(|n| resolve(2, n, "capacitance ground"))
-                .collect(),
-        ),
-        None => (Vec::new(), Vec::new()),
-    };
-    let path_tags: Vec<[Option<i32>; 3]> = match &spec.inductance {
-        Some(ind) => ind
-            .paths
-            .iter()
-            .map(|p| {
-                [
-                    resolve(3, &p.conductor, "inductance conductor"),
-                    resolve(2, &p.source, "inductance source"),
-                    resolve(2, &p.sink, "inductance sink"),
-                ]
-            })
-            .collect(),
-        None => Vec::new(),
-    };
-    let sensitivity_tags: Vec<Option<i32>> = spec
-        .sensitivity
-        .iter()
-        .flat_map(|sens| &sens.parameters)
-        .map(|prm| match (prm.kind.is_material(), &prm.physical_group) {
-            (true, Some(g)) => resolve(3, g, "sensitivity parameter"),
-            _ => None,
-        })
-        .collect();
-    // Shape parameters (issue #883) bind 2-D or 3-D groups by name.
-    for prm in spec
-        .sensitivity
-        .iter()
-        .flat_map(|sens| &sens.parameters)
-        .filter(|p| p.kind.is_shape())
-    {
-        for (g, role) in shape_groups(prm)
-            .iter()
-            .map(|g| (g, "sensitivity shape group"))
-            .chain(
-                prm.pinned
-                    .iter()
-                    .flatten()
-                    .map(|g| (g, "sensitivity pinned group")),
-            )
-        {
-            if tagged.physical_group_tag(2, g).is_none()
-                && tagged.physical_group_tag(3, g).is_none()
-            {
-                missing.push(format!("`{g}` (dim 2 or 3, {role})"));
-            }
-        }
-    }
-    if !missing.is_empty() {
-        let available = tagged
-            .mesh
-            .physical_groups
-            .iter()
-            .map(|((dim, _), name)| format!("`{name}` (dim {dim})"))
-            .collect();
-        return Err(CliError::UnresolvedGroups { missing, available });
-    }
+    let tags = resolve_group_tags(&spec, &tagged)?;
 
     // ---- periodic pairs (Epic #837 Phase 4a) -------------------------
     // Matched before anything reads node coordinates: a near match snaps
@@ -1639,7 +1454,7 @@ pub fn load_parsed(
     } else {
         Some(build_periodic(
             &spec.boundary_conditions.periodic,
-            &periodic_tags,
+            &tags.periodic,
             &mut tagged,
         )?)
     };
@@ -1679,138 +1494,33 @@ pub fn load_parsed(
     };
 
     // ---- materials ---------------------------------------------------
-    let mut eps_by_tag: BTreeMap<i32, c64> = BTreeMap::new();
-    let mut mu_by_tag: BTreeMap<i32, f64> = BTreeMap::new();
-    let mut eps_diag_by_tag: BTreeMap<i32, [c64; 3]> = BTreeMap::new();
-    let mut mu_diag_by_tag: BTreeMap<i32, [f64; 3]> = BTreeMap::new();
-    let mut sigma_by_tag: BTreeMap<i32, f64> = BTreeMap::new();
-    let mut dispersion: Vec<DispersiveRegion> = Vec::new();
-    for (m, tag) in spec.materials.iter().zip(&material_tags) {
-        let tag = tag.expect("resolved above");
-        if let Some(s) = m.conductivity_s_m.filter(|&s| s > 0.0) {
-            sigma_by_tag.insert(tag, s);
-        }
-        if let Some(d) = &m.eps_r_diag {
-            eps_diag_by_tag.insert(tag, d.components().map(|[re, im]| c64::new(re, im)));
-        }
-        if let Some(d) = &m.mu_r_diag {
-            mu_diag_by_tag.insert(tag, d.components());
-        }
-        let eps = match &m.dispersion {
-            None if m.eps_r_diag.is_some() => {
-                let d = eps_diag_by_tag[&tag];
-                (d[0] + d[1] + d[2]) / 3.0
-            }
-            None => c64::new(m.eps_r[0], m.eps_r[1]),
-            Some(d) => {
-                let model = DispersionModel::from_spec(d).expect("validated above");
-                // The DS fit point, else (Debye / Drude) the first solved
-                // frequency — a dispersive spec is a driven / extract one,
-                // which always has frequencies (validated above).
-                let f_ref = d.f_ref_hz().unwrap_or_else(|| {
-                    frequencies
-                        .first()
-                        .expect("a dispersive spec has frequencies")
-                        .hz
-                });
-                let eps = model.eps(f_ref);
-                dispersion.push(DispersiveRegion {
-                    name: m.physical_group.clone(),
-                    tag,
-                    model,
-                    spec: d.clone(),
-                });
-                eps
-            }
-        };
-        if eps_by_tag.insert(tag, eps).is_some() {
-            return Err(invalid(format!(
-                "material for `{}` listed more than once",
-                m.physical_group
-            )));
-        }
-        mu_by_tag.insert(
-            tag,
-            m.mu_r_diag.map_or(m.mu_r, |d| (d.xx + d.yy + d.zz) / 3.0),
-        );
-    }
-    let vacuum = c64::new(1.0, 0.0);
-    let eps: Vec<c64> = tagged
-        .tet_physical_tags
-        .iter()
-        .map(|t| eps_by_tag.get(t).copied().unwrap_or(vacuum))
-        .collect();
-    let mu_r = build_mu_r(&tagged.tet_physical_tags, &mu_by_tag);
-    // Natural-unit σ per tet (σ_SI·η₀·L_unit, like the Leontovich walls);
-    // empty when no region conducts, so σ-free specs are untouched.
-    let sigma_tet: Vec<f64> = if sigma_by_tag.is_empty() {
-        Vec::new()
-    } else {
-        tagged
-            .tet_physical_tags
-            .iter()
-            .map(|t| sigma_by_tag.get(t).map_or(0.0, |s| s * ETA_0_OHM * lu))
-            .collect()
-    };
-    // Per-tet diagonal tensors, empty when no material is anisotropic.
-    fn per_tet<T: Copy>(tags: &[i32], by_tag: &BTreeMap<i32, T>) -> Vec<Option<T>> {
-        if by_tag.is_empty() {
-            return Vec::new();
-        }
-        tags.iter().map(|t| by_tag.get(t).copied()).collect()
-    }
-    let eps_diag = per_tet(&tagged.tet_physical_tags, &eps_diag_by_tag);
-    let mu_diag = per_tet(&tagged.tet_physical_tags, &mu_diag_by_tag);
-    let mut counts: BTreeMap<i32, usize> = BTreeMap::new();
-    for &t in &tagged.tet_physical_tags {
-        *counts.entry(t).or_default() += 1;
-    }
-    let regions: Vec<Region> = counts
-        .into_iter()
-        .map(|(tag, n_tets)| {
-            let name = tagged
-                .mesh
-                .physical_groups
-                .get(&(3, tag))
-                .cloned()
-                .unwrap_or_else(|| "<untagged>".to_string());
-            let (eps_r, source) = match eps_by_tag.get(&tag) {
-                Some(&e) if dispersion.iter().any(|d| d.tag == tag) => {
-                    (e, MaterialSource::Dispersion)
-                }
-                Some(&e) => (e, MaterialSource::Spec),
-                None => (vacuum, MaterialSource::DefaultVacuum),
-            };
-            Region {
-                name,
-                tag,
-                n_tets,
-                eps_r,
-                mu_r: mu_by_tag.get(&tag).copied().unwrap_or(1.0),
-                source,
-                eps_r_diag: eps_diag_by_tag.get(&tag).copied(),
-                mu_r_diag: mu_diag_by_tag.get(&tag).copied(),
-                sigma_s_m: sigma_by_tag.get(&tag).copied().unwrap_or(0.0),
-            }
-        })
-        .collect();
+    let MaterialTables {
+        eps,
+        mu_r,
+        sigma_tet,
+        eps_diag,
+        mu_diag,
+        dispersion,
+        regions,
+        sigma_by_tag,
+    } = resolve_materials(&spec, &tags.material, &tagged, &frequencies, lu)?;
 
     // ---- boundary conditions -----------------------------------------
     let pec = spec
         .boundary_conditions
         .pec
         .iter()
-        .zip(&pec_tags)
-        .map(|(n, t)| surface(n, t.expect("resolved above"), "pec"))
+        .zip(&tags.pec)
+        .map(|(n, t)| surface(n, *t, "pec"))
         .collect::<Result<Vec<_>, _>>()?;
     let leontovich = spec
         .boundary_conditions
         .leontovich
         .iter()
-        .zip(&leon_tags)
+        .zip(&tags.leontovich)
         .map(|(l, t)| {
             Ok(Leontovich {
-                surface: surface(&l.physical_group, t.expect("resolved above"), "leontovich")?,
+                surface: surface(&l.physical_group, *t, "leontovich")?,
                 sigma_s_m: l.conductivity_s_m,
                 sigma_natural: l.conductivity_s_m * ETA_0_OHM * lu,
                 roughness: l.roughness,
@@ -1822,40 +1532,18 @@ pub fn load_parsed(
         .boundary_conditions
         .silver_muller
         .iter()
-        .zip(&sm_tags)
-        .map(|(n, t)| surface(n, t.expect("resolved above"), "silver_muller"))
+        .zip(&tags.silver_muller)
+        .map(|(n, t)| surface(n, *t, "silver_muller"))
         .collect::<Result<Vec<_>, _>>()?;
 
     // ---- matched box-UPML shells -------------------------------------
-    let (upml, upml_of_tet) = resolve_upml(&spec, &upml_tags, &tagged)?;
+    let (upml, upml_of_tet) = resolve_upml(&spec, &tags.upml, &tagged)?;
 
     // ---- ports -------------------------------------------------------
-    let mut ports = Vec::with_capacity(spec.ports.len());
-    for (p, t) in spec.ports.iter().zip(&port_tags) {
-        let surf = surface(&p.physical_group, t.expect("resolved above"), "port")?;
-        let norm = p.e_hat.iter().map(|x| x * x).sum::<f64>().sqrt();
-        let e_hat = [p.e_hat[0] / norm, p.e_hat[1] / norm, p.e_hat[2] / norm];
-        let (area, extent) = port_area_and_extent(&tagged, &surf.triangles, e_hat);
-        let length = p.length.unwrap_or(extent);
-        if !(length.is_finite() && length > 0.0) {
-            return Err(invalid(format!(
-                "port `{}` has zero extent along e_hat — check e_hat or give `length`",
-                p.physical_group
-            )));
-        }
-        let width = p.width.unwrap_or(area / length);
-        ports.push(Port {
-            surface: surf,
-            e_hat,
-            width,
-            length,
-            geometry_derived: p.width.is_none() || p.length.is_none(),
-            resistance_ohm: p.resistance_ohm,
-            v_inc: c64::new(p.v_inc[0], p.v_inc[1]),
-        });
-    }
+    let ports = resolve_lumped_ports(&spec.ports, &tags.port, &tagged, &surface)?;
 
-    let mut wave_ports = Vec::with_capacity(spec.wave_ports.len());
+    let floquet = resolve_floquet(&spec, &tags.floquet, &surface)?;
+
     let port_materials = PortMaterials {
         tagged: &tagged,
         eps: &eps,
@@ -1867,117 +1555,112 @@ pub fn load_parsed(
         upml: &upml,
         upml_of_tet: &upml_of_tet,
     };
-    // Conductor walls (PEC / Leontovich): a wave-port rim edge on one pins
-    // the TM field `E_z = 0` there (issue #808).
-    let conductor_edges: std::collections::HashSet<[u32; 2]> = pec
-        .iter()
-        .chain(leontovich.iter().map(|l| &l.surface))
-        .flat_map(|s| s.triangles.iter().flat_map(tri_edge_keys))
-        .collect();
-    for (w, t) in spec.wave_ports.iter().zip(&wave_tags) {
-        let surf = surface(&w.physical_group, t.expect("resolved above"), "wave_port")?;
-        let projection = project_port_face(&tagged.mesh, &surf.triangles).map_err(|e| {
-            invalid(format!(
-                "wave port `{}` cannot be projected to a 2-D cross-section: {e}",
-                w.physical_group
-            ))
-        })?;
-        let fill = port_materials.resolve_fill(&surf, projection.normal)?;
-        let a_inc = match &w.a_inc {
-            Some(a) => a.iter().map(|&[re, im]| c64::new(re, im)).collect(),
-            None => vec![c64::new(1.0, 0.0); w.n_modes],
-        };
-        wave_ports.push(WavePortDef {
-            surface: surf,
-            projection,
-            a_inc,
-            fill,
-            // Set below, once the Silver-Müller rim check has run.
-            tm: None,
-            tm_warning: None,
-            reference_ohm: w.reference_ohm,
-            // Set below, once the PEC mask is built.
-            hybrid: None,
-        });
-    }
+    let conductor_edges = conductor_edge_set(&pec, &leontovich);
+    let mut wave_ports =
+        resolve_wave_ports(&spec.wave_ports, &tags.wave, &port_materials, &surface)?;
 
     // ---- capacitance conductors --------------------------------------
     let capacitance = match &spec.capacitance {
         Some(c) => Some(resolve_capacitance(
             c,
-            &terminal_tags,
-            &ground_tags,
+            &tags.capacitance_terminal,
+            &tags.capacitance_ground,
             &surface,
         )?),
+        None => None,
+    };
+
+    // ---- conduction terminals ----------------------------------------
+    let conduction = match &spec.conduction {
+        Some(c) => {
+            let sigma = sigma_si_per_tet(&tagged.tet_physical_tags, &sigma_by_tag);
+            Some(resolve_conduction(
+                c,
+                &tags.conduction_terminal,
+                sigma,
+                &surface,
+            )?)
+        }
+        None => None,
+    };
+
+    // ---- eqs terminals / floating conductors ---------------------------
+    let eqs = match &spec.eqs {
+        Some(e) => {
+            let eps_f_m: Vec<f64> = eps
+                .iter()
+                .map(|x| x.re * geode_core::assembly::electrostatic::EPS_0)
+                .collect();
+            let sigma = sigma_si_per_tet(&tagged.tet_physical_tags, &sigma_by_tag);
+            let regions: Vec<EqsRegionTarget> = spec
+                .materials
+                .iter()
+                .zip(&tags.material)
+                .map(|(m, tag)| {
+                    let tag = *tag;
+                    EqsRegionTarget {
+                        name: m.physical_group.clone(),
+                        tets: tagged
+                            .tet_physical_tags
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, t)| (*t == tag).then_some(i))
+                            .collect(),
+                    }
+                })
+                .collect();
+            Some(resolve_eqs(
+                e,
+                &tags.eqs_terminal,
+                &tags.eqs_floating,
+                eps_f_m,
+                sigma,
+                regions,
+                &surface,
+            )?)
+        }
+        None => None,
+    };
+
+    // ---- thermal / self-heating regions and surfaces -----------------
+    let thermal = match &spec.thermal {
+        Some(t) => Some(resolve_thermal(t, &tags, &tagged, &surface)?),
+        None => None,
+    };
+    let self_heating = match &spec.self_heating {
+        Some(h) => Some(resolve_self_heating(h, &tags, &tagged, &surface)?),
         None => None,
     };
 
     // ---- inductance current paths ------------------------------------
     let inductance = match &spec.inductance {
         Some(ind) => Some(resolve_inductance(
-            ind, &path_tags, &tagged, &pec, &surface,
+            ind,
+            &tags.inductance_path,
+            &tagged,
+            &pec,
+            &surface,
         )?),
         None => None,
     };
 
     // ---- PEC mask ----------------------------------------------------
-    let edges = tagged.mesh.edges();
-    let mut pec_lists: Vec<&[[u32; 3]]> = pec.iter().map(|s| s.triangles.as_slice()).collect();
-    // Current-path terminals are PEC contacts (the current enters / leaves
-    // through the return conductor there).
-    if let Some(ind) = &inductance {
-        for path in &ind.paths {
-            pec_lists.push(&path.source.triangles);
-            pec_lists.push(&path.sink.triangles);
-        }
-    }
-    let pec_mask = pec_interior_mask_from_triangles(&edges, &pec_lists);
-    // Order 2 (issue #1265): the kept-DOF mask over the p=2 space (face-exact
-    // PEC), replacing the edge mask so `n_interior` and the solve see p=2.
-    let element_order = match spec.element_order {
-        crate::spec::ElementOrderSpec::P1 => ElementOrder::P1,
-        crate::spec::ElementOrderSpec::P2 => ElementOrder::P2,
-    };
-    let pec_mask_p1 = pec_mask.clone();
-    let (hcurl_space, pec_mask) = match element_order {
-        ElementOrder::P1 => (None, pec_mask),
-        ElementOrder::P2 => {
-            let space = HcurlSpace::build(&tagged.mesh, ElementOrder::P2);
-            let mask = space
-                .pec_interior_mask(&tagged.mesh, &pec_lists)
-                .map_err(|e| invalid(format!("order-2 PEC mask: {e}")))?;
-            (Some(space), mask)
-        }
-    };
-    check_silver_muller_port_rims(&wave_ports, &silver_muller, &edges, &pec_mask)?;
-    // Route each wave port (issue #807): an inhomogeneous face, or one with
-    // a floating conductor, goes to the hybrid path; the rest stay
-    // geometric (homogeneous TE), unchanged.
-    for (w, ws) in wave_ports.iter_mut().zip(&spec.wave_ports) {
-        w.hybrid = port_materials.route_hybrid(w, ws, &edges, &pec_mask)?;
-    }
-    validate_hybrid_routes(&spec, &wave_ports, &port_materials)?;
-    // Hybrid ports carry TE, TM and hybrid modes and have core's own
-    // completeness check, so they bypass the TE-only guard below; their rim
-    // must still be all conductor.
-    for w in wave_ports.iter().filter(|w| w.hybrid.is_some()) {
-        check_hybrid_port_rim(w, &conductor_edges)?;
-    }
-    // TE-only wave ports (issue #808): the rim must be all conductor and
-    // no sweep frequency may reach the TM limit. Runs after the
-    // Silver-Müller rim check, whose message is more specific for that
-    // wall. Geometric (homogeneous TE) ports only: the hybrid ports routed
-    // above (#807) bypass this guard, and so its mesh-aware margin (#824).
-    for w in wave_ports.iter_mut().filter(|w| w.hybrid.is_none()) {
-        let (tm, warning) = port_materials.check_te_port_guard(
-            &w.surface,
-            &w.projection,
-            &w.fill,
-            &conductor_edges,
-        )?;
-        w.tm = Some(tm);
-        w.tm_warning = warning;
-    }
+    let PecMask {
+        edges,
+        pec_mask,
+        pec_mask_p1,
+        element_order,
+        hcurl_space,
+    } = build_pec_mask(&spec, &tagged, &pec, inductance.as_ref())?;
+    route_wave_ports(
+        &spec,
+        &mut wave_ports,
+        &port_materials,
+        &silver_muller,
+        &edges,
+        &pec_mask,
+        &conductor_edges,
+    )?;
     if let SolverSpec::Iterative {
         preconditioner: crate::spec::PreconditionerSpec::Ams,
         ..
@@ -1994,7 +1677,7 @@ pub fn load_parsed(
     let sensitivity = match &spec.sensitivity {
         Some(sens) => Some(resolve_sensitivity(
             sens,
-            &sensitivity_tags,
+            &tags.sensitivity,
             &regions,
             &tagged,
             spec.analysis(),
@@ -2043,130 +1726,16 @@ pub fn load_parsed(
         extract,
         capacitance,
         inductance,
+        conduction,
+        eqs,
+        thermal,
+        self_heating,
         sensitivity,
+        adaptive_eta: None,
         periodic,
         bloch,
+        floquet,
     })
-}
-
-/// Cross-port rules of the hybrid route (issue #807), checked once every
-/// wave port is routed: the spec features a hybrid port does not compose
-/// with yet are `invalid_spec`, and the hybrid-only spec fields are
-/// rejected on geometric ports.
-fn validate_hybrid_routes(
-    spec: &ProblemSpec,
-    wave_ports: &[WavePortDef],
-    m: &PortMaterials<'_>,
-) -> Result<(), CliError> {
-    for (w, ws) in wave_ports.iter().zip(&spec.wave_ports) {
-        if w.hybrid.is_none() {
-            let field = if ws.impedance_definition.is_some() {
-                Some("impedance_definition")
-            } else if ws.hybrid.is_some() {
-                Some("hybrid")
-            } else {
-                None
-            };
-            if let Some(field) = field {
-                return Err(invalid(format!(
-                    "wave_ports[{}].{field} applies to hybrid ports only, and `{}` is a geometric \
-                     port (a homogeneously filled face without interior conductors: TE modes, \
-                     whose Touchstone Z_c is the TE wave impedance) — drop {field}",
-                    w.surface.name, w.surface.name
-                )));
-            }
-        }
-    }
-    let Some(h) = wave_ports.iter().find(|w| w.hybrid.is_some()) else {
-        return Ok(());
-    };
-    let name = &h.surface.name;
-    let why = "re-solves its modes per frequency and tracks them across one sweep";
-    if spec.sweep.as_ref().is_some_and(|s| s.adaptive.is_some()) {
-        return Err(invalid(format!(
-            "sweep.adaptive does not support hybrid wave ports (`{name}`): a hybrid port's \
-             modal flux and β depend non-affinely on ω, so the reduced-order model cannot \
-             project its port operator once (issue #774) — remove `sweep.adaptive` to run the \
-             dense sweep"
-        )));
-    }
-    if !spec.absorbing_regions.is_empty() {
-        return Err(invalid(format!(
-            "`absorbing_regions` are not supported with hybrid wave ports yet (`{name}`): the \
-             hybrid port {why}, while a UPML stretch makes the volume operator \
-             frequency-dependent tensors, which the hybrid sweep does not take — terminate the \
-             open boundary with Silver-Müller walls instead"
-        )));
-    }
-    let anisotropic = !m.eps_diag.is_empty() || !m.mu_diag.is_empty();
-    if !m.dispersion.is_empty() {
-        if anisotropic {
-            return Err(invalid(format!(
-                "a dispersive spec with hybrid wave ports (`{name}`) needs isotropic materials: \
-                 the dispersive hybrid sweep re-assembles a scalar ε(ω) per frequency, and this \
-                 spec has eps_r_diag / mu_r_diag"
-            )));
-        }
-        if let Some(g) = wave_ports.iter().find(|w| {
-            w.hybrid.is_none()
-                && m.dispersion
-                    .iter()
-                    .any(|d| d.tag == m.tagged.tet_physical_tags[w.fill.tet])
-        }) {
-            return Err(invalid(format!(
-                "geometric wave port `{}` is filled with a dispersive material in a sweep that \
-                 also has hybrid wave ports (`{name}`): the dispersive hybrid sweep keeps \
-                 geometric ports at a fixed fill medium, which would be silently stale — use a \
-                 non-dispersive fill at that port, or run it without the hybrid ports",
-                g.surface.name
-            )));
-        }
-    }
-    if anisotropic
-        && let Some(l) = wave_ports
-            .iter()
-            .find(|w| w.hybrid.as_ref().is_some_and(|h| h.lossy))
-    {
-        return Err(invalid(format!(
-            "lossy hybrid wave port `{}` needs isotropic volume materials: the lossy port face \
-             is checked against the volume's scalar ε, and this spec has eps_r_diag / mu_r_diag",
-            l.surface.name
-        )));
-    }
-    Ok(())
-}
-
-/// The rim rule of a hybrid wave port (issue #807): every rim edge of the
-/// port face — the outer shield and the inner rim of a carved-out conductor
-/// — must lie on a `pec` or `leontovich` wall, since the port modes are
-/// solved with a PEC rim (as for geometric ports, #808).
-fn check_hybrid_port_rim(
-    w: &WavePortDef,
-    conductor_edges: &std::collections::HashSet<[u32; 2]>,
-) -> Result<(), CliError> {
-    let proj = &w.projection;
-    let n_rim = proj.interior_edge_mask.iter().filter(|&&i| !i).count();
-    let open: Vec<[u32; 2]> = proj
-        .global_edges
-        .iter()
-        .zip(&proj.interior_edge_mask)
-        .filter(|&(e, &interior)| !interior && !conductor_edges.contains(e))
-        .map(|(e, _)| *e)
-        .collect();
-    if let Some(e) = open.first() {
-        return Err(invalid(format!(
-            "hybrid wave port `{}`: {} of its {n_rim} rim edges are on no `pec` or `leontovich` \
-             wall (first edge between nodes {} and {}). Hybrid port modes are solved with a PEC \
-             rim (the outer shield and any carved-out conductor), so on any other rim they \
-             belong to the wrong cross-section and the S-parameters would be silently wrong — \
-             put the whole port rim on a pec or leontovich wall",
-            w.surface.name,
-            open.len(),
-            e[0],
-            e[1]
-        )));
-    }
-    Ok(())
 }
 
 /// The `invalid_spec` message for running a spec under the wrong
@@ -2180,6 +1749,10 @@ fn wrong_subcommand(want: Analysis, got: Analysis) -> String {
         Analysis::Extract => "an extract spec (it has an `extract` section)",
         Analysis::Capacitance => "a capacitance spec (it has a `capacitance` section)",
         Analysis::Inductance => "an inductance spec (it has an `inductance` section)",
+        Analysis::Conduction => "a conduction spec (it has a `conduction` section)",
+        Analysis::Eqs => "an eqs spec (it has an `eqs` section)",
+        Analysis::Thermal => "a thermal spec (it has a `thermal` section)",
+        Analysis::SelfHeating => "a self-heating spec (it has a `self_heating` section)",
     };
     let fix = match want {
         Analysis::Driven => "drop the analysis section for a plain driven sweep",
@@ -2190,6 +1763,23 @@ fn wrong_subcommand(want: Analysis, got: Analysis) -> String {
         Analysis::Capacitance => {
             "`geode capacitance` needs a `capacitance` section (`terminals` + `ground`) and no \
              ports / frequencies"
+        }
+        Analysis::Eqs => {
+            "`geode eqs` needs an `eqs` section (`terminals` + exactly one of `transient` / \
+             `frequencies`), materials with `eps_r` and `conductivity_s_m` and no ports"
+        }
+        Analysis::Thermal => {
+            "`geode thermal` needs a `thermal` section (`regions` + `fixed_temperatures`), no \
+             `materials` and no ports / frequencies"
+        }
+        Analysis::SelfHeating => {
+            "`geode self-heating` needs a `self_heating` section (`terminals`, \
+             `fixed_temperatures`, `initial_temperature_k`, `regions`), no `materials` and no \
+             ports / frequencies"
+        }
+        Analysis::Conduction => {
+            "`geode conduction` needs a `conduction` section (`terminals`), materials with \
+             `conductivity_s_m` and no ports / frequencies"
         }
         Analysis::Inductance => {
             "`geode inductance` needs an `inductance` section (`paths`), a \
@@ -2208,329 +1798,6 @@ const SAME_FREQUENCY_REL: f64 = 1e-12;
 
 fn same_frequency(a: f64, b: f64) -> bool {
     (a - b).abs() <= SAME_FREQUENCY_REL * a.abs().max(b.abs())
-}
-
-/// Resolve an `extract` section (scalar, before the mesh is read): the
-/// solved list becomes the ascending union of `frequencies` and the
-/// anchor ladder with duplicates collapsed, and the anchors become
-/// indices into it.
-fn resolve_extract(
-    x: &crate::spec::ExtractSpec,
-    frequencies: Vec<Frequency>,
-    lu: f64,
-) -> Result<(ExtractTarget, Vec<Frequency>), CliError> {
-    let (anchor_list, source) = match &x.anchor_frequencies {
-        Some(a) => {
-            let raw = a
-                .expand()
-                .map_err(|e| invalid(format!("extract.anchor_frequencies: {e}")))?;
-            (
-                raw.iter().map(|&f| to_frequency(f, a.unit, lu)).collect(),
-                AnchorSource::AnchorFrequencies,
-            )
-        }
-        None => (frequencies.clone(), AnchorSource::Frequencies),
-    };
-
-    let mut solved = frequencies;
-    if source == AnchorSource::AnchorFrequencies {
-        solved.extend(anchor_list.iter().copied());
-    }
-    solved.sort_by(|a, b| a.hz.total_cmp(&b.hz));
-    solved.dedup_by(|b, a| same_frequency(a.hz, b.hz));
-
-    let mut anchors: Vec<usize> = anchor_list
-        .iter()
-        .map(|f| {
-            solved
-                .iter()
-                .position(|s| same_frequency(s.hz, f.hz))
-                .expect("every anchor is in the solved union")
-        })
-        .collect();
-    anchors.sort_unstable();
-    anchors.dedup();
-    if anchors.len() < 2 {
-        return Err(invalid(format!(
-            "`geode extract` needs at least 2 distinct L0 anchor frequencies in `{}` \
-             (the f->0 extrapolation L(f) = L0 - a*f^2 has two unknowns); got {}",
-            source.name(),
-            anchors.len()
-        )));
-    }
-    if let Some(tol) = x.l0_rel_tol {
-        if !(tol.is_finite() && tol > 0.0) {
-            return Err(invalid(format!(
-                "extract.l0_rel_tol must be finite and > 0 (got {tol})"
-            )));
-        }
-        if anchors.len() < 3 {
-            return Err(invalid(format!(
-                "extract.l0_rel_tol needs at least 3 distinct anchor frequencies in `{}` \
-                 (the consistency estimate re-extrapolates from the 2nd and 3rd lowest)",
-                source.name()
-            )));
-        }
-    }
-    Ok((
-        ExtractTarget {
-            anchors,
-            source,
-            l0_rel_tol: x.l0_rel_tol,
-        },
-        solved,
-    ))
-}
-
-/// `materials[].eps_r_diag` / `mu_r_diag` rules (scalar, before the mesh
-/// is read; issue #760): finite components, passive `ε` (`Im ≤ 0`),
-/// positive `μ`, not combined with the scalar field they replace (or, for
-/// `ε`, with a — scalar — `dispersion` model), and only for analyses with
-/// that constitutive term. Per-analysis value rules (`Re ε > 0` for
-/// eigen, real `ε` for capacitance) live with the analysis validators;
-/// `sensitivity` rejects anisotropic materials ([`validate_sensitivity`]).
-fn validate_diagonal_material(
-    m: &crate::spec::MaterialSpec,
-    analysis: Analysis,
-) -> Result<(), CliError> {
-    let g = &m.physical_group;
-    const AXES: [&str; 3] = ["xx", "yy", "zz"];
-    if let Some(d) = &m.eps_r_diag {
-        for (axis, [re, im]) in AXES.into_iter().zip(d.components()) {
-            if !(re.is_finite() && im.is_finite()) {
-                return Err(invalid(format!(
-                    "materials[{g}].eps_r_diag.{axis} must be finite"
-                )));
-            }
-            if im > 0.0 {
-                return Err(invalid(format!(
-                    "materials[{g}].eps_r_diag.{axis} has Im > 0 (gain); lossy media need \
-                     Im(eps_r) <= 0 under the exp(+jwt) convention"
-                )));
-            }
-        }
-        if m.eps_r != [1.0, 0.0] {
-            return Err(invalid(format!(
-                "materials[{g}] has both `eps_r` and `eps_r_diag`: the diagonal tensor defines \
-                 the permittivity — drop `eps_r` (three equal `eps_r_diag` components are the \
-                 isotropic case)"
-            )));
-        }
-        if m.dispersion.is_some() {
-            return Err(invalid(format!(
-                "materials[{g}] has both `eps_r_diag` and `dispersion`: dispersion models are \
-                 isotropic in schema v1 (anisotropic dispersion is not supported) — use one or \
-                 the other; a spec may still mix dispersive and anisotropic materials on \
-                 different regions"
-            )));
-        }
-        if analysis == Analysis::Inductance {
-            return Err(invalid(format!(
-                "materials[{g}].eps_r_diag has no effect on a magnetostatic solve; an \
-                 inductance spec takes only `mu_r` / `mu_r_diag`"
-            )));
-        }
-    }
-    if let Some(d) = &m.mu_r_diag {
-        for (axis, v) in AXES.into_iter().zip(d.components()) {
-            if !(v.is_finite() && v > 0.0) {
-                return Err(invalid(format!(
-                    "materials[{g}].mu_r_diag.{axis} must be finite and > 0 (got {v})"
-                )));
-            }
-        }
-        if m.mu_r != 1.0 {
-            return Err(invalid(format!(
-                "materials[{g}] has both `mu_r` and `mu_r_diag`: the diagonal tensor defines \
-                 the permeability — drop `mu_r`"
-            )));
-        }
-        if analysis == Analysis::Capacitance {
-            return Err(invalid(format!(
-                "materials[{g}].mu_r_diag has no effect on an electrostatic solve (no \
-                 permeability term); drop it from the capacitance spec"
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// `materials[].dispersion` rules (scalar, before the mesh is read; issue
-/// #757): the model's own inputs and fit, no explicit `eps_r` alongside
-/// it, and only the analyses that evaluate `ε_r(f)` per frequency — the
-/// dense `driven` / `extract` sweep. Everything else would silently use
-/// a frequency-independent permittivity, so it is rejected.
-fn validate_dispersion(
-    group: &str,
-    eps_r: [f64; 2],
-    d: &crate::spec::DispersionSpec,
-    spec: &ProblemSpec,
-    analysis: Analysis,
-) -> Result<(), CliError> {
-    let at = format!("materials[{group}].dispersion");
-    if eps_r != [1.0, 0.0] {
-        return Err(invalid(format!(
-            "materials[{group}] has both `eps_r` and `dispersion`: the dispersion model \
-             defines the permittivity at every frequency — drop `eps_r` (a \
-             `djordjevic_sarkar` model takes the reference value as `dispersion.eps_r` / \
-             `tan_delta` at `f_ref_hz`)"
-        )));
-    }
-    DispersionModel::from_spec(d).map_err(|e| invalid(format!("{at}: {e}")))?;
-    let why = match analysis {
-        Analysis::Driven | Analysis::Extract => None,
-        Analysis::Eigen => Some(
-            "an eigen solve has no given frequency: a frequency-dependent ε makes \
-             K x = k0² M(k0) x a nonlinear eigenvalue problem, not the linear pencil the \
-             shift-invert Lanczos solves (use a constant `eps_r` evaluated near the expected \
-             resonance)",
-        ),
-        Analysis::Capacitance => Some(
-            "the electrostatic solve is static, and the DC limit of a dispersion model is a \
-             modelling choice not made in schema v1 (give the static `eps_r` explicitly)",
-        ),
-        Analysis::Inductance => {
-            Some("the magnetostatic solve has no permittivity term and would silently ignore it")
-        }
-    };
-    if let Some(why) = why {
-        return Err(invalid(format!(
-            "{at} is not supported by `geode {}`: {why}",
-            analysis.name()
-        )));
-    }
-    if spec.sensitivity.is_some() && !spec.wave_ports.is_empty() {
-        // Lumped ports only for now: a wave port's face solves are built at
-        // one frequency, so a dispersive fill or a dispersive volume next
-        // to a port would differentiate a different forward than the
-        // report's (Epic #841 Phase 2a, issue #1259).
-        return Err(invalid(format!(
-            "{at} cannot be combined with a `sensitivity` section on a spec with `wave_ports`: \
-             the N-port adjoint differentiates the dispersive forward per frequency for lumped \
-             ports only (a dispersive wave-port fill is the remaining part of issue #1259; use \
-             lumped `ports`, or a constant `eps_r`)"
-        )));
-    }
-    if spec.sweep.as_ref().is_some_and(|s| s.adaptive.is_some()) {
-        return Err(invalid(format!(
-            "{at} does not support `sweep.adaptive`: dispersive materials make M \
-             frequency-dependent, and the reduced-order model projects a fixed M; remove \
-             `sweep.adaptive` to run the dense sweep"
-        )));
-    }
-    Ok(())
-}
-
-/// The AMS material guard (issues #761, #760; scalar, before the mesh is
-/// read — the solved frequencies are known up front). The AMS V-cycle is
-/// built on the real SPD proxy `Re K(ν) + ω² Re M(ε)`
-/// (`geode_core::driven::solve_ams`), which is SPD only while `Re ε > 0`
-/// and `ν > 0` in every tet and on every axis: a region with `Re ε_r ≤
-/// 0` — a constant `eps_r`, any `eps_r_diag` component, or a dispersive
-/// `ε_r(f)` at a solved frequency (a Drude model below its zero crossing)
-/// — makes the proxy indefinite (or singular), and the preconditioned
-/// COCG has no convergence basis. Such a spec is `invalid_spec` with
-/// `solver.preconditioner = "ams"`. (A non-positive `mu_r` / `mu_r_diag`
-/// component is rejected for every solver by the scalar material rules,
-/// so `ν > 0` holds here.)
-///
-/// `jacobi` / `ilu0` need no guard: they precondition `A(ω)` itself, and
-/// `Re ε_r < 0` turns the diagonal mass term `−ω² Re ε M_ii` positive,
-/// moving `diag A` *away* from zero (no new breakdown); the direct LU of
-/// the complex-symmetric `A(ω)` is indifferent to the sign.
-///
-/// With the default `solver.preconditioner = "auto"` (issue #930) the same
-/// rule is not an error: it returns `Ok(Some(reason))` and the solve falls
-/// back to `jacobi` with a warning ([`resolve_auto_preconditioner`]).
-fn validate_ams_materials(
-    spec: &ProblemSpec,
-    frequencies: &[Frequency],
-) -> Result<Option<String>, CliError> {
-    let explicit = match spec.solver {
-        SolverSpec::Iterative {
-            preconditioner: crate::spec::PreconditionerSpec::Ams,
-            ..
-        } => true,
-        SolverSpec::Iterative {
-            preconditioner: crate::spec::PreconditionerSpec::Auto,
-            ..
-        } => false,
-        _ => return Ok(None),
-    };
-    match ams_material_conflict(spec, frequencies) {
-        Some((error, _)) if explicit => Err(invalid(error)),
-        Some((_, reason)) => Ok(Some(reason)),
-        None => Ok(None),
-    }
-}
-
-/// Resolve the default `solver.preconditioner = "auto"` (issue #930) to
-/// `ams` wherever AMS is supported and to `jacobi` otherwise, returning
-/// the resolved solver and, on a fallback, the warning text (why, and the
-/// preconditioner used). Any other solver is returned unchanged, with no
-/// warning: an explicit `jacobi` stays `jacobi`.
-///
-/// The fallbacks are the three cases where the CLI already knows AMS does
-/// not work, in this order: a material with `Re ε_r ≤ 0`
-/// (`material_conflict`, from [`validate_ams_materials`]); matched-UPML
-/// `absorbing_regions` (`has_upml`; on the radiating UPML patch AMS
-/// stalls far above where Jacobi gets, issue #744 — neither converges it
-/// at the default budget, and `direct` is the robust choice); and floating PEC conductors
-/// (`floating_pec`, [`check_ams_floating_pec`]). An explicit `"ams"` is an
-/// `invalid_spec` error in the first and third cases and is run as asked
-/// in the second. The CLI's driven solve is p=1 and assembled, so the
-/// library's order / matrix-free fallbacks do not arise here.
-fn resolve_auto_preconditioner(
-    solver: SolverSpec,
-    material_conflict: Option<String>,
-    has_upml: bool,
-    floating_pec: impl FnOnce() -> bool,
-) -> (SolverSpec, Option<String>) {
-    use crate::spec::PreconditionerSpec;
-    let SolverSpec::Iterative {
-        tol,
-        max_iters,
-        preconditioner: PreconditionerSpec::Auto,
-    } = solver
-    else {
-        return (solver, None);
-    };
-    let reason = material_conflict
-        .or_else(|| {
-            has_upml.then(|| {
-                "the AMS preconditioner stalls far above Jacobi with matched-UPML \
-                 `absorbing_regions` (issue #744); Jacobi may not converge there either, \
-                 and `solver.mode = \"direct\"` is the robust choice"
-                    .to_string()
-            })
-        })
-        .or_else(|| {
-            floating_pec().then(|| {
-                "the `boundary_conditions.pec` surfaces include floating conductors not \
-                 connected to the outer PEC, which the AMS preconditioner does not converge \
-                 with (issue #744)"
-                    .to_string()
-            })
-        });
-    let preconditioner = if reason.is_some() {
-        PreconditionerSpec::Jacobi
-    } else {
-        PreconditionerSpec::Ams
-    };
-    let warning = reason.map(|why| {
-        format!(
-            "solver.preconditioner `auto` (the default) fell back to `jacobi`: {why}; set \
-             `solver.preconditioner` explicitly to silence this warning"
-        )
-    });
-    (
-        SolverSpec::Iterative {
-            tol,
-            max_iters,
-            preconditioner,
-        },
-        warning,
-    )
 }
 
 /// The first material that breaks the AMS SPD-proxy rule of
@@ -2614,44 +1881,6 @@ fn ams_material_conflict(
     None
 }
 
-/// Match the spec's periodic pairs on `tagged` (snapping near-matching
-/// slave nodes in place) and keep the map.
-fn build_periodic(
-    specs: &[crate::spec::PeriodicSpec],
-    tags: &[[Option<i32>; 2]],
-    tagged: &mut TaggedTetMesh,
-) -> Result<PeriodicSetup, CliError> {
-    let mut setups = Vec::with_capacity(specs.len());
-    let mut pairs = Vec::with_capacity(specs.len());
-    for (spec, tag) in specs.iter().zip(tags) {
-        let [mt, st] = tag.map(|t| t.expect("resolved above"));
-        let face = |name: &str, tag: i32| -> Result<Surface, CliError> {
-            let triangles = tagged.triangles_with_tag(tag);
-            if triangles.is_empty() {
-                return Err(invalid(format!(
-                    "periodic surface `{name}` has no tagged triangles in the mesh"
-                )));
-            }
-            Ok(Surface {
-                name: name.to_string(),
-                tag,
-                triangles,
-            })
-        };
-        let master = face(&spec.master, mt)?;
-        let slave = face(&spec.slave, st)?;
-        pairs.push(PeriodicPair {
-            master: master.triangles.clone(),
-            slave: slave.triangles.clone(),
-            transform: spec.translation.map(PeriodicTransform::Translation),
-        });
-        setups.push(PeriodicPairSetup { master, slave });
-    }
-    let map = PeriodicMap::build(&mut tagged.mesh, &pairs, &PeriodicMatchOptions::default())
-        .map_err(|e| invalid(format!("boundary_conditions.periodic: {e}")))?;
-    Ok(PeriodicSetup { pairs: setups, map })
-}
-
 /// The wave vectors of a `bloch` path label (`G`/`Γ`, `X`, `Y`, `Z`, `M`,
 /// `R`) on an orthogonal lattice.
 fn bloch_label_k(label: &str, [a, b, c]: [f64; 3]) -> Option<[f64; 3]> {
@@ -2665,665 +1894,6 @@ fn bloch_label_k(label: &str, [a, b, c]: [f64; 3]) -> Option<[f64; 3]> {
         "R" => [PI / a, PI / b, PI / c],
         _ => return None,
     })
-}
-
-/// Rules of the periodic boundary conditions and `eigen.bloch`
-/// (Epic #837 Phase 4a); returns the resolved Bloch target. Everything
-/// that needs the mesh (pair coverage, translation consistency) is the
-/// matcher's, in [`build_periodic`].
-fn validate_periodic(
-    spec: &ProblemSpec,
-    analysis: Analysis,
-) -> Result<Option<BlochTarget>, CliError> {
-    let periodic = &spec.boundary_conditions.periodic;
-    let bloch = spec.eigen.as_ref().and_then(|e| e.bloch.as_ref());
-    for (i, p) in periodic.iter().enumerate() {
-        if p.master == p.slave {
-            return Err(invalid(format!(
-                "boundary_conditions.periodic[{i}]: master and slave are both `{}`; a periodic \
-                 pair joins two different surfaces",
-                p.master
-            )));
-        }
-        if let Some(d) = p.translation
-            && !(d.iter().all(|x| x.is_finite()) && d.iter().any(|x| *x != 0.0))
-        {
-            return Err(invalid(format!(
-                "boundary_conditions.periodic[{i}].translation must be finite and non-zero"
-            )));
-        }
-    }
-    if bloch.is_none() {
-        if periodic.is_empty() {
-            return Ok(None);
-        }
-        return Err(invalid(if analysis == Analysis::Eigen {
-            "`boundary_conditions.periodic` needs `eigen.bloch` (a wave vector or k-path): a \
-             periodic eigen spec is a unit-cell band solve"
-        } else {
-            "`boundary_conditions.periodic` is supported by `eigen.bloch` specs only (periodic \
-             driven / Floquet-port analyses land with Epic #837 Phase 4b)"
-        }));
-    }
-    let bloch = bloch.expect("checked above");
-    if periodic.is_empty() {
-        return Err(invalid(
-            "`eigen.bloch` needs at least one `boundary_conditions.periodic` pair: a Bloch phase \
-             is meaningless without a lattice vector",
-        ));
-    }
-    if !spec.absorbing_regions.is_empty() {
-        return Err(invalid(
-            "`absorbing_regions` (UPML) cannot be combined with periodic boundaries: the stretch \
-             is not periodic along the periodic axis, and the Bloch pencil is lossless",
-        ));
-    }
-    if spec.sensitivity.is_some() {
-        return Err(invalid("`sensitivity` is not supported with `eigen.bloch`"));
-    }
-    for m in &spec.materials {
-        if m.eps_r[1] != 0.0
-            || m.dispersion.is_some()
-            || m.eps_r_diag
-                .as_ref()
-                .is_some_and(|d| d.components().iter().any(|c| c[1] != 0.0))
-        {
-            return Err(invalid(format!(
-                "materials[{}]: `eigen.bloch` solves the lossless Bloch pencil; use a real \
-                 `eps_r` (no loss, no dispersion)",
-                m.physical_group
-            )));
-        }
-    }
-    match bloch {
-        BlochSpec::Point(BlochPointSpec { k }) => {
-            if !k.iter().all(|x| x.is_finite()) {
-                return Err(invalid("eigen.bloch.k must be finite"));
-            }
-            Ok(Some(BlochTarget::Point(*k)))
-        }
-        BlochSpec::Path(BlochPathSpec {
-            path,
-            lattice,
-            points_per_segment,
-        }) => {
-            let period = |name: &str, v: f64| -> Result<f64, CliError> {
-                if v.is_finite() && v > 0.0 {
-                    Ok(v)
-                } else {
-                    Err(invalid(format!(
-                        "eigen.bloch.lattice.{name} must be finite and > 0 (got {v})"
-                    )))
-                }
-            };
-            let a = period("a", lattice.a)?;
-            let b = period("b", lattice.b.unwrap_or(a))?;
-            let c = period("c", lattice.c.unwrap_or(a))?;
-            if path.len() < 2 {
-                return Err(invalid("eigen.bloch.path needs at least two vertices"));
-            }
-            if *points_per_segment == 0 {
-                return Err(invalid("eigen.bloch.points_per_segment must be ≥ 1"));
-            }
-            let mut vertices = Vec::with_capacity(path.len());
-            for label in path {
-                let k = bloch_label_k(label, [a, b, c]).ok_or_else(|| {
-                    invalid(format!(
-                        "eigen.bloch.path: unknown vertex label `{label}` (use G, X, Y, Z, M or R)"
-                    ))
-                })?;
-                vertices.push((label.clone(), k));
-            }
-            if let Some(w) = vertices.windows(2).find(|w| w[0].1 == w[1].1) {
-                return Err(invalid(format!(
-                    "eigen.bloch.path: the segment {} → {} has zero length",
-                    w[0].0, w[1].0
-                )));
-            }
-            Ok(Some(BlochTarget::Path {
-                vertices,
-                points_per_segment: *points_per_segment,
-            }))
-        }
-    }
-}
-
-/// Eigen-spec rules (scalar, before the mesh is read). The eigen pencil
-/// must be **linear** in `λ = k₀²`: real or complex (passive) `ε_r` and
-/// box-UPML `absorbing_regions` (stretch frozen at the shift frequency)
-/// are allowed (issue #706); anything that makes the operator depend on
-/// the unknown frequency, or that drives the system, is rejected rather
-/// than silently ignored.
-fn validate_eigen(spec: &ProblemSpec) -> Result<(), CliError> {
-    let e = spec
-        .eigen
-        .as_ref()
-        .expect("eigen spec has an eigen section");
-    if e.n_modes == 0 {
-        return Err(invalid("eigen.n_modes must be ≥ 1"));
-    }
-    if !(e.shift.is_finite() && e.shift > 0.0) {
-        return Err(invalid(format!(
-            "eigen.shift must be finite and > 0 (got {}); a zero shift makes K − σM \
-             singular on the curl-curl gradient nullspace",
-            e.shift
-        )));
-    }
-    if e.max_iters == 0 {
-        return Err(invalid("eigen.max_iters must be ≥ 1"));
-    }
-    if !(e.tol.is_finite() && e.tol > 0.0) {
-        return Err(invalid(format!(
-            "eigen.tol must be finite and > 0 (got {})",
-            e.tol
-        )));
-    }
-    if !(e.residual_tol.is_finite() && e.residual_tol > 0.0) {
-        return Err(invalid(format!(
-            "eigen.residual_tol must be finite and > 0 (got {})",
-            e.residual_tol
-        )));
-    }
-    if !spec.ports.is_empty() {
-        return Err(invalid(
-            "an eigen spec cannot have `ports`: lumped ports are driven resistive terminations, \
-             and the eigen solve computes source-free resonances",
-        ));
-    }
-    if spec.frequencies.is_some() {
-        return Err(invalid(
-            "an eigen spec cannot have `frequencies`; the eigen target is `eigen.shift`",
-        ));
-    }
-    if !spec.boundary_conditions.leontovich.is_empty() {
-        return Err(invalid(
-            "an eigen spec cannot have Leontovich walls: the surface impedance \
-             Z_s ∝ sqrt(j·omega·mu0 / sigma) depends on the frequency, which in an eigen solve \
-             is the unknown — the operator becomes a nonlinear eigenvalue problem A(k0)x = 0, \
-             not the linear pencil K x = k0² M x the shift-invert Lanczos solves (model the loss \
-             with a lossy `materials` region inside PEC walls, or use `geode driven` at known \
-             frequencies)",
-        ));
-    }
-    if !spec.boundary_conditions.silver_muller.is_empty() {
-        return Err(invalid(
-            "an eigen spec cannot have Silver-Müller walls: the absorbing-boundary term \
-             j·k0·∫(n×E)·(n×v) is linear in k0, not in k0², so the operator becomes a quadratic \
-             (nonlinear) eigenvalue problem rather than the linear pencil K x = k0² M x the \
-             shift-invert Lanczos solves — use `absorbing_regions` (box UPML, evaluated at the \
-             shift frequency) for an open-cavity eigen solve",
-        ));
-    }
-    if !spec.wave_ports.is_empty() {
-        return Err(invalid(
-            "an eigen spec cannot have `wave_ports`: a wave port is a driven, frequency-dependent \
-             modal boundary (its admittance depends on the unknown eigenfrequency) — use \
-             `absorbing_regions` for an open-cavity eigen solve",
-        ));
-    }
-    if let SolverSpec::Iterative { .. } = spec.solver {
-        return Err(invalid(
-            "an eigen spec supports only `solver.mode = \"direct\"` (the shift-invert \
-             Lanczos factors K − σM once with sparse LU)",
-        ));
-    }
-    // Im(eps_r) < 0 (passive loss) is allowed; Im > 0 (gain) was rejected
-    // for every analysis above.
-    if let Some(m) = spec.materials.iter().find(|m| m.eps_r[0] <= 0.0) {
-        return Err(invalid(format!(
-            "materials[{}].eps_r must have Re > 0 for the eigen solve",
-            m.physical_group
-        )));
-    }
-    if let Some(m) = spec.materials.iter().find(|m| {
-        m.eps_r_diag
-            .is_some_and(|d| d.components().iter().any(|c| c[0] <= 0.0))
-    }) {
-        return Err(invalid(format!(
-            "materials[{}].eps_r_diag must have Re > 0 on every axis for the eigen solve",
-            m.physical_group
-        )));
-    }
-    Ok(())
-}
-
-/// `sweep`-section rules (scalar, before the mesh is read; issue #708).
-/// The adaptive (PROM) sweep projects a frequency-independent operator
-/// and samples it with direct-LU snapshot solves, so it needs the direct
-/// solver and no per-frequency re-assembly (UPML). Lumped, wave and mixed
-/// port sets are all supported (wave ports: issue #774).
-fn validate_sweep(spec: &ProblemSpec, analysis: Analysis) -> Result<(), CliError> {
-    let Some(sweep) = &spec.sweep else {
-        return Ok(());
-    };
-    if !matches!(analysis, Analysis::Driven | Analysis::Extract) {
-        return Err(invalid(format!(
-            "`sweep` applies to driven / extract specs only (this is a `{}` spec)",
-            analysis.name()
-        )));
-    }
-    let Some(a) = &sweep.adaptive else {
-        return Ok(());
-    };
-    if !(a.tolerance.is_finite() && a.tolerance > 0.0 && a.tolerance < 1.0) {
-        return Err(invalid(format!(
-            "sweep.adaptive.tolerance must be in (0, 1) (got {})",
-            a.tolerance
-        )));
-    }
-    if a.max_snapshots == 0 {
-        return Err(invalid("sweep.adaptive.max_snapshots must be ≥ 1"));
-    }
-    let remedy = "remove `sweep.adaptive` to run the dense sweep";
-    if !spec.absorbing_regions.is_empty() {
-        return Err(invalid(format!(
-            "sweep.adaptive does not support `absorbing_regions`: the matched UPML stretch is \
-             frequency-dependent, so the operator is re-assembled per frequency and cannot be \
-             projected once (use Silver-Müller walls for an adaptive open-boundary sweep); \
-             {remedy}"
-        )));
-    }
-    if !matches!(spec.solver, SolverSpec::Direct {}) {
-        return Err(invalid(format!(
-            "sweep.adaptive needs `solver.mode = \"direct\"`: its snapshot solves are sparse-LU \
-             factorizations; {remedy}"
-        )));
-    }
-    Ok(())
-}
-
-/// The **floating-PEC** rule for `solver.preconditioner = "ams"` (issue
-/// #744). Each connected component of the `boundary_conditions.pec`
-/// triangles (connected through triangle edges,
-/// [`triangle_node_components`]) beyond one reference component adds a
-/// near-kernel mode of the driven curl-curl — the gradient of that
-/// conductor's own potential — that the AMS gradient space (built on the
-/// free nodes only) cannot represent, and AMS COCG then stalls or drifts
-/// (measured: a 228k-edge `geode mesh` spiral with floating PEC-shell
-/// conductors stalls at 0.49 after 5000 iterations). The reference is the
-/// component touching the mesh's bounding box at the most nodes (the outer
-/// wall), else the largest; every other component is *floating* and the
-/// spec is rejected up front, naming those components' PEC groups, rather
-/// than failing after the iteration budget.
-fn check_ams_floating_pec(nodes: &[[f64; 3]], pec: &[Surface]) -> Result<(), CliError> {
-    let lists: Vec<&[[u32; 3]]> = pec.iter().map(|s| s.triangles.as_slice()).collect();
-    let comps = triangle_node_components(nodes.len(), &lists);
-    if comps.count < 2 {
-        return Ok(());
-    }
-    // Bounding box (tolerance relative to its diagonal).
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    for p in nodes {
-        for d in 0..3 {
-            lo[d] = lo[d].min(p[d]);
-            hi[d] = hi[d].max(p[d]);
-        }
-    }
-    let diag = (0..3).map(|d| (hi[d] - lo[d]).powi(2)).sum::<f64>().sqrt();
-    let tol = 1e-9 * diag.max(f64::MIN_POSITIVE);
-    let on_box =
-        |p: &[f64; 3]| (0..3).any(|d| (p[d] - lo[d]).abs() <= tol || (hi[d] - p[d]).abs() <= tol);
-    let mut size = vec![0usize; comps.count];
-    let mut box_nodes = vec![0usize; comps.count];
-    for (n, label) in comps.label.iter().enumerate() {
-        if let Some(k) = *label {
-            size[k as usize] += 1;
-            if on_box(&nodes[n]) {
-                box_nodes[k as usize] += 1;
-            }
-        }
-    }
-    let reference = (0..comps.count)
-        .max_by_key(|&k| (box_nodes[k], size[k]))
-        .expect("at least two components");
-    let floating: Vec<String> = (0..comps.count)
-        .filter(|&k| k != reference)
-        .map(|k| {
-            let names: Vec<String> = pec
-                .iter()
-                .filter(|s| {
-                    s.triangles
-                        .iter()
-                        .flatten()
-                        .any(|&n| comps.label[n as usize] == Some(k as u32))
-                })
-                .map(|s| format!("`{}`", s.name))
-                .collect();
-            names.join(" + ")
-        })
-        .collect();
-    let groups_of_ref: Vec<String> = pec
-        .iter()
-        .filter(|s| {
-            s.triangles
-                .iter()
-                .flatten()
-                .any(|&n| comps.label[n as usize] == Some(reference as u32))
-        })
-        .map(|s| format!("`{}`", s.name))
-        .collect();
-    Err(invalid(format!(
-        "solver.preconditioner = \"ams\" does not converge with floating PEC conductors: the \
-         `boundary_conditions.pec` surfaces form {} disconnected components, and {} {} not \
-         connected to the outer PEC ({}). Each floating conductor adds a near-kernel mode the \
-         AMS gradient space cannot represent, so COCG stalls or drifts (issue #744). Model those \
-         conductors as `boundary_conditions.leontovich` surfaces, or use `solver.mode = \
-         \"direct\"`",
-        comps.count,
-        floating.join("; "),
-        if floating.len() == 1 { "is" } else { "are" },
-        groups_of_ref.join(" + "),
-    )))
-}
-
-/// The **same-PEC-component** rule for current paths (PR #718).
-///
-/// The grounded node set of the magnetostatic solve is the node set of the
-/// `boundary_conditions.pec` triangles plus every path's source/sink
-/// contact triangles (exactly the triangles whose edges
-/// [`Problem::pec_mask`] constrains), connected through those triangle
-/// edges ([`triangle_node_components`]). Each connected component is a
-/// kernel direction of the constrained curl-curl, so each must receive zero
-/// net current *per path*; for an open path that means its source and sink
-/// must touch the same component. Touching *some* PEC node (checked above)
-/// is necessary but not sufficient: two disconnected PEC islands (e.g.
-/// coax end caps without the shield joining them) would otherwise produce a
-/// meaningless, non-SPD `L` with no solver error.
-fn check_path_components(
-    paths: &[CurrentPath],
-    n_nodes: usize,
-    pec: &[Surface],
-) -> Result<(), CliError> {
-    let mut lists: Vec<&[[u32; 3]]> = pec.iter().map(|s| s.triangles.as_slice()).collect();
-    for path in paths {
-        lists.push(&path.source.triangles);
-        lists.push(&path.sink.triangles);
-    }
-    let comps = triangle_node_components(n_nodes, &lists);
-    // PEC groups touching a component, for the message.
-    let groups_of = |k: u32| -> String {
-        let names: Vec<String> = pec
-            .iter()
-            .filter(|s| {
-                s.triangles
-                    .iter()
-                    .flatten()
-                    .any(|&n| comps.label[n as usize] == Some(k))
-            })
-            .map(|s| format!("`{}`", s.name))
-            .collect();
-        if names.is_empty() {
-            "no PEC group".to_string()
-        } else {
-            names.join(", ")
-        }
-    };
-    for path in paths {
-        let src = comps.touched(&path.source_nodes);
-        let sink = comps.touched(&path.sink_nodes);
-        // Terminal faces are themselves contacts, so each is one connected
-        // component on its own; a face spanning two would already join them.
-        if src != sink {
-            let desc = |cs: &[u32]| -> String {
-                cs.iter()
-                    .map(|&k| format!("component {k} ({})", groups_of(k)))
-                    .collect::<Vec<_>>()
-                    .join(" + ")
-            };
-            return Err(invalid(format!(
-                "inductance path `{}`: source `{}` and sink `{}` touch different connected \
-                  components of the PEC wall (source: {}; sink: {}; {} component(s) in total) — \
-                  the current must return through ONE connected PEC conductor, otherwise the \
-                  magnetostatic problem is inconsistent and L is meaningless; add the PEC \
-                  surface that connects them (e.g. the outer shield / return wall) to \
-                  `boundary_conditions.pec`",
-                path.name,
-                path.source.name,
-                path.sink.name,
-                desc(&src),
-                desc(&sink),
-                comps.count
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// Reject a Silver-Müller wall that shares an edge with a wave-port rim
-/// (issue #776).
-///
-/// A wave port's modes are solved with a PEC rim (`project_port_face`
-/// eliminates the rim edges). Next to a Leontovich wall (`|Z_s| ≪ η₀`)
-/// that is a valid first-order model, but a Silver-Müller wall
-/// (`Z_s = η₀`) is an open aperture, not a perturbed conductor, so the
-/// PEC-rim mode no longer describes the field there. The rim of a port is
-/// its edges that bound exactly one port triangle; only rim edges left
-/// unconstrained by PEC (`pec_mask == true`) can couple to the wall.
-fn check_silver_muller_port_rims(
-    wave_ports: &[WavePortDef],
-    silver_muller: &[Surface],
-    edges: &[[u32; 2]],
-    pec_mask: &[bool],
-) -> Result<(), CliError> {
-    use std::collections::{HashMap, HashSet};
-    if wave_ports.is_empty() || silver_muller.is_empty() {
-        return Ok(());
-    }
-    let key = |a: u32, b: u32| if a < b { (a, b) } else { (b, a) };
-    let tri_edges = |t: &[u32; 3]| [key(t[0], t[1]), key(t[0], t[2]), key(t[1], t[2])].into_iter();
-    let pec_edges: HashSet<(u32, u32)> = edges
-        .iter()
-        .zip(pec_mask)
-        .filter(|&(_, &free)| !free)
-        .map(|(e, _)| key(e[0], e[1]))
-        .collect();
-    let sm_edges: Vec<HashSet<(u32, u32)>> = silver_muller
-        .iter()
-        .map(|s| s.triangles.iter().flat_map(tri_edges).collect())
-        .collect();
-    for w in wave_ports {
-        let mut count: HashMap<(u32, u32), usize> = HashMap::new();
-        for e in w.surface.triangles.iter().flat_map(tri_edges) {
-            *count.entry(e).or_default() += 1;
-        }
-        let rim: Vec<(u32, u32)> = count
-            .into_iter()
-            .filter(|&(e, n)| n == 1 && !pec_edges.contains(&e))
-            .map(|(e, _)| e)
-            .collect();
-        for (sm, set) in silver_muller.iter().zip(&sm_edges) {
-            let n = rim.iter().filter(|e| set.contains(e)).count();
-            if n > 0 {
-                return Err(invalid(format!(
-                    "Silver-Müller wall `{}` shares {n} edge(s) with the rim of wave port `{}`: \
-                     wave-port modes are solved with a PEC rim, which is a valid first-order \
-                     model next to a Leontovich (good-conductor) wall but not next to an \
-                     absorbing wall — keep Silver-Müller walls off the port rim (e.g. feed the \
-                     port through a PEC or Leontovich guide section)",
-                    sm.name, w.surface.name
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Scalar rules for `absorbing_regions` and `wave_ports` (before the mesh
-/// is read). The eigen-spec rejections live in [`validate_eigen`].
-fn validate_open_boundaries(spec: &ProblemSpec) -> Result<(), CliError> {
-    let mut seen = std::collections::HashSet::new();
-    for u in &spec.absorbing_regions {
-        let name = &u.physical_group;
-        if !seen.insert(name.as_str()) {
-            return Err(invalid(format!(
-                "absorbing region `{name}` is listed more than once"
-            )));
-        }
-        for (field, v) in [("thickness", u.thickness), ("sigma_0", u.sigma_0)] {
-            if !(v.is_finite() && v > 0.0) {
-                return Err(invalid(format!(
-                    "absorbing_regions[{name}].{field} must be finite and > 0 (got {v})"
-                )));
-            }
-        }
-    }
-    if spec.wave_ports.is_empty() {
-        return Ok(());
-    }
-    for w in &spec.wave_ports {
-        let name = &w.physical_group;
-        if w.n_modes == 0 {
-            return Err(invalid(format!("wave_ports[{name}].n_modes must be ≥ 1")));
-        }
-        if let Some(a) = &w.a_inc {
-            if a.len() != w.n_modes {
-                return Err(invalid(format!(
-                    "wave_ports[{name}].a_inc has {} entries but n_modes = {} (one incident \
-                     amplitude per mode)",
-                    a.len(),
-                    w.n_modes
-                )));
-            }
-            if a.iter()
-                .any(|z| *z == [0.0, 0.0] || !z.iter().all(|x| x.is_finite()))
-            {
-                return Err(invalid(format!(
-                    "wave_ports[{name}].a_inc entries must be finite and non-zero (every mode \
-                     is an S-parameter excitation)"
-                )));
-            }
-        }
-        if let Some(r) = w.reference_ohm
-            && !(r.is_finite() && r > 0.0)
-        {
-            return Err(invalid(format!(
-                "wave_ports[{name}].reference_ohm must be finite and > 0 (got {r})"
-            )));
-        }
-        if let Some(t) = w.hybrid.and_then(|h| h.accuracy_threshold)
-            && !(t.is_finite() && t > 0.0)
-        {
-            return Err(invalid(format!(
-                "wave_ports[{name}].hybrid.accuracy_threshold must be finite and > 0 (got {t})"
-            )));
-        }
-        if let Some(t) = w.hybrid.and_then(|h| h.impedance_accuracy_threshold)
-            && !(t.is_finite() && t > 0.0)
-        {
-            return Err(invalid(format!(
-                "wave_ports[{name}].hybrid.impedance_accuracy_threshold must be finite and > 0 \
-                 (got {t})"
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// Each dimension-2 physical group may carry at most one role; ports,
-/// wave ports and impedance walls may not be listed twice (a duplicate
-/// would double-count its surface term).
-fn validate_surface_roles(spec: &ProblemSpec) -> Result<(), CliError> {
-    let bcs = &spec.boundary_conditions;
-    let mut roles: BTreeMap<&str, &'static str> = BTreeMap::new();
-    let (terminals, ground): (Vec<&str>, Vec<&str>) = match &spec.capacitance {
-        Some(c) => (
-            c.terminals.iter().map(String::as_str).collect(),
-            c.ground.iter().map(String::as_str).collect(),
-        ),
-        None => (Vec::new(), Vec::new()),
-    };
-    let (sources, sinks): (Vec<&str>, Vec<&str>) = match &spec.inductance {
-        Some(ind) => (
-            ind.paths.iter().map(|p| p.source.as_str()).collect(),
-            ind.paths.iter().map(|p| p.sink.as_str()).collect(),
-        ),
-        None => (Vec::new(), Vec::new()),
-    };
-    let lists: [(&'static str, Vec<&str>); 10] = [
-        (
-            "port",
-            spec.ports
-                .iter()
-                .map(|p| p.physical_group.as_str())
-                .collect(),
-        ),
-        (
-            "wave port",
-            spec.wave_ports
-                .iter()
-                .map(|w| w.physical_group.as_str())
-                .collect(),
-        ),
-        ("PEC surface", bcs.pec.iter().map(String::as_str).collect()),
-        (
-            "Leontovich wall",
-            bcs.leontovich
-                .iter()
-                .map(|l| l.physical_group.as_str())
-                .collect(),
-        ),
-        (
-            "Silver-Müller wall",
-            bcs.silver_muller.iter().map(String::as_str).collect(),
-        ),
-        (
-            "periodic face",
-            bcs.periodic
-                .iter()
-                .flat_map(|p| [p.master.as_str(), p.slave.as_str()])
-                .collect(),
-        ),
-        ("capacitance terminal", terminals),
-        ("capacitance ground surface", ground),
-        ("inductance source terminal", sources),
-        ("inductance sink terminal", sinks),
-    ];
-    for (role, names) in &lists {
-        for &name in names {
-            match roles.insert(name, role) {
-                None => {}
-                // Repeating a PEC name is harmless (same mask).
-                Some(prev) if prev == *role && *role == "PEC surface" => {}
-                Some(prev) if prev == *role => {
-                    return Err(invalid(if *role == "port" {
-                        format!(
-                            "physical group `{name}` is listed as more than one port — each \
-                             port must name a distinct surface"
-                        )
-                    } else {
-                        format!("physical group `{name}` is listed as more than one {role}")
-                    }));
-                }
-                Some(prev) => {
-                    let terminal = prev.starts_with("inductance") || role.starts_with("inductance");
-                    let why = match (prev == "PEC surface" || *role == "PEC surface", terminal) {
-                        (true, true) => {
-                            " — inductance terminals are PEC contacts automatically, do not also \
-                             list them under `boundary_conditions.pec`"
-                        }
-                        (true, false) => " — its edges would be eliminated",
-                        _ => "",
-                    };
-                    let a = |r: &str| {
-                        if r.starts_with(['a', 'e', 'i', 'o', 'u']) {
-                            "an"
-                        } else {
-                            "a"
-                        }
-                    };
-                    let (a_prev, a_role) = (a(prev), a(role));
-                    return Err(invalid(format!(
-                        "physical group `{name}` is both {a_prev} {prev} and {a_role} {role}{why}; a surface \
-                         carries at most one of port / wave port / PEC / Leontovich / \
-                         Silver-Müller / periodic face / capacitance terminal / capacitance ground / \
-                         inductance source / inductance sink"
-                    )));
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 /// `(transverse, normal)` components of a diagonal tensor `d` on a port
@@ -3340,80 +1910,6 @@ fn transverse_and_normal<T: Copy>(d: [T; 3], normal_axis: Option<usize>) -> (T, 
 fn tri_edge_keys(t: &[u32; 3]) -> [[u32; 2]; 3] {
     let key = |a: u32, b: u32| if a < b { [a, b] } else { [b, a] };
     [key(t[0], t[1]), key(t[0], t[2]), key(t[1], t[2])]
-}
-
-/// Resolve `absorbing_regions`: per region the inner wall (mesh node
-/// bounding box shrunk by `thickness`), and the per-tet region index.
-#[allow(clippy::type_complexity)]
-fn resolve_upml(
-    spec: &ProblemSpec,
-    tags: &[Option<i32>],
-    tagged: &TaggedTetMesh,
-) -> Result<(Vec<UpmlRegion>, Vec<Option<usize>>), CliError> {
-    if spec.absorbing_regions.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
-    }
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    for q in &tagged.mesh.nodes {
-        for k in 0..3 {
-            lo[k] = lo[k].min(q[k]);
-            hi[k] = hi[k].max(q[k]);
-        }
-    }
-    let region_of_tag: BTreeMap<i32, usize> = tags
-        .iter()
-        .enumerate()
-        .map(|(i, t)| (t.expect("resolved above"), i))
-        .collect();
-    let upml_of_tet: Vec<Option<usize>> = tagged
-        .tet_physical_tags
-        .iter()
-        .map(|t| region_of_tag.get(t).copied())
-        .collect();
-    let centroids = tet_centroids(&tagged.mesh);
-    let mut regions = Vec::with_capacity(spec.absorbing_regions.len());
-    for (i, u) in spec.absorbing_regions.iter().enumerate() {
-        let name = &u.physical_group;
-        let air_lo: [f64; 3] = std::array::from_fn(|k| lo[k] + u.thickness);
-        let air_hi: [f64; 3] = std::array::from_fn(|k| hi[k] - u.thickness);
-        if (0..3).any(|k| air_lo[k] >= air_hi[k]) {
-            return Err(invalid(format!(
-                "absorbing region `{name}`: thickness {} leaves no interior — the mesh extent \
-                 is [{:.6e}, {:.6e}] x [{:.6e}, {:.6e}] x [{:.6e}, {:.6e}] and the shell is cut \
-                 from every face of that box",
-                u.thickness, lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]
-            )));
-        }
-        let (mut n_tets, mut n_tets_stretched) = (0, 0);
-        for (c, r) in centroids.iter().zip(&upml_of_tet) {
-            if *r == Some(i) {
-                n_tets += 1;
-                if (0..3).any(|k| c[k] < air_lo[k] || c[k] > air_hi[k]) {
-                    n_tets_stretched += 1;
-                }
-            }
-        }
-        if n_tets_stretched == 0 {
-            return Err(invalid(format!(
-                "absorbing region `{name}` has no tet beyond its inner wall (mesh bounding box \
-                 shrunk by thickness = {}): the UPML would be a no-op — the region must be the \
-                 outer shell of an axis-aligned box mesh, and `thickness` its depth",
-                u.thickness
-            )));
-        }
-        regions.push(UpmlRegion {
-            name: name.clone(),
-            tag: tags[i].expect("resolved above"),
-            n_tets,
-            n_tets_stretched,
-            thickness: u.thickness,
-            sigma_0: u.sigma_0,
-            air_lo,
-            air_hi,
-        });
-    }
-    Ok((regions, upml_of_tet))
 }
 
 /// Convert one frequency value to both Hz and natural `k₀`.
@@ -3487,13 +1983,24 @@ fn sorted_tet_faces(tets: &[[u32; 4]]) -> std::collections::HashSet<[u32; 3]> {
 }
 
 mod capacitance;
+mod conduction;
+mod eqs;
 mod ports;
+mod resolve;
 mod sensitivity;
+mod thermal;
+mod validate;
 
 use capacitance::*;
+use conduction::*;
+use eqs::*;
 use ports::*;
+use resolve::*;
 use sensitivity::*;
 #[allow(unused_imports)] // external paths kept valid (issue #1398)
 pub use sensitivity::{is_n_port_sensitivity, parameter_label, shape_groups, shape_name};
+use thermal::*;
+pub use validate::validate_element_order;
+use validate::*;
 #[cfg(test)]
 mod tests;

@@ -40,46 +40,16 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use burn::prelude::Backend;
-use burn::tensor::{DType, Tensor, TensorData};
 
 use geode_core::elements::p1::batched_p1_local_matrices;
-use geode_core::testing::{TestBackend, device_tolerances, test_device as device};
-use geode_util::compare::{MixedTol, check_close};
+use geode_core::testing::{TestBackend, test_device as device};
+use geode_util::compare::check_close;
 use geode_validation::{Fixture, FixtureFormat};
 
+mod common;
+use common::{active_tolerances, coords_tensor, tensor_to_vec_f64};
+
 type B = TestBackend;
-
-// ---------------------------------------------------------------------------
-// Tolerances (backend-aware, mirrors the original p1_local test)
-// ---------------------------------------------------------------------------
-
-/// Backend-aware tolerances, selected by the device's float dtype.
-fn active_tolerances() -> MixedTol {
-    device_tolerances::<B, MixedTol>(
-        &device(),
-        &[
-            // f64 path — issue #90 acceptance criterion.
-            (
-                "",
-                DType::F64,
-                MixedTol {
-                    rel: 1.0e-10,
-                    abs: 1.0e-12,
-                },
-            ),
-            // f32 GPU path — looser bound per #88 dtype-honesty friction.
-            (
-                "",
-                DType::F32,
-                MixedTol {
-                    rel: 5.0e-5,
-                    abs: 1.0e-6,
-                },
-            ),
-        ],
-    )
-    .expect("a tolerance case must match the active backend dtype")
-}
 
 // ---------------------------------------------------------------------------
 // Fixture discovery + path helpers
@@ -107,43 +77,6 @@ const CASES: &[&str] = &[
 // ---------------------------------------------------------------------------
 // Burn driver
 // ---------------------------------------------------------------------------
-
-/// True when the active backend stores floats as f64 (ndarray / wgpu<f64>
-/// / metal<f64>); false for f32 backends (e.g. cuda). Replaces the former
-/// `device_info().backend == "ndarray"` name check, which is wrong now
-/// that the default test backend is f64 regardless of vendor.
-fn device_is_f64() -> bool {
-    Tensor::<B, 1>::zeros([0], &device()).dtype() == DType::F64
-}
-
-/// Build a `[1, 4, 3]` Burn tensor of the backend's float type from a
-/// single tet's vertex array (flat `Vec<f64>` of length 12, row-major).
-fn coords_tensor(vertices_flat: &[f64]) -> Tensor<B, 3> {
-    assert_eq!(vertices_flat.len(), 12, "expected 12 f64 entries (1 tet)");
-    if device_is_f64() {
-        let data = TensorData::new(vertices_flat.to_vec(), [1, 4, 3]);
-        Tensor::<B, 3>::from_data(data, &device())
-    } else {
-        let flat32: Vec<f32> = vertices_flat.iter().map(|&x| x as f32).collect();
-        let data = TensorData::new(flat32, [1, 4, 3]);
-        Tensor::<B, 3>::from_data(data, &device())
-    }
-}
-
-/// Read a tensor of arbitrary rank back into a flat `Vec<f64>`, upcasting
-/// the f32 path at readback so comparisons happen in f64 space.
-fn tensor_to_vec_f64<const D: usize>(t: Tensor<B, D>) -> Vec<f64> {
-    let data = t.into_data();
-    if device_is_f64() {
-        data.to_vec::<f64>().expect("readback f64")
-    } else {
-        data.to_vec::<f32>()
-            .expect("readback f32")
-            .into_iter()
-            .map(f64::from)
-            .collect()
-    }
-}
 
 /// Run the Burn pipeline for one case, returning the actual-outputs map
 /// in the shape the canonical `Fixture::compare_against` expects.

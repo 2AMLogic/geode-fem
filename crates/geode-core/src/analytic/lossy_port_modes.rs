@@ -118,9 +118,9 @@ use faer::sparse::{SparseColMat, SparseColMatRef, Triplet};
 use super::mixed_pencil::{ARNOLDI_BREAKDOWN_REL, ARNOLDI_NULL_NU_REL};
 use super::port_mode_accuracy::{MATCH_MIN_OVERLAP, ModeAccuracy, NOMINAL_RATE, UniformRefinement};
 use super::port_modes::{
-    DEGENERATE_REL_TOL, HybridDofLayout, HybridPortError, HybridPortOpts, NULL_BETA_SQ_TOL,
-    NULL_TRANSVERSE_TOL, PAIR_DEGENERATE_TOL, ROUNDOFF_FLOOR_FACTOR, assemble_hybrid_blocks,
-    discrete_gradient,
+    DEGENERATE_REL_TOL, FreeHybridDofs, HybridDofLayout, HybridPortError, HybridPortOpts,
+    NULL_BETA_SQ_TOL, NULL_TRANSVERSE_TOL, PAIR_DEGENERATE_TOL, ROUNDOFF_FLOOR_FACTOR,
+    assemble_hybrid_blocks, discrete_gradient, free_hybrid_dofs, visit_free_block,
 };
 use super::waveguide::{TriMesh, tri_nedelec_local, tri_p1_local};
 use crate::eigen::dense::EigenError;
@@ -193,82 +193,43 @@ pub fn assemble_lossy_hybrid_pencil(
     let eps_re: Vec<f64> = eps_r.iter().map(|e| e.re).collect();
     let eps_max = eps_re.iter().copied().fold(f64::MIN, f64::max);
     let blocks = assemble_hybrid_blocks(mesh, &eps_re)?;
-    let HybridDofLayout { n_t, n_z } = blocks.layout;
-    if interior_edge_mask.len() != n_t {
-        return Err(EigenError::MaskDimMismatch {
-            got: interior_edge_mask.len(),
-            want: n_t,
-        });
-    }
-    if free_node_mask.len() != n_z {
-        return Err(EigenError::MaskDimMismatch {
-            got: free_node_mask.len(),
-            want: n_z,
-        });
-    }
+    let FreeHybridDofs {
+        renum_t,
+        renum_z,
+        free,
+        n_free_t,
+    } = free_hybrid_dofs(blocks.layout, interior_edge_mask, free_node_mask)?;
     let k0_sq = k0 * k0;
-    let mut renum_t = vec![None; n_t];
-    let mut renum_z = vec![None; n_z];
-    let mut free = Vec::new();
-    for (e, &keep) in interior_edge_mask.iter().enumerate() {
-        if keep {
-            renum_t[e] = Some(free.len());
-            free.push(e);
-        }
-    }
-    let n_free_t = free.len();
-    for (k, &keep) in free_node_mask.iter().enumerate() {
-        if keep {
-            renum_z[k] = Some(free.len());
-            free.push(n_t + k);
-        }
-    }
     let dim = free.len();
 
-    fn visit(
-        mat: SparseColMatRef<'_, usize, f64>,
-        rows: &[Option<usize>],
-        cols: &[Option<usize>],
-        mut f: impl FnMut(usize, usize, f64),
-    ) {
-        let (cp, ri, v) = (mat.col_ptr(), mat.row_idx(), mat.val());
-        for j in 0..mat.ncols() {
-            let Some(cj) = cols[j] else { continue };
-            for p in cp[j]..cp[j + 1] {
-                if let Some(rr) = rows[ri[p]] {
-                    f(rr, cj, v[p]);
-                }
-            }
-        }
-    }
     let re = |v: f64| c64::new(v, 0.0);
     let mut a_tr = Vec::new();
     let mut b_tr = Vec::new();
     let mut e_tr = Vec::new();
     // Real parts in the same order as the real pencil.
-    visit(blocks.k.as_ref(), &renum_t, &renum_t, |r, c, v| {
+    visit_free_block(blocks.k.as_ref(), &renum_t, &renum_t, |r, c, v| {
         a_tr.push(Triplet::new(r, c, re(v)));
     });
-    visit(blocks.m_eps.as_ref(), &renum_t, &renum_t, |r, c, v| {
+    visit_free_block(blocks.m_eps.as_ref(), &renum_t, &renum_t, |r, c, v| {
         a_tr.push(Triplet::new(r, c, re(-k0_sq * v)));
     });
-    visit(blocks.m1.as_ref(), &renum_t, &renum_t, |r, c, v| {
+    visit_free_block(blocks.m1.as_ref(), &renum_t, &renum_t, |r, c, v| {
         b_tr.push(Triplet::new(r, c, re(v)));
         e_tr.push(Triplet::new(r, c, v));
     });
     if couple {
-        visit(blocks.g.as_ref(), &renum_t, &renum_z, |r, c, v| {
+        visit_free_block(blocks.g.as_ref(), &renum_t, &renum_z, |r, c, v| {
             b_tr.push(Triplet::new(r, c, re(v)));
             b_tr.push(Triplet::new(c, r, re(v)));
         });
     }
-    visit(blocks.s.as_ref(), &renum_z, &renum_z, |r, c, v| {
+    visit_free_block(blocks.s.as_ref(), &renum_z, &renum_z, |r, c, v| {
         b_tr.push(Triplet::new(r, c, re(v)));
     });
-    visit(blocks.t_eps.as_ref(), &renum_z, &renum_z, |r, c, v| {
+    visit_free_block(blocks.t_eps.as_ref(), &renum_z, &renum_z, |r, c, v| {
         b_tr.push(Triplet::new(r, c, re(-k0_sq * v)));
     });
-    visit(blocks.t1.as_ref(), &renum_z, &renum_z, |r, c, v| {
+    visit_free_block(blocks.t1.as_ref(), &renum_z, &renum_z, |r, c, v| {
         e_tr.push(Triplet::new(r, c, k0_sq * eps_max * v));
     });
     // Imaginary parts: −j k₀² (M_ε″, T_ε″), element by element.
@@ -1107,14 +1068,8 @@ fn biorthogonalize_degenerate(
 
 /// Deterministic pseudo-random complex start (xorshift64*).
 fn random_start(n: usize, seed: u64) -> Vec<c64> {
-    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-    let mut next = || {
-        state ^= state >> 12;
-        state ^= state << 25;
-        state ^= state >> 27;
-        let r = state.wrapping_mul(0x2545_F491_4F6C_DD1D);
-        ((r >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0
-    };
+    let mut rng = crate::rng::Xorshift64Star::hashed(seed);
+    let mut next = || rng.next_signed();
     (0..n).map(|_| c64::new(next(), next())).collect()
 }
 
