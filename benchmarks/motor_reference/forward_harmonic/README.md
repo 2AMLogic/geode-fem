@@ -205,6 +205,13 @@ step adds m extra triangular solves and an O(m² n) Schur complement, so 128
 modes at L2 cost 5.4 times as much as 16 modes. Full table:
 `tables.md` ("Cost").
 
+**Every order on L3 (960 constraints).** [`many_modes/`](many_modes/README.md)
+(#1187) measures the L3 solve with every order below Nyquist on one Spot
+`m6i.4xlarge`, before and after #1292 stored the reduced constraints `C` as
+sparse columns: 3475 s and 3599 MiB peak with the dense `C`, 160 s and
+2607 MiB with the sparse one. At 16 constraints the two builds are 40 s
+against 22 s, which bounds what the month of commits between them adds.
+
 ## Reproduce
 
 From the repository root, after regenerating L1 to L3 with the

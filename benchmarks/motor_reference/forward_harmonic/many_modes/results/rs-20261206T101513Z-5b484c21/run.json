@@ -1,0 +1,24 @@
+{
+ "kind": "repo-script",
+ "repo": "2AMLogic/geode-fem",
+ "commit": "5b484c2154773d9168aac03b5e24f5c27e2680ab",
+ "script": "benchmarks/motor_reference/forward_harmonic/many_modes/driver.py",
+ "shard": "s00",
+ "exit_code": 0,
+ "requirements_exit_code": 0,
+ "started_at": "2026-12-06T10:16:19Z",
+ "wall_seconds": 4160,
+ "instance_type": "m6i.4xlarge",
+ "image_id": "ami-08688417b66e0c74d",
+ "retry_count": 0,
+ "input_sha256": {
+  "source_tarball": "f6bb4a4cf9711af5cb7714602bd5f387f5ca43739fca8c7c0b66183412d432a0",
+  "runner": "6649ba4d3bec681d36e9a98304171ef99f1f097772dbac54bb91949b50ca5565"
+ },
+ "outputs": {
+  "found": [
+   "benchmarks/motor_reference/forward_harmonic/many_modes/out"
+  ],
+  "missing": []
+ }
+}

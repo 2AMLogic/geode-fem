@@ -1,4 +1,4 @@
-out/
-payload/
+/out/
+/payload/
 __pycache__/
 .ruff_cache/

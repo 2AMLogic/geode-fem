@@ -81,9 +81,41 @@ throwaway process.
 
 ## Results
 
-See [`results/`](results/): one directory per job, with `summary.md` (the
-tables), `results.json` (every number and the provenance), the build and run
-logs and the example's own record per case.
+Job `rs-20261206T101513Z-5b484c21-s00` on 2026-12-06: a Spot `m6i.4xlarge`
+(Xeon Platinum 8375C, 16 vCPU / 8 cores) on the heavy image
+`ami-08688417b66e0c74d`, Rust 1.100.0, `main` at `5b484c21` and `pre` at
+`135b57e7`. L3 is the regenerated mesh (139,300 nodes, 960 coupling
+segments). One cold solve per row. Every L3 solve took 12 Newton iterations
+in both builds and gave the same Arkkio torque to all printed digits.
+
+| case | constraints | `main` wall | `pre` wall | wall ratio | `main` peak RSS | `pre` peak RSS | RSS saved |
+|---|---|---|---|---|---|---|---|
+| `h45` | 16 | 21.6 s | 39.7 s | 1.84 | 557 MiB | 594 MiB | 36 MiB (6 %) |
+| `h381` | 128 | 51.0 s | 112.1 s | 2.20 | 779 MiB | 918 MiB | 140 MiB (15 %) |
+| `hall` | 960 | 160.4 s | 3474.9 s | 21.7 | 2607 MiB | 3599 MiB | 992 MiB (28 %) |
+
+- **Memory.** The dense `C` is `8 · n_free · m` bytes, about 1.0 GiB at 960
+  constraints, and the peak drops by 992 MiB, the size of that block. The
+  other 2.6 GiB stay. The 960-constraint solve adds 2050 MiB over the
+  16-constraint one in `main`, twice the 1.0 GiB its `n_free × (m + 1)`
+  right-hand side occupies; where the second gibibyte lives (a workspace of
+  the solve, or memory the allocator keeps between Newton steps) was not
+  profiled.
+- **Time.** With 960 constraints the dense path takes 21.7 times as long,
+  and it is single-threaded work: 3948 s of CPU in 3475 s of wall, against
+  669 s of CPU in 160 s for `main`. The dense Gram matrix `Cᵀ C` and the
+  Schur products `Cᵀ Y` stream all of `C` once per constraint, `O(m² n)`;
+  with sparse columns each product touches only the coupling-circle entries.
+- **The control.** `pre` is 1.84 times slower than `main` at 16 constraints
+  too, where `C` is 17 MiB and its storage cannot matter: that much of the
+  `hall` ratio is the month of commits between the two trees, not the sparse
+  columns. Scaled from each build's own `h45`, going from 16 to 960
+  constraints multiplies the wall time by 87 in `pre` and by 7.4 in `main`.
+
+[`results/rs-20261206T101513Z-5b484c21/`](results/rs-20261206T101513Z-5b484c21/)
+holds `out/summary.md` (these tables), `out/results.json` (every number and
+the provenance), the build and run logs, the example's own record per case,
+and the job's `run.json`, status and harness log.
 
 ## Caveats
 
