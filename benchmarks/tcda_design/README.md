@@ -286,3 +286,182 @@ reproduces the optimizer's best to the last digit (`verify_worst_gamma_db` =
 budget-limited row is a complete result, not a proof of impossibility);
 reach the epic's -10 dB by either method; or establish anything about
 p = 2 re-centring or a Palace cross-check (#1581).
+
+---
+
+# Design A at p=2: the forward re-solve (issue #1581)
+
+Epic #1252 Phase 4c child 4 of #1537: the #1579 design re-solved at element
+order 2 on its own grid. One forward sweep, nothing re-optimized - the
+question is what the recorded design *reads* at p=2, and how far that is from
+the p=1 number above. The Palace half of #1581 did not run; see
+[below](#palace-cross-check-not-run).
+
+## Verdict: **the design misses the -4.50 dB floor at p=2**
+
+| quantity | p=1 (#1579, `results.toml`) | p=2 (`results_p2.toml`) |
+|---|---|---|
+| worst case | **-6.27 dB** | **-3.86 dB** |
+| where | `omega/pi = 0.90`, 60 deg, H plane (band bottom) | `omega/pi = 1.10`, 60 deg, E plane (band top) |
+| E-plane / H-plane worst | -6.31 / -6.27 dB | -3.86 / -8.29 dB |
+| -4.50 dB floor | passes by 1.77 dB | **misses by 0.64 dB** |
+| epic #1252 target (-10.00 dB) | 3.73 dB away | 6.14 dB away |
+
+- Worst-case shift, p=1 to p=2: **+2.41 dB**, and the worst point **moved**.
+- Largest per-point change: **19.92 dB**, at `omega/pi = 1.10`, 45 deg, E plane.
+- Passivity holds at every point: max `|Gamma| = 0.6414`.
+- 10 of the 50 points are worse at p=2 - exactly the E-plane columns
+  `theta = 45` and `theta = 60` deg. All 25 H-plane points improve.
+
+So **-6.27 dB is a p=1 number.** At p=2 the same outline reads -3.86 dB: 2.41
+dB worse, and 0.64 dB on the wrong side of the floor. As #1581's acceptance
+criterion 2 asks, the miss is recorded here and the re-centre is filed
+separately under #1537: **#1928**.
+
+One limit on reading the verdict: the floor is a p=1 floor. It was set 1 dB
+below the -3.50 dB the *baseline* reads at p=1, and the baseline was not
+re-solved at p=2 (another 50-point sweep). The miss against the recorded
+-4.50 dB is exact; a like-for-like p=2 margin would need the baseline at p=2
+too, which is left to #1928.
+
+## The two planes
+
+Cells are `p=1 / p=2 / change` in dB. Rows are `omega/pi = 0.9 .. 1.1`,
+columns `theta = 0, 15, 30, 45, 60` deg, as in the records' own tables.
+
+E plane (`phi = 0` deg):
+
+| `omega/pi` | 0 | 15 | 30 | 45 | 60 |
+|---|---|---|---|---|---|
+| 0.90 | -7.79 / -9.16 / -1.37 | -8.17 / -9.66 / -1.49 | -9.90 / -11.87 / -1.97 | -16.94 / -16.17 / +0.77 | -6.32 / -4.82 / +1.50 |
+| 0.95 | -8.74 / -10.95 / -2.21 | -9.12 / -11.53 / -2.41 | -10.93 / -14.22 / -3.29 | -19.90 / -18.31 / +1.59 | -7.04 / -5.07 / +1.97 |
+| 1.00 | -9.97 / -13.23 / -3.26 | -10.34 / -13.89 / -3.55 | -12.27 / -17.05 / -4.78 | -24.18 / -17.27 / +6.91 | -7.26 / -4.88 / +2.38 |
+| 1.05 | -11.59 / -15.62 / -4.03 | -11.96 / -16.23 / -4.27 | -14.10 / -18.74 / -4.64 | -33.67 / -14.60 / +19.07 | -6.99 / -4.43 / +2.56 |
+| 1.10 | -13.79 / -16.34 / -2.55 | -14.16 / -16.54 / -2.38 | -16.68 / -16.76 / -0.08 | -31.96 / -12.04 / +19.92 | -6.31 / -3.86 / +2.45 |
+
+H plane (`phi = 90` deg):
+
+| `omega/pi` | 0 | 15 | 30 | 45 | 60 |
+|---|---|---|---|---|---|
+| 0.90 | -7.79 / -9.16 / -1.37 | -7.99 / -9.50 / -1.51 | -8.37 / -10.35 / -1.98 | -8.10 / -10.68 / -2.58 | -6.27 / -8.53 / -2.26 |
+| 0.95 | -8.74 / -10.95 / -2.21 | -9.02 / -11.48 / -2.46 | -9.54 / -12.86 / -3.32 | -9.20 / -13.38 / -4.18 | -6.96 / -10.09 / -3.13 |
+| 1.00 | -9.97 / -13.23 / -3.26 | -10.39 / -14.13 / -3.74 | -11.23 / -16.95 / -5.72 | -10.81 / -18.60 / -7.79 | -8.00 / -12.64 / -4.64 |
+| 1.05 | -11.59 / -15.62 / -4.03 | -12.27 / -17.09 / -4.82 | -13.76 / -23.63 / -9.87 | -12.98 / -26.14 / -13.16 | -9.13 / -14.24 / -5.11 |
+| 1.10 | -13.79 / -16.34 / -2.55 | -15.01 / -17.52 / -2.51 | -17.79 / -19.43 / -1.64 | -13.95 / -14.79 / -0.84 | -7.63 / -8.29 / -0.66 |
+
+## Reading
+
+The p=1 run ended close to balanced across the two planes (-6.31 / -6.27 dB),
+which the section above reads as a converged min-max. That balance belongs to
+the p=1 space. At p=2 the E-plane `theta = 60` deg edge is 1.5 to 2.6 dB
+worse at every frequency and holds the five worst points of the grid (-3.86,
+-4.43, -4.82, -4.88 and -5.07 dB). The H plane moves the other way, by 0.7 to
+13.2 dB per point, and its worst case goes from -6.27 to -8.29 dB.
+
+The largest changes are the two E-plane nulls at `theta = 45` deg near the
+band top: -33.67 and -31.96 dB at p=1, -14.60 and -12.04 dB at p=2. A null
+that deep on the p=1 mesh, moving 19 dB when the order goes up by one, is more
+likely a feature of the discretization than of the outline - but two orders
+are not a convergence study, and this record cannot say which reading is
+right. It can say the two disagree by 2.41 dB in the headline, which is the
+question #1581 asked.
+
+## Cost
+
+| | p=2 | p=1 |
+|---|---|---|
+| H(curl) DOFs before the periodic constraint | 68334 | 13123 |
+| one 50-point forward pass | **7279.1 s** (2.02 h) | 216.6 s |
+| per point | 124.5 - 203.3 s (mean 145.5) | 4 - 5 s |
+
+The sweep is **resumable**: each `Gamma_active` is appended to
+`results_p2.points.toml` as soon as it is solved, and a restart reuses them
+and solves only the rest. At minutes per factorization the 50-point sweep
+outlasts a session, and without the journal the next attempt would start over.
+
+### The p=1 record still reproduces
+
+`TCDA_DESIGN_ORDER=1` is the same forward path the p=2 sweep took. Run on
+`results.toml` it reproduces that record: worst -6.27 dB at the same point,
+largest per-point change 0.02 dB (`omega/pi = 1.05`, 45 deg, E plane). That
+was a scratch run and nothing of it is committed. When repeating it, point
+`TCDA_DESIGN_DIR` away from this directory: the p=1 files it writes would be
+unclassified benchmark TOMLs and fail `benchmark_provenance`.
+
+## Palace cross-check: not run
+
+#1581's third criterion, a live Palace run on this cell at broadside and at
+the p=2 worst point, did not run: no host available to the Builder holds
+Palace at the vendored pin. Checked on the dispatch worker on 2026-12-06:
+`palace` is not on `PATH`, neither `palace:cpu` nor `palace:cuda` (the images
+`reference/palace/docker/` builds at the pin) is present, the prebuilt-image
+probe (`docker manifest inspect ghcr.io/awslabs/palace/palace` at `:latest`
+and `:v0.17.0`) returned `denied` and would not be the pin anyway, and the
+worker's disk had under 1.2 GB free for a from-source build. Named and filed
+as **#1929**; #1581 is
+parked on it, and **no Palace number is reported here**. The run recipe is
+`docs/research/2026-11-14-palace-floquet-crosscheck.md` (#1629): one Palace
+invocation per `(theta, phi)`, each sweeping the five frequencies, feed
+reflection read from `port-S.csv` with `R = 0.15` against the `Gamma_active`
+of `results_p2.points.toml`.
+
+## Files
+
+| file | what it is |
+|---|---|
+| `results_p2.toml` | the machine-written record: the same design vector, both plane tables, `[shift]` against `results.toml`, `[gate]`, cost |
+| `results_p2.points.toml` | the per-point journal: all 50 `Gamma_active` values with their grid coordinates and solve times |
+| `run_p2.log` | the run's own stdout, one line per solved point |
+
+`results_p2.toml` and the journal are the run's own output and neither was
+edited. `[meta].generated_at_commit` is `fe0da888`, the HEAD of the worktree
+the run was made in; the forward mode itself was still uncommitted there and
+is this change. The journal's numbers are the record's: every table cell is
+`20*log10|Gamma|` of its journal point, to the cell's two decimals.
+
+## Reproduce
+
+```sh
+# the p=2 forward re-solve: hours (50 factorizations); resumable
+TCDA_DESIGN_FORWARD_FROM=benchmarks/tcda_design/results.toml TCDA_DESIGN_ORDER=2 \
+    cargo run --release -j2 -p geode-core --example tcda_design_run
+
+# the p=1 check above, about 4 minutes; write it outside the repository
+TCDA_DESIGN_FORWARD_FROM=benchmarks/tcda_design/results.toml TCDA_DESIGN_ORDER=1 \
+    TCDA_DESIGN_DIR=/tmp/tcda_p1_check \
+    cargo run --release -j2 -p geode-core --example tcda_design_run
+```
+
+## What CI checks
+
+Section 6 of `crates/geode-core/tests/tcda_design.rs` reads the two p=2 files
+without a solve:
+
+- the benchmark cell follows the element order through the mask, the feed
+  edge's Whitney DOF and the assembly (`build_parts` stays p=1);
+- the journal is a sweep of the p=1 record's design on the p=1 record's grid,
+  each point once, passive at every point;
+- the record's tables, headline, `[shift]` and `[gate]` follow from the
+  journal and the p=1 record;
+- the headline is restated as literals (-3.86 dB, +2.41 dB, floor missed), so
+  a re-solve that moves it fails a test instead of only rewriting the record.
+
+The solve pin is `#[ignore]`d, one p=2 factorization being minutes and tens
+of GB:
+
+```sh
+cargo test --release -j2 -p geode-core --test tcda_design -- --ignored --nocapture \
+    the_recorded_p2_forward_run_reproduces_its_worst_case
+```
+
+## What this does and does not establish
+
+**Does**: give the p=2 reading of the recorded design at all 50 points, every
+`Gamma_active` in the journal; reproduce the p=1 record through the same code
+path to 0.02 dB; and answer #1581's gate question as asked - the recorded
+design misses the recorded floor at p=2, by 0.64 dB.
+
+**Does not**: re-centre the design at p=2 (#1928); compare with Palace (not
+run, #1929); settle the near-degenerate-tet caveat of the #1579 section, the
+mesh being the same at both orders (`min_tet_volume_ratio = 2.8e-5` in both
+records); or show that p=2 is itself converged.
