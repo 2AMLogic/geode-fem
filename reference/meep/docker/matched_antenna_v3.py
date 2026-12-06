@@ -289,7 +289,7 @@ def antenna_setup3(config, resolution, geometry, loss):
 
 
 def audit_grid3(sim, setup):
-    """v2's grid audit with every row-dependent check taken on the column's own metal rows."""
+    """Audit the column-centred Ex and shared-boundary Ey samples of the outline."""
     v2 = v2mod(); mp = v2.mp; YEE = v2.YEE
     L = setup['layout']; dx = L['dx']; n = L['n_gap']; half = n // 2
     chi = v2.chi_reader(sim); cls, table = v2.classifier(setup['media'])
@@ -390,15 +390,26 @@ def audit_grid3(sim, setup):
          'source samples outside the resistor')
     out['port'] = port
     out['port_discrete_ohm'] = setup['discrete_port_ohm']
-    # 4. Metal extent of every patch column: Ex rows ja..jb, Ey rows ja..jb-1, open face beyond.
+    # 4. Ex lies inside the column. Ey lies on its left edge, where sheets meet.
     bad = 0
+    substrate = dict(L['substrate_columns'])
+    out['patch_ey_rows'] = []
     for i, k in L['patch_columns']:
         ja, jb = rows[i]; kpl = k + half
         ex = ''.join(code('Ex', i, j, kpl) for j in range(ja - 2, jb + 3))
-        ey = ''.join(code('Ey', i, j, kpl) for j in range(ja - 2, jb + 2))
-        bad += not (ex == 'II' + 'M' * (jb - ja + 1) + 'II' and ey == 'II' + 'M' * (jb - ja) + 'II')
-        want(ex.count('M') == jb - ja + 1, f'patch Ex rows of column {i}: {ex}')
-        want(ey.count('M') == jb - ja, f'patch Ey rows of column {i}: {ey}')
+        ex_ok = ex == 'II' + 'M' * (jb - ja + 1) + 'II'
+        want(ex_ok, f'patch Ex rows of column {i}: {ex}')
+
+        la, lb = rows[i - 1] if pc.get(i - 1) == k else (ja, jb)
+        # A taller substrate on the left covers the lower open face with FR-4.
+        outside = 'F' if substrate.get(i - 1, k) > k else 'I'
+        j0 = min(ja, la) - 2
+        sample_rows = range(j0, max(jb, lb) + 2)
+        expected = ''.join('M' if ja <= j < jb or la <= j < lb else outside for j in sample_rows)
+        ey = ''.join(code('Ey', i, j, kpl) for j in sample_rows)
+        out['patch_ey_rows'].append({'i': i, 'j0': j0, 'observed': ey})
+        want(ey == expected, f'patch Ey rows of column {i} at j={j0}: {ey} (expected {expected})')
+        bad += not (ex_ok and ey == expected)
     out['patch_columns_with_wrong_metal_rows'] = bad
     for comp in ('Ex', 'Ez'):
         cols = [i for i, _ in L['substrate_columns']] + [L['substrate_columns'][-1][0] + 1]

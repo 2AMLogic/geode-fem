@@ -32,7 +32,8 @@ the verdict are #1428.
   metal rows of the port column.
 * **Audit.** `audit_grid3` is v2's audit with every row-dependent check taken on
   each column's own metal rows, plus a per-column metal-extent check of the
-  Ex and Ey samples.
+  Ex and Ey samples. For every patch column, `audit.patch_ey_rows` records the
+  column index, starting row and observed Ey material string.
 
 ## Usage (records are written with the v3 hash and the v2 hash)
 

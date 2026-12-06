@@ -13,7 +13,9 @@ Python, and the parity check compares it with the *committed* v2 records.
   records ``c_bent_R2.5``, ``c_bent_R5`` and ``c_flat_R2.5``: same columns, plane
   indices, metal rows, port, substrate, so Meep receives the same Yee-grid
   conductors and the same grid audit as in those runs. Every patch column has
-  the same rows [ja, jb].
+  the same rows [ja, jb]. At its left boundary, Ey sees the union of both
+  same-plane sheets (half-open row spans). Beyond the metal it sees FR-4
+  beside a taller substrate on the left, or the open face otherwise.
 * Optimized outline (``moved``, port from the dump): a golden digest of the
   layout at R2.5 and R5; an independent point-in-polygon rasterization of every
   patch column (rows ja + 1 .. jb - 1 inside the outline, rows ja - 1 and jb + 1
@@ -105,7 +107,7 @@ def raises(fn, what):
 # The first live checks of the Meep side, run as repo-script jobs on the Spot batch
 # fleet (2am#6381) on x86_64 and committed under meep_runs/v3/.
 V3REC = HERE / 'meep_runs/v3'
-V3_SHA256 = sha(DOCKER / 'matched_antenna_v3.py')
+ARCHIVED_V3_SHA256 = '5cd627a7a40db5f1f2e2c4008d1343680b349fcb9cbb5744fa5987f0a399536c'
 FLEET = 'fleet/rs-20261206T092606Z-e0aa72e6'      # heavy profile, Spot m7i.4xlarge
 RUN_COMMIT = 'e0aa72e68adb297b67d060feac211ce5b287bd3a'   # the tree the jobs ran
 RAN = 'sources/run_v3_fleet.e0aa72e6.sh'         # the job script as that commit had it
@@ -159,7 +161,7 @@ def fleet_environment():
     check(raw[0] == raw[1] == sorted(urls), 'fleet environment: the shards solved different packages')
     check(sha(V3REC / RAN) == RAN_SHA256, 'fleet environment: the job script as run')
     check(f'MM_SHA256={MICROMAMBA_SHA256}' in (V3REC / RAN).read_text(), 'fleet environment: micromamba pin')
-    check(sha(V3REC / 'sources/matched_antenna_v3.5cd627a7a40d.py') == V3_SHA256
+    check(sha(V3REC / 'sources/matched_antenna_v3.5cd627a7a40d.py') == ARCHIVED_V3_SHA256
           and sha(V3REC / 'sources/matched_antenna_v2.af90734973f0.py') == PINS['matched_antenna_v2.py'],
           'fleet environment: the archived harness sources')
 
@@ -168,7 +170,7 @@ def fleet_audit():
     """The optimized outline's audit stops before stepping: 14 Ey strings, all the boundary rule."""
     run = load(V3REC / 'audit_opt_bent_R2.5.json'); a = run['audit']; L = run['layout']
     check(run['schema'] == 'geode-matched-meep/3' and run['harness_version'] == 'matched-antenna/3'
-          and run['source_sha256'] == V3_SHA256 and run['v2_source_sha256'] == PINS['matched_antenna_v2.py'],
+          and run['source_sha256'] == ARCHIVED_V3_SHA256 and run['v2_source_sha256'] == PINS['matched_antenna_v2.py'],
           'fleet audit: provenance')
     check(run['meep_version'] == '1.34.0' and run['architecture'] == 'x86_64' and run['mode'] == 'antenna'
           and run['geometry'] == 'bent' and run['resolution_cells_per_mm'] == 2.5
@@ -217,7 +219,7 @@ def fleet_parity():
     """v2 and v3 give the same initial-geometry fields; the stage's own exit is the audit's false alarm."""
     p = load(V3REC / 'parity_base_bent_R2.5.json')
     a = load(V3REC / 'v2_base_short_R2.5.json'); b = load(V3REC / 'v3_base_short_R2.5.json')
-    for r, want in ((a, PINS['matched_antenna_v2.py']), (b, V3_SHA256)):
+    for r, want in ((a, PINS['matched_antenna_v2.py']), (b, ARCHIVED_V3_SHA256)):
         check(r['source_sha256'] == want and r['meep_version'] == '1.34.0' and r['architecture'] == 'x86_64'
               and r['mode'] == 'antenna' and r['mpi_ranks'] == 8 and r['audit']['errors'] == [], 'fleet parity: provenance')
     v2 = load(V2REC / 'c_bent_R2.5.json')
