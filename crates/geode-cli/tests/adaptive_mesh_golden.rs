@@ -364,6 +364,38 @@ fn driven_s_param_goal_refines_for_the_off_diagonal_s() {
     }
 }
 
+/// The adaptation operators carry the bulk conduction loss the final sweep
+/// applies (`materials[].conductivity_s_m`): on a conducting two-port box
+/// the last history `S21` (both components) is the sweep's `S21`, already
+/// on the initial mesh (`max_iterations = 1`), where leaving the loss out
+/// of the adaptation differs from the sweep by O(0.4).
+#[test]
+fn driven_s_param_goal_includes_bulk_conductivity() {
+    let dir = Scratch::new("geode-adaptive-", "s-param-sigma");
+    let mesh = two_port_box::write(&dir);
+    let adaptive = json!({"target_error": 0.01, "max_iterations": 1, "goal": {"s_param": [1, 0]}});
+    let mut s = two_port_box::spec(
+        &mesh,
+        json!({"unit": "ghz", "values": [4.0]}),
+        Some(adaptive),
+    );
+    s["materials"] = json!([
+        {"physical_group": "air", "eps_r": [1.0, 0.0], "conductivity_s_m": 1.0}
+    ]);
+    let spec = write_spec(&dir, "spec.json", &s);
+    let v = ok_report(&run("driven", &spec));
+
+    let hist = v["adaptive_mesh"]["history"].as_array().unwrap();
+    let last = complex(&hist.last().unwrap()["goal_value_complex"]);
+    let s21 = complex(&v["results"][0]["s"][1][0]);
+    for (a, b) in last.into_iter().zip(s21) {
+        assert!(
+            (a - b).abs() <= 1e-9,
+            "last level S21 {last:?} vs the conducting sweep's {s21:?}"
+        );
+    }
+}
+
 /// Epic #835 Phase 4: an S goal selects one adaptation frequency of a
 /// multi-point output sweep through `adapt_frequencies`. At that frequency
 /// the last level's `S21` is the sweep's `results[k].s[1][0]`, both

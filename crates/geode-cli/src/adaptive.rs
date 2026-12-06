@@ -211,6 +211,33 @@ fn s_param_name(report: &AdaptReport, g: DrivenGoal) -> String {
         .unwrap_or_else(|| format!("s{}{}", g.output_port + 1, g.input_port + 1))
 }
 
+/// The per-tag relative permittivity the adaptation operators assemble.
+///
+/// The core's adaptation material callback carries `ε_r` only, so a
+/// conducting region's bulk loss (`materials[].conductivity_s_m`, which the
+/// final sweep applies through `Problem::sigma`) is folded in as the
+/// equivalent complex permittivity `ε_r − jσ/k₀` (`σ` in natural units, as
+/// `Problem::sigma_tet`) at the adaptation frequency. That is exact for a
+/// single adaptation frequency, which is every S goal; with several
+/// frequencies one frequency-independent value cannot represent the
+/// conduction term, so `ε_r` is used as written (the previous behaviour).
+fn adaptation_eps_by_tag(p: &Problem, omegas: &[f64]) -> BTreeMap<i32, c64> {
+    let mut eps_by_tag: BTreeMap<i32, c64> = p.regions.iter().map(|r| (r.tag, r.eps_r)).collect();
+    if let ([k0], Some(sigma)) = (omegas, p.sigma()) {
+        let mut sigma_by_tag: BTreeMap<i32, f64> = BTreeMap::new();
+        for (tag, &s) in p.tagged.tet_physical_tags.iter().zip(sigma) {
+            sigma_by_tag.entry(*tag).or_insert(s);
+        }
+        for (tag, s) in sigma_by_tag {
+            if s > 0.0 {
+                let e = eps_by_tag.entry(tag).or_insert(c64::new(1.0, 0.0));
+                *e -= c64::new(0.0, s / k0);
+            }
+        }
+    }
+    eps_by_tag
+}
+
 fn run_driven(
     p: &Problem,
     am: &AdaptiveMeshSpec,
@@ -226,7 +253,7 @@ fn run_driven(
             .collect(),
         None => p.frequencies.iter().map(|f| f.k0).collect(),
     };
-    let eps_by_tag: BTreeMap<i32, c64> = p.regions.iter().map(|r| (r.tag, r.eps_r)).collect();
+    let eps_by_tag = adaptation_eps_by_tag(p, &omegas);
     let eps = move |t: &TetCtx| {
         eps_by_tag
             .get(&t.tag)
