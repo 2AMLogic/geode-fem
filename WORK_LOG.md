@@ -7,6 +7,9 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ### 2026-12-06
 
+- **PR #1893**: feat: read the public gds2palace stackup format and add the IHP inductor flow
+- **PR #1912**: chore: raise integration --ignored tiers job timeout 45 to 60
+- **PR #1902**: feat: p=2 hybrid port face pencil with matched P2-Lagrange E_z
 - **PR #1901**: fix: audit shared Ey sheet boundaries in the Meep harness
 - **PR #1899**: feat(meep): first live checks of harness v3 on the Spot batch fleet
 - **PR #1894**: docs(papers): build the v2 paper PDFs on the Spot batch fleet
