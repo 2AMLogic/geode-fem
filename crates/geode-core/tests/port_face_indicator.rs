@@ -17,14 +17,26 @@
 //! port, the tests pin the owner tet IDs of an over-threshold mode, the empty
 //! selection at or below the threshold, and the difference between a missing
 //! mode match and a measured zero error.
+//!
+//! The marks are then graded along the feed
+//! ([`PortMarks::graded`](geode_core::adapt::port_marking::PortMarks::graded)):
+//! from the owners, every depth adds the tets sharing a face with the layer
+//! before it. On a small extruded guide with known tet IDs, and again on its
+//! refinement (a plain tagged mesh), the tests pin the graded set at depth
+//! zero and at each further depth up to where grading stops.
 
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
+use faer::c64;
 use geode_core::adapt::driver::dorfler_mark;
-use geode_core::adapt::port_marking::{ModeMarkInput, ModeMarking, PortFaceOwners, PortMarks};
+use geode_core::adapt::port_marking::{
+    ModeMarkInput, ModeMarking, PortFaceOwners, PortMarks, TetAdjacency,
+};
+use geode_core::adapt::refine::{BisectionMesh, RefineOpts};
 use geode_core::analytic::microstrip::{ShieldedStripFace, StripMeshOpts};
 use geode_core::analytic::port_mode_accuracy::{
-    DEFAULT_ACCURACY_THRESHOLD, MATCH_MIN_OVERLAP, ModeAccuracy, UniformRefinement,
+    DEFAULT_ACCURACY_THRESHOLD, MATCH_MIN_OVERLAP, ModeAccuracy, NOMINAL_RATE, UniformRefinement,
     match_refined_modes, mesh_size, mode_accuracy, mode_accuracy_from_matches,
     mode_local_indicator,
 };
@@ -32,9 +44,9 @@ use geode_core::analytic::port_modes::{
     HybridPortMode, HybridPortModeSet, HybridPortOpts, assemble_hybrid_blocks,
     solve_hybrid_port_modes, sparse_matvec, transverse_pairing_vector,
 };
-use geode_core::analytic::waveguide::TriMesh;
+use geode_core::analytic::waveguide::{TriMesh, rect_tri_mesh};
 use geode_core::driven::ports::{HybridPortFace, strip_line_section};
-use geode_core::mesh::{TaggedTetMesh, TetMesh};
+use geode_core::mesh::{TaggedTetMesh, TetMesh, extrude_tri_mesh};
 
 fn solve(
     mesh: &TriMesh,
@@ -632,4 +644,443 @@ fn marks_accumulate_across_faces_and_modes_each_tet_once() {
     expected.sort_unstable();
     expected.dedup();
     assert_eq!(marks.tets, expected);
+}
+
+// ---------------------------------------------------------------------------
+// Feed grading (issue #1898): the owners, extended along the feed
+// ---------------------------------------------------------------------------
+
+/// A unit square cut along its diagonal ([`rect_tri_mesh`] with one quad)
+/// and extruded through three unit slabs, its end faces tagged as the ports:
+/// the smallest tagged guide with a selected port triangle and a neighbouring
+/// unselected one.
+///
+/// Every slab holds two prisms of three tets, one prism per triangle, so tet
+/// `3 · (2 · slab + triangle) + {0, 1, 2}` is, in the prism over `triangle`
+/// of `slab`, its tet on the bottom face (`0`), its middle tet (`1`) and its
+/// tet on the top face (`2`). Tets `0` and `3` are behind the two `z = 0`
+/// triangles, tets `14` and `17` behind the `z = 3` ones. The two prisms of a
+/// slab meet along the diagonal: their bottom tets share a face, and so do
+/// their top tets.
+fn grading_section() -> TaggedTetMesh {
+    let ex = extrude_tri_mesh(&rect_tri_mesh(1, 1, 1.0, 1.0), 3, 3.0);
+    let (mut boundary_triangles, mut triangle_physical_tags) = (Vec::new(), Vec::new());
+    for (tris, tag) in [
+        (&ex.port1_faces, TAG_PORT_IN),
+        (&ex.port2_faces, TAG_PORT_OUT),
+    ] {
+        for t in tris {
+            boundary_triangles.push(*t);
+            triangle_physical_tags.push(tag);
+        }
+    }
+    TaggedTetMesh {
+        tet_physical_tags: vec![1; ex.mesh.n_tets()],
+        mesh: ex.mesh,
+        boundary_triangles,
+        triangle_physical_tags,
+    }
+}
+
+/// A propagating mode whose estimate is over the default threshold, with
+/// its indicator `eta_t` on the face triangles: a marking input with no
+/// solve behind it.
+fn over_threshold(eta_t: &[f64]) -> ModeMarkInput<'_> {
+    const ACCURACY: ModeAccuracy = ModeAccuracy {
+        beta: c64::new(1.0, 0.0),
+        beta_refined: c64::new(1.0375, 0.0),
+        match_overlap: 1.0,
+        rel_change: 0.0375,
+        rate: NOMINAL_RATE,
+        estimate: 0.05,
+        ez_energy_fraction: 0.0,
+    };
+    ModeMarkInput {
+        propagating: true,
+        accuracy: Some(&ACCURACY),
+        eta_t,
+    }
+}
+
+/// The tets within `depth` face-adjacency layers of `seeds`, straight from
+/// the definition: `depth` times over, every tet that shares three nodes
+/// with a tet of the last layer and none before it joins. It reads node
+/// sets only, so it has nothing in common with the adjacency the grading
+/// walks.
+fn graded_by_definition(mesh: &TetMesh, seeds: &[usize], depth: usize) -> Vec<usize> {
+    let mut around_node: Vec<Vec<usize>> = vec![Vec::new(); mesh.n_nodes()];
+    for (t, tet) in mesh.tets.iter().enumerate() {
+        for &v in tet {
+            around_node[v as usize].push(t);
+        }
+    }
+    let shares_face = |a: usize, b: usize| {
+        mesh.tets[a]
+            .iter()
+            .filter(|v| mesh.tets[b].contains(v))
+            .count()
+            == 3
+    };
+    let mut reached: BTreeSet<usize> = seeds.iter().copied().collect();
+    let mut layer: Vec<usize> = seeds.to_vec();
+    for _ in 0..depth {
+        let mut next = BTreeSet::new();
+        for &s in &layer {
+            for &v in &mesh.tets[s] {
+                for &t in &around_node[v as usize] {
+                    if !reached.contains(&t) && shares_face(s, t) {
+                        next.insert(t);
+                    }
+                }
+            }
+        }
+        layer = next.iter().copied().collect();
+        reached.extend(layer.iter().copied());
+    }
+    reached.into_iter().collect()
+}
+
+/// The mode marks the first `z = 0` triangle only, whose owner is tet `0`.
+/// Depth zero is the mark set of PR #1909 exactly: that owner, and not tet
+/// `3` behind the neighbouring triangle. Each further depth adds the tets
+/// sharing a face with the layer before: the middle tet of the same prism
+/// and the neighbour's owner at depth 1, a whole slab every three depths
+/// with a tet of the next one, and nothing left to add once the far end
+/// face is reached.
+#[test]
+fn feed_grading_adds_one_face_layer_per_depth() {
+    let tagged = grading_section();
+    let faces = tagged.triangles_with_tag(TAG_PORT_IN);
+    let owners = PortFaceOwners::new(&tagged.mesh, &faces).unwrap();
+    assert_eq!(owners.tet_of_tri(), [0, 3]);
+    let adjacency = TetAdjacency::new(&tagged.mesh).unwrap();
+
+    let mut marks = PortMarks::new(0.5).unwrap();
+    marks
+        .mark_face(
+            &owners,
+            DEFAULT_ACCURACY_THRESHOLD,
+            &[over_threshold(&[1.0, 0.0])],
+        )
+        .unwrap();
+    assert_eq!(marks.tets, [0], "the owner behind the first triangle");
+    assert_eq!(
+        marks.graded(&adjacency, 0).unwrap(),
+        [0],
+        "depth zero returns the owner IDs"
+    );
+
+    let whole: Vec<usize> = (0..18).collect();
+    for (depth, expected) in [
+        (1usize, vec![0, 1, 3]),
+        (2, vec![0, 1, 2, 3, 4]),
+        (3, vec![0, 1, 2, 3, 4, 5, 6]),
+        (4, vec![0, 1, 2, 3, 4, 5, 6, 7, 9]),
+        (5, vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+        (6, vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
+        (7, vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15]),
+        (
+            8,
+            vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+        ),
+    ] {
+        assert_eq!(
+            marks.graded(&adjacency, depth).unwrap(),
+            expected,
+            "depth {depth}"
+        );
+    }
+    for depth in [9, 10, 100] {
+        assert_eq!(
+            marks.graded(&adjacency, depth).unwrap(),
+            whole,
+            "grading stops at the far end face (depth {depth})"
+        );
+    }
+    for depth in 0..=9 {
+        assert_eq!(
+            marks.graded(&adjacency, depth).unwrap(),
+            graded_by_definition(&tagged.mesh, &marks.tets, depth),
+            "depth {depth}"
+        );
+    }
+}
+
+/// Graded regions overlap, and each tet is still listed once: both triangles
+/// of the near face, whose regions share the lateral faces, then both end
+/// faces, whose regions meet in the middle slab.
+#[test]
+fn overlapping_feed_gradings_list_each_tet_once() {
+    let tagged = grading_section();
+    let mesh = &tagged.mesh;
+    let adjacency = TetAdjacency::new(mesh).unwrap();
+    let faces_in = tagged.triangles_with_tag(TAG_PORT_IN);
+    let faces_out = tagged.triangles_with_tag(TAG_PORT_OUT);
+    let owners_in = PortFaceOwners::new(mesh, &faces_in).unwrap();
+    let owners_out = PortFaceOwners::new(mesh, &faces_out).unwrap();
+    assert_eq!(owners_out.tet_of_tri(), [14, 17]);
+    let threshold = DEFAULT_ACCURACY_THRESHOLD;
+    let first = over_threshold(&[1.0, 0.0]);
+
+    let mut both = PortMarks::new(0.9).unwrap();
+    both.mark_face(&owners_in, threshold, &[over_threshold(&[4.0, 1.0])])
+        .unwrap();
+    assert_eq!(both.tets, [0, 3]);
+    for (depth, expected) in [
+        (1usize, vec![0, 1, 3, 4]),
+        (2, vec![0, 1, 2, 3, 4, 5]),
+        (5, (0..12).collect()),
+        (
+            7,
+            vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16],
+        ),
+    ] {
+        assert_eq!(
+            both.graded(&adjacency, depth).unwrap(),
+            expected,
+            "depth {depth}"
+        );
+    }
+
+    let mut near = PortMarks::new(0.5).unwrap();
+    near.mark_face(&owners_in, threshold, &[first]).unwrap();
+    let mut far = PortMarks::new(0.5).unwrap();
+    far.mark_face(&owners_out, threshold, &[first]).unwrap();
+    let mut ends = PortMarks::new(0.5).unwrap();
+    ends.mark_face(&owners_in, threshold, &[first]).unwrap();
+    ends.mark_face(&owners_out, threshold, &[first]).unwrap();
+    assert_eq!(near.tets, [0]);
+    assert_eq!(far.tets, [14]);
+    assert_eq!(ends.tets, [0, 14]);
+    for (depth, expected) in [
+        (1usize, vec![0, 1, 3, 13, 14, 17]),
+        (
+            4,
+            vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17],
+        ),
+    ] {
+        assert_eq!(
+            ends.graded(&adjacency, depth).unwrap(),
+            expected,
+            "depth {depth}"
+        );
+    }
+    let whole: Vec<usize> = (0..18).collect();
+    assert_eq!(ends.graded(&adjacency, 5).unwrap(), whole);
+    for depth in 0..=8 {
+        let mut union = near.graded(&adjacency, depth).unwrap();
+        union.extend(far.graded(&adjacency, depth).unwrap());
+        union.sort_unstable();
+        union.dedup();
+        assert_eq!(
+            ends.graded(&adjacency, depth).unwrap(),
+            union,
+            "depth {depth}"
+        );
+    }
+}
+
+/// A refinement leaves a plain tagged mesh: the extrusion bookkeeping is
+/// gone and the port face has more triangles. Grading reads the same
+/// connectivity there. At every depth the graded set is the definition's
+/// set from the refined owners, and every graded fine tet descends from a
+/// coarse tet that the coarse grading reaches at the same depth. The walk
+/// only stops once the refined mesh is exhausted.
+#[test]
+fn feed_grading_reads_the_plain_connectivity_of_a_refined_mesh() {
+    let coarse = grading_section();
+    let coarse_faces = coarse.triangles_with_tag(TAG_PORT_IN);
+    let coarse_adjacency = TetAdjacency::new(&coarse.mesh).unwrap();
+    let coarse_owners = PortFaceOwners::new(&coarse.mesh, &coarse_faces).unwrap();
+    let mut coarse_marks = PortMarks::new(1.0).unwrap();
+    coarse_marks
+        .mark_face(
+            &coarse_owners,
+            DEFAULT_ACCURACY_THRESHOLD,
+            &[over_threshold(&[1.0; 2])],
+        )
+        .unwrap();
+    assert_eq!(coarse_marks.tets, [0, 3]);
+
+    let mut bisection = BisectionMesh::new(coarse.clone()).unwrap();
+    let mut mesh = coarse.clone();
+    let mut faces = coarse_faces.clone();
+    let mut coarse_ancestor: Vec<usize> = (0..coarse.mesh.n_tets()).collect();
+    for _ in 0..3 {
+        let marked: Vec<usize> = (0..mesh.mesh.n_tets()).collect();
+        let refined = bisection.refine(&marked, &RefineOpts::default()).unwrap();
+        coarse_ancestor = refined
+            .parent_of_tet
+            .iter()
+            .map(|&p| coarse_ancestor[p])
+            .collect();
+        faces = refined.mesh.triangles_with_tag(TAG_PORT_IN);
+        mesh = refined.mesh;
+    }
+    let mesh = &mesh.mesh;
+    assert!(mesh.n_tets() > coarse.mesh.n_tets());
+    assert!(
+        faces.len() > coarse_faces.len(),
+        "the port face is refined with the volume"
+    );
+    assert!(
+        faces
+            .iter()
+            .all(|t| t.iter().all(|&v| mesh.nodes[v as usize][2] == 0.0))
+    );
+
+    let adjacency = TetAdjacency::new(mesh).unwrap();
+    let owners = PortFaceOwners::new(mesh, &faces).unwrap();
+    let mut marks = PortMarks::new(1.0).unwrap();
+    marks
+        .mark_face(
+            &owners,
+            DEFAULT_ACCURACY_THRESHOLD,
+            &[over_threshold(&vec![1.0; faces.len()])],
+        )
+        .unwrap();
+    let every: Vec<usize> = (0..faces.len()).collect();
+    assert_eq!(marks.tets, owners_by_search(mesh, &faces, &every));
+
+    let mut previous = 0;
+    for depth in 0.. {
+        let graded = marks.graded(&adjacency, depth).unwrap();
+        assert_eq!(
+            graded,
+            graded_by_definition(mesh, &marks.tets, depth),
+            "depth {depth}"
+        );
+        let coarse_graded = coarse_marks.graded(&coarse_adjacency, depth).unwrap();
+        assert!(
+            graded
+                .iter()
+                .all(|&t| coarse_graded.contains(&coarse_ancestor[t])),
+            "depth {depth}: a graded fine tet descends from a coarse tet the coarse \
+             grading has not reached"
+        );
+        assert!(
+            graded.len() > previous || depth == 0,
+            "depth {depth} adds nothing before the mesh is exhausted"
+        );
+        previous = graded.len();
+        if previous == mesh.n_tets() {
+            println!(
+                "refined guide: {previous} tets, {} port triangles; the coarse grading reaches \
+                 {} tets at the same depth {depth}; exhausted here",
+                faces.len(),
+                coarse_graded.len(),
+            );
+            break;
+        }
+    }
+}
+
+/// On the microstrip guide (two slabs) the layers read like the slabs. Depth
+/// zero is the owner set of PR #1909. The next two depths stay inside the
+/// port's slab: a tet of the second slab is only reached across the top face
+/// of a prism's third tet, which depth 2 has just added. Depth 3 crosses
+/// into the second slab. The graded set is the definition's set over the
+/// first depths and grows strictly until the mesh is exhausted. The two end
+/// faces select the same triangles, so their graded regions overlap by
+/// depth 3, and the marks of both faces grade to the union of the two.
+#[test]
+fn feed_grading_crosses_into_the_next_slab_at_depth_three() {
+    let f = marking_face();
+    let mesh = &f.tagged.mesh;
+    let adjacency = TetAdjacency::new(mesh).unwrap();
+    let (m, _) = f.quasi_tem();
+    let faces_in = f.tagged.triangles_with_tag(TAG_PORT_IN);
+    let faces_out = f.tagged.triangles_with_tag(TAG_PORT_OUT);
+    let bulk = dorfler_mark(&f.eta[m], 0.5, None);
+    let (slab, length) = (2.0, 4.0);
+    let top = |tets: &[usize]| {
+        tets.iter()
+            .flat_map(|&t| mesh.tets[t])
+            .map(|v| mesh.nodes[v as usize][2])
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
+
+    let mut near = PortMarks::new(0.5).unwrap();
+    near.mark_face(&f.owners, DEFAULT_ACCURACY_THRESHOLD, &[f.input(m)])
+        .unwrap();
+    assert_eq!(near.tets, owners_by_search(mesh, &faces_in, &bulk));
+    assert_eq!(near.graded(&adjacency, 0).unwrap(), near.tets);
+
+    let n = mesh.n_tets();
+    let mut previous = 0;
+    let mut depth = 0;
+    while previous < n {
+        let graded = near.graded(&adjacency, depth).unwrap();
+        if depth <= 8 {
+            assert_eq!(
+                graded,
+                graded_by_definition(mesh, &near.tets, depth),
+                "depth {depth}"
+            );
+        }
+        assert!(
+            graded.len() > previous || depth == 0,
+            "depth {depth} adds nothing before the mesh is exhausted"
+        );
+        let reach = top(&graded);
+        if depth <= 2 {
+            assert_eq!(reach, slab, "depth {depth} stays in the port's slab");
+        }
+        previous = graded.len();
+        depth += 1;
+    }
+    let second = near.graded(&adjacency, 2).unwrap();
+    assert!(
+        second.len() < n / 2,
+        "depth 2 is a strict subset of the first slab"
+    );
+    assert_eq!(
+        top(&near.graded(&adjacency, 3).unwrap()),
+        length,
+        "depth 3 crosses into the second slab"
+    );
+    println!(
+        "microstrip guide: {n} tets in two slabs; {} owners; depth 2 keeps {} tets below \
+         z = {slab}; the mesh is exhausted at depth {depth}",
+        near.tets.len(),
+        second.len(),
+    );
+
+    let owners_out = PortFaceOwners::new(mesh, &faces_out).unwrap();
+    let mut far = PortMarks::new(0.5).unwrap();
+    far.mark_face(&owners_out, DEFAULT_ACCURACY_THRESHOLD, &[f.input(m)])
+        .unwrap();
+    assert_eq!(far.tets, owners_by_search(mesh, &faces_out, &bulk));
+    let mut ends = PortMarks::new(0.5).unwrap();
+    ends.mark_face(&f.owners, DEFAULT_ACCURACY_THRESHOLD, &[f.input(m)])
+        .unwrap();
+    ends.mark_face(&owners_out, DEFAULT_ACCURACY_THRESHOLD, &[f.input(m)])
+        .unwrap();
+    let whole: Vec<usize> = (0..n).collect();
+    for graded in [
+        near.graded(&adjacency, n).unwrap(),
+        far.graded(&adjacency, n).unwrap(),
+        ends.graded(&adjacency, n).unwrap(),
+    ] {
+        assert_eq!(graded, whole, "an exhausted mesh grades to all of its tets");
+    }
+    let (near_three, far_three) = (
+        near.graded(&adjacency, 3).unwrap(),
+        far.graded(&adjacency, 3).unwrap(),
+    );
+    assert!(
+        near_three.iter().any(|t| far_three.contains(t)),
+        "the two graded regions overlap at depth 3"
+    );
+    for depth in 0..=6 {
+        let mut union = near.graded(&adjacency, depth).unwrap();
+        union.extend(far.graded(&adjacency, depth).unwrap());
+        union.sort_unstable();
+        union.dedup();
+        assert_eq!(
+            ends.graded(&adjacency, depth).unwrap(),
+            union,
+            "depth {depth}"
+        );
+    }
 }
