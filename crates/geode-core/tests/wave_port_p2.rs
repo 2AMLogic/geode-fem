@@ -2717,8 +2717,8 @@ fn long_guide_verdict(cache: &mut WindowCache, c: ShareClassifier, guard: f64) -
 /// the sampled share: interim law 4, option 1 11, the floor the same 2,
 /// the p=1 guard 17. Option 1's 18 misses are the 10 both classifiers find
 /// and 8 `1.5 × 1` boxes whose reference falls to a mode of exact share
-/// 0.42 to 0.69 that the sampling read at 0.07 to 0.38; the one row only
-/// the sampled share misses is `2×1×9.75` at `lc` 0.7`, whose reference
+/// 0.42 to 0.68 that the sampling read at 0.07 to 0.38; the one row only
+/// the sampled share misses is `2×1×9.75` at `lc` 0.7, whose reference
 /// falls from 3.4290 to 2.9759, below option 1's guard of 3.3519. Option 1
 /// selects its own section mode by the sampled share, as reproduced from
 /// `1cae001f`; that is part of the guard under test and is not changed.

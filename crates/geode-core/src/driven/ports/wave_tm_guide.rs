@@ -86,7 +86,7 @@
 //! reference moves up on 1 row (`coarse face over 4 layers, 2×1, face 32×1,
 //! over 0.999`), down on none, and every guard misses the same rows. On
 //! the long guides the sampled share both hides and adds misses. It reads a
-//! lower mode of exact share 0.42 to 0.69 at 0.07 to 0.38 on 8 `1.5 × 1`
+//! lower mode of exact share 0.42 to 0.68 at 0.07 to 0.38 on 8 `1.5 × 1`
 //! boxes, so option 1 (which selects its own section mode by the sampled
 //! share) misses 18 rows by the exact share and 11 by the sampled one; the
 //! one row only the sampled share misses is `2×1×9.75` at `lc` 0.7`. The

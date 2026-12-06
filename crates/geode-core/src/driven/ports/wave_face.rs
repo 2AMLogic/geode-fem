@@ -1289,7 +1289,7 @@ pub fn tm_guard_axial_reach(k_c: f64, k: f64) -> f64 {
 /// TM cutoff is at least `k_c` (geometric): `exp(−α·d)` with
 /// `α = √(k_c² − k²)` at the geometric wavenumber `k` (issue #845). `1`
 /// when `k ≥ k_c` (no evanescent barrier). A conservative estimate when
-/// `k_c` is a guard ([`TmCutoffEstimate::guard_k_c`]), which sits below
+/// `k_c` is a guard ([`TmCutoffEstimate::guard_k_c`]) that sits below
 /// the 3-D cutoff it guards.
 pub fn tm_evanescent_leak(k_c: f64, k: f64, d: f64) -> f64 {
     let a2 = k_c * k_c - k * k;
@@ -1641,7 +1641,10 @@ pub const TM_GUARD_MARGIN: f64 = 0.05;
 /// `geode driven` CLI enforces: on those long guides the p=1 guard is
 /// above the box's p=1 TM-like mode on 10 of 216 rows (17 by the sampled
 /// share), by up to 530 % (issue #1005), so at p=1 too it is not a bound
-/// for every box shorter than the reach.
+/// on guides longer than the reach; and on those three short `3 × 1` rows
+/// the p=1 guard is also above the box's p=2 TM-like mode (the p=1 mode
+/// there was not measured; issue #1916), so it is not a proved bound for
+/// every box shorter than the reach either.
 pub const TM_GUARD_AXIAL_COEFF: f64 = 0.025;
 
 /// Largest `k_c^TM·h_n` the axial term of [`tm_guard_margin`] was measured
@@ -2062,9 +2065,13 @@ impl TmCutoffEstimate {
     /// on a coarse axial mesh). Scale by `1/√(Re ε_n·μ_t)` for a filled
     /// guide ([`super::wave::PortMedium::tm_cutoff_k0`]).
     ///
-    /// It is below the 3-D model's TM cutoff on every box measured shorter
-    /// than [`tm_guard_axial_reach`], and is **not** a bound on a longer
-    /// coarse guide, at p=1 (issue #1005) or p=2 (issue #990):
+    /// It is below the 3-D model's TM cutoff on the structured and stepped
+    /// meshes measured and on 812 of the 815 boxes measured shorter than
+    /// [`tm_guard_axial_reach`], not a bound for every short box: on the
+    /// Gmsh 4.15.2 release build three short `3 × 1` coarse Gmsh boxes
+    /// (3.65 to 4.3 deep, inside the reach) have a p=2 TM-like mode below
+    /// both guards (issue #1916). Nor is it a bound on a longer coarse
+    /// guide, at p=1 (issue #1005) or p=2 (issue #990):
     /// [`tm_guard_margin`], "Long guides: where the guard fails".
     pub fn guard_k_c(&self) -> f64 {
         (1.0 - self.margin()) * self.k_c()
