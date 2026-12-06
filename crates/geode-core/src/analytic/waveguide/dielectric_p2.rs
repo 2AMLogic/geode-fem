@@ -99,6 +99,11 @@ use super::*;
 /// The floor depends only on the materials, never on the candidate
 /// spectrum, so an out-of-window spike cannot raise it (the same argument
 /// as for p=1).
+///
+/// Kept as the named p=2 entry point, which the unit tests pin; the shared
+/// classifier calls [`physical_curl_floor`] directly, so outside the test
+/// build this alias has no caller.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn physical_curl_floor_p2(eps_max: f64, eps_min: f64) -> f64 {
     physical_curl_floor(eps_max, eps_min)
 }
@@ -123,10 +128,13 @@ pub(super) const GUIDED_CURL_FLOOR_FRACTION: f64 = 1e-2;
 /// shift-invert Lanczos path, the guided-band shift target, the
 /// bound-window classifier, the `physical_index_ceiling` geometry ceiling,
 /// and the `pin_eigenvector_sign` gauge are all **order-agnostic** and
-/// reused verbatim; only the assembly order and the curl-energy floor
-/// (`physical_curl_floor_p2`, which scales with the index contrast so a
-/// weakly-guiding fiber's guided modes are not rejected; issue #791)
-/// differ. Returns up to `n_modes` guided
+/// shared verbatim (`classify_dielectric_modes_attempt`,
+/// `dielectric_raw_candidates_tail`); only the assembly order differs.
+/// The curl-energy floor is the contrast-scaled floor both orders share
+/// (`physical_curl_floor`, with the p=2 calibration documented on
+/// `physical_curl_floor_p2`; issues #791, #794), so a weakly-guiding
+/// fiber's guided modes are not rejected.
+/// Returns up to `n_modes` guided
 /// [`DielectricMode`]s ordered fundamental-first (largest `n_eff`), with
 /// `e_edges` in the **p=2 DOF ordering** (length [`n_dof_2d_nedelec2`]).
 ///
@@ -171,102 +179,25 @@ pub(super) fn solve_dielectric_modes2_attempt(
     n_modes: usize,
     n_request: usize,
 ) -> Result<ClassifiedAttempt<DielectricMode>, EigenError> {
-    let eps_max = eps_r.iter().cloned().fold(f64::MIN, f64::max);
-    let eps_min = eps_r.iter().cloned().fold(f64::MAX, f64::min);
-    let n_core = eps_max.sqrt();
-    let n_clad = eps_min.sqrt();
-
-    let index_ceiling = physical_index_ceiling(mesh, eps_r, k0);
-    let n_eff_ceiling = index_ceiling.unwrap_or(n_core);
-    let beta_sq_ceiling = n_eff_ceiling * n_eff_ceiling * k0 * k0;
-    let beta_sq_floor = n_clad * n_clad * k0 * k0;
-
-    let raw =
-        dielectric_raw_candidates_p2(mesh, eps_r, interior_dof_mask, k0, n_request, index_ceiling)?;
-    let cands = &raw.cands;
-    let n_dof = n_dof_2d_nedelec2(mesh);
-    let curl_floor = physical_curl_floor_p2(eps_max, eps_min);
-
-    let mut interior_to_full: Vec<usize> = Vec::with_capacity(n_dof);
-    for (full_idx, &keep) in interior_dof_mask.iter().enumerate() {
-        if keep {
-            interior_to_full.push(full_idx);
-        }
-    }
-
-    let mut bound: Vec<DielectricMode> = Vec::new();
-    let mut n_dropped = 0usize;
-    let mut n_inconsistent = 0usize;
-    for c in cands {
-        debug_assert!(c.residual <= DIELECTRIC_RESIDUAL_TOL);
-        let in_window = c.beta_sq > beta_sq_floor && c.beta_sq < beta_sq_ceiling;
-        let has_curl = c.curl_ratio > curl_floor;
-        if !(in_window && has_curl) {
-            n_dropped += 1;
-            continue;
-        }
-        // Issue #791: an in-window pair whose curl ratio breaks the exact
-        // Rayleigh identity cannot be an eigenpair of the pencil. Since #798
-        // the residual check withholds unconverged Ritz pairs first; this is
-        // the cheap second line.
-        if !rayleigh_consistent(c, k0, eps_max, eps_min) {
-            n_dropped += 1;
-            n_inconsistent += 1;
-            continue;
-        }
-        let beta = c.beta_sq.max(0.0).sqrt();
-        let n_eff = beta / k0;
-        let mut e_edges = vec![0.0_f64; n_dof];
-        for (interior_idx, &full_idx) in interior_to_full.iter().enumerate() {
-            e_edges[full_idx] = c.vector[interior_idx];
-        }
-        pin_eigenvector_sign(&mut e_edges);
-        bound.push(DielectricMode {
-            n_eff,
-            beta,
-            beta_sq: c.beta_sq,
-            guided: true,
-            e_edges,
-        });
-    }
-
-    bound.sort_by(|a, b| {
-        b.beta_sq
-            .partial_cmp(&a.beta_sq)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    bound.truncate(n_modes);
-    let have = bound.len();
-    let ceiling_kind = if index_ceiling.is_some() {
-        "physical-2D-slab"
-    } else {
-        "n_core"
-    };
-    eprintln!(
-        "solve_dielectric_modes2 (p=2): k0={k0:.4}, n_core={n_core:.4}, \
-         n_clad={n_clad:.4}, n_eff_ceiling={n_eff_ceiling:.4} ({ceiling_kind}); \
-         β² window=({beta_sq_floor:.4e}, {beta_sq_ceiling:.4e}); \
-         curl-energy floor={curl_floor:.4e}; recovered {have} bound mode(s), \
-         dropped {n_dropped} radiation/spurious eigenpair(s), {n_inconsistent} of \
-         them failing the Rayleigh identity; withheld {} unconverged Ritz pair(s) \
-         (residual > {DIELECTRIC_RESIDUAL_TOL:.0e} after {} Lanczos steps), {} of them \
-         in the guided window (requested {n_modes})",
-        raw.withheld, raw.lanczos_steps, raw.withheld_in_window
-    );
-    // Selection-level hole check (issues #850, #913), as in
-    // `solve_dielectric_modes`.
-    let hole = if n_modes == 0 {
-        Ok(())
-    } else {
-        check_selection_hole_real(
-            "solve_dielectric_modes2",
-            &raw,
-            (beta_sq_floor, beta_sq_ceiling),
-            bound.last().map(|m| m.beta_sq),
-            &HoleRule::new(curl_floor, eps_max, eps_min, Some(k0)),
-        )
-    };
-    Ok((bound, hole))
+    classify_dielectric_modes_attempt(
+        "solve_dielectric_modes2",
+        "solve_dielectric_modes2 (p=2)",
+        mesh,
+        eps_r,
+        interior_dof_mask,
+        k0,
+        n_modes,
+        |index_ceiling| {
+            dielectric_raw_candidates_p2(
+                mesh,
+                eps_r,
+                interior_dof_mask,
+                k0,
+                n_request,
+                index_ceiling,
+            )
+        },
+    )
 }
 
 /// Relative tolerance of the Rayleigh-identity check, as a fraction of

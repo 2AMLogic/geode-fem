@@ -3,6 +3,116 @@
 Chronological record of merged pull requests and closed issues, newest first.
 Maintained automatically by the Loom Guide role; entries are appended, never edited.
 
+## Entries
+
+### 2026-12-05
+
+- **PR #1885**: feat: add dielectric_loss_power helper and closed-cavity balance test
+- **Issue #1883** (closed): Add driven::scattering::dielectric_loss_power with lossless-zero and closed-cavity power-balance tests
+- **PR #1881**: Bump Repo Skills 0.27.4 -> 0.27.8
+
+### 2026-12-04
+
+- **PR #1877**: Bump Repo Skills 0.27.3 -> 0.27.4
+
+### 2026-12-03
+
+- **PR #1874**: refactor: share p=1/p=2 dielectric classifier and raw-candidate setup
+- **Issue #1870** (closed): Deduplicate p=1 and p=2 dielectric waveguide mode classifiers (~150 LOC)
+- **PR #1873**: refactor: share hybrid port DOF numbering and sparse traversal
+- **PR #1869**: refactor(validation): dedupe compare/compare_complex behind generic compare_typed
+- **PR #1867**: Share the damped Newton loop across magnetostatic solvers
+- **Issue #1872** (closed): Share free-DOF numbering and sparse traversal in the hybrid port assemblers
+- **Issue #1868** (closed): Deduplicate compare and compare_complex in geode-validation/src/diff.rs (~125 LOC)
+- **Issue #1871** (closed): CI flake: runner shutdown interrupted the Linux geode-cli test job
+- **Issue #1865** (closed): Consolidate duplicated Newton-Raphson driver in magnetostatic_nonlinear.rs (~125 LOC)
+
+### 2026-12-02
+
+- **PR #1866**: perf: reuse the first conduction potential for operating-point fields
+- **Issue #1864** (closed): Reuse the first terminal potential in the DC conduction CLI
+- **PR #1861**: refactor(cli): split problem/mod.rs into validate and resolve modules
+- **PR #1860**: Bump Repo Skills 0.26.1 -> 0.27.3
+- **Issue #1621** (closed): Split geode-cli problem/mod.rs (4,064 lines): move the validate_* and resolve_* groups into sibling modules
+
+### 2026-11-29
+
+- **PR #1857**: refactor(analytic): share one 2-D p=2 Nédélec basis evaluator, DOF map and core-energy helper
+- **Issue #1853** (closed): Consolidate duplicated 2-D p=2 Nédélec basis, DOF map, and core-energy helpers across analytic/ (~250 LOC)
+- **PR #1856**: refactor(geode-core): share Nédélec/P1 cofactor and scatter helpers
+- **Issue #1854** (closed): Share tet_cofactor_rows_and_det and sign_outer_tensor across Burn elements/ and assembly/ (~320 LOC)
+- **PR #1852**: refactor: share hybrid-port sweep accumulator and ZOutcome builder
+- **PR #1851**: test(geode-cli): run spiral adaptive_mesh golden in CI at measured target
+- **PR #1850**: refactor(validation): share mie_roots helpers via tests/common
+- **PR #1849**: refactor(validation): hoist nedelec_local/p1_local helpers to common
+- **PR #1847**: feat(cli): write per-tet eta to adaptive eigen E_mode_*.vtu
+- **PR #1846**: refactor(validation): drop unread spectrum_abs from shared BackendTolerances
+- **Issue #1848** (closed): Consolidate duplicated sweep warning/report accumulator and ZOutcome builder across hybrid_state and hybrid_lossy (~150 LOC)
+- **Issue #1844** (closed): Drop unread BackendTolerances::spectrum_abs field in geode-validation tests/common/mod.rs
+- **Issue #1651** (closed): Consolidate duplicated Burn helpers between nedelec_local and p1_local numpy reference harnesses
+- **Issue #1649** (closed): Consolidate the duplicated mie_roots fixture helpers onto tests/common: the julia harness is a verbatim copy of the numpy one (~118 lines)
+- **Issue #1340** (closed): adaptive_mesh: support interior lumped-port sheets in geode-core::adapt (adapt_driven)
+- **Issue #1267** (closed): [#835 P6] CLI adaptive_mesh — spec block, per-iteration report, geode check bound, MSH 4.1 writer
+- **PR #1341**: feat: export per-tet eta in adaptive field VTU and add adaptive_mesh cookbook spec
+- **PR #1395**: test: share onnx/tfjava sphere-PEC harness body in common module
+- **Issue #1393** (closed): Consolidate duplicated onnx/tfjava sphere-PEC reference harnesses
+- **PR #1841**: refactor: deduplicate with_peak_rss across patch_conformal examples
+- **PR #1840**: docs(ci): remove obsolete Flex exclusion from example compile workflow
+- **PR #1839**: ci: bound m-z integration tests and retain the cargo log
+- **PR #1825**: test: share 5x5 Krylov fixture and merge Chebyshev kind comparison
+- **Issue #1842** (closed): CI: core-tests-b's 45-min job bound forces the m-z watchdog to 18m, ~27% over the modal step time
+- **Issue #1838** (closed): Consolidate triplicated with_peak_rss helper across patch_conformal examples
+- **Issue #1823** (closed): Share the 5×5 Krylov test fixture and consolidate Chebyshev comparison solves
+- **Issue #1794** (closed): ci-example-compile.yml: stale comment block about the removed flex_precision_spike example
+
+### 2026-11-28
+
+- **PR #1837**: chore: resync installed Loom surfaces
+- **PR #1835**: refactor: share Floquet volume contractions across element orders
+- **Issue #1834** (closed): Share order-generic volume_terms across p=1 and p=2 in driven::floquet_sensitivity (~120 LOC)
+
+### 2026-11-27
+
+- **Issue #1833** (closed): Resync installed Loom roles: Guide emits no #14204 WORK_PLAN check receipt, so every Guide docs PR is docs-only-fast-path ineligible
+- **Issue #1829** (closed): Extract the 30 driven shape-gradient unit tests into a child module
+- **PR #1831**: refactor: move inline driven shape-gradient tests to shape/tests.rs
+
+### 2026-11-26
+
+- **Issue #1826** (closed): Share the triangle integration loop for waveguide mode field energy
+- **PR #1827**: refactor: share the mode field-shape energy integration loop
+- **PR #1817**: chore(deps): Bump xxhash-rust from 0.8.15 to 0.8.21
+- **Issue #1807** (closed): Consolidate three duplicated Huygens surface walkers in driven::scattering (~145 LOC)
+- **PR #1812**: refactor(scattering): share one closed-surface face walker
+
+### 2026-11-25
+
+- **PR #1816**: test(cli): validate the geode optimize report against the report schema
+- **Issue #1814** (closed): Validate the optimize report against the committed report schema
+- **Issue #1391** (closed): Remove flex_precision_spike example and flex feature: spike #451/#374 closed
+- **PR #1392**: chore: remove closed flex_precision_spike example and flex feature
+- **Issue #1810** (closed): Share p=1 driven forward+adjoint solve pipeline between driven::adjoint and driven::shape (~250 LOC)
+- **PR #1813**: refactor(driven): share p=1 forward+adjoint solve across adjoint and shape
+- **Issue #1808** (closed): No test validates conduction / eqs / thermal / self_heating reports against the committed report schema
+- **PR #1811**: test(cli): validate conduction, eqs, thermal and self-heating reports against schema
+- **PR #1806**: feat(cli): add geode thermal and self-heating subcommands
+- **Issue #1804** (closed): Expose steady heat and Joule self-heating solves through the geode CLI
+
+### 2026-11-24
+
+- **PR #1802**: refactor(viz): reuse shared iter_points/resolve_out in s_params
+- **PR #1799**: refactor: consolidate the duplicated dense complex inverse into geode-core
+- **PR #1798**: refactor(core): delegate driven_material_adjoint_gradient to ports entry point
+- **Issue #1801** (closed): Remove duplicated _iter_points/_resolve_out from viz s_params.py
+- **Issue #1797** (closed): Delegate driven_material_adjoint_gradient to driven_material_adjoint_gradient_ports (~215 LOC)
+- **Issue #1791** (closed): Consolidate duplicated complex dense inverse: geode-cli invert duplicates geode-core invert_complex_dense
+- **PR #1796**: refactor(viz): share column_arrays helper across motor, mie, spiral plots
+- **Issue #1795** (closed): Simplify viz plots: collapse three _sweep_arrays loops into one column_arrays helper
+
+### 2026-11-23
+
+- **PR #1790**: chore(deps): Bump jsonschema from 0.60.2 to 0.61.0
+
 ### 2026-11-20
 
 - **Issue #1481** (closed): Electrostatics: scalar P1 a-posteriori estimator, DWR for peak-field observable, adaptive loop (#1477 slice B)

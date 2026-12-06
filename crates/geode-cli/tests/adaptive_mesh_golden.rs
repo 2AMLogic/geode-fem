@@ -15,7 +15,14 @@
 //! * `adaptive_mesh` on unsupported analyses / goals / values is
 //!   `invalid_spec` before any mesh work;
 //! * `geode check` reports the worst-case resources and initial kh / PPW
-//!   without solving.
+//!   without solving;
+//! * with `--outdir`, an adaptive run's field `.vtu` (`E_*.vtu` driven,
+//!   `E_mode_*.vtu` eigen) carries the final level's per-tet `eta` cell
+//!   array (one finite value per tet), and a non-adaptive run's does not;
+//! * golden 3 (release tier, `--ignored`; CI runs it in the
+//!   `geode-cli-release` job): an end-to-end `adaptive_mesh` run on a
+//!   `geode mesh` spiral layout, whose lumped port is an interior sheet
+//!   (needs Gmsh).
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -38,7 +45,10 @@ const LENGTH_UNIT_M: f64 = 1e-2;
 
 #[path = "support/cli.rs"]
 mod cli_support;
-use cli_support::{geode, json, write_spec};
+use cli_support::{f64_at, geode, json, write_spec};
+#[path = "support/gmsh.rs"]
+mod gmsh;
+use gmsh::gmsh_or_skip;
 
 /// Write the box with a port face (`port`), PEC `walls` and `far` end.
 fn write_box(dir: &Path) -> PathBuf {
@@ -393,4 +403,187 @@ fn check_reports_worst_case_resources_without_solving() {
     let spec = write_spec(&dir, "t.json", &driven_spec(&mesh, Some(tiny)));
     let v = ok_report(&run("check", &spec));
     assert_eq!(v["adaptive_mesh"]["initial_over_budget"], true);
+}
+
+/// The `eta` `CellData` array of a `.vtu`, if present.
+fn vtu_eta(path: &Path) -> Option<Vec<f64>> {
+    let text = std::fs::read_to_string(path).unwrap();
+    let (_, rest) = text.split_once("<CellData>")?;
+    let (cell, _) = rest.split_once("</CellData>")?;
+    let (_, arr) = cell.split_once("Name=\"eta\"")?;
+    let (_, body) = arr.split_once('>')?;
+    let (body, _) = body.split_once("</DataArray>")?;
+    Some(
+        body.split_whitespace()
+            .map(|x| x.parse().unwrap())
+            .collect(),
+    )
+}
+
+/// `NumberOfCells` of a `.vtu`.
+fn vtu_cells(path: &Path) -> usize {
+    let text = std::fs::read_to_string(path).unwrap();
+    let (_, rest) = text.split_once("NumberOfCells=\"").unwrap();
+    rest.split_once('"').unwrap().0.parse().unwrap()
+}
+
+/// The field `.vtu` of an adaptive driven run carries one finite, non-negative
+/// `eta` value per tet of the final mesh; a non-adaptive run's has none.
+#[test]
+fn adaptive_field_vtu_carries_the_per_tet_eta() {
+    let dir = Scratch::new("geode-adaptive-", "eta");
+    let mesh = write_box(&dir);
+    let adaptive = json!({"target_error": 0.9, "max_iterations": 8});
+    let spec = write_spec(&dir, "spec.json", &driven_spec(&mesh, Some(adaptive)));
+    let out = dir.join("out");
+    let r = geode(&[
+        "driven",
+        spec.to_str().unwrap(),
+        "--outdir",
+        out.to_str().unwrap(),
+    ]);
+    let v = ok_report(&r);
+    let vtu = out.join(v["results"][0]["field_file"]["path"].as_str().unwrap());
+    let eta = vtu_eta(&vtu).expect("adaptive run writes an `eta` cell array");
+    assert_eq!(eta.len(), vtu_cells(&vtu));
+    assert_eq!(eta.len() as u64, v["mesh"]["n_tets"].as_u64().unwrap());
+    assert!(eta.iter().all(|e| e.is_finite() && *e >= 0.0));
+    assert!(eta.iter().any(|e| *e > 0.0), "indicators are not all zero");
+
+    // Non-adaptive run on the same mesh: unchanged, no cell data.
+    let plain = write_spec(&dir, "plain.json", &driven_spec(&mesh, None));
+    let out2 = dir.join("out_plain");
+    let r = geode(&[
+        "driven",
+        plain.to_str().unwrap(),
+        "--outdir",
+        out2.to_str().unwrap(),
+    ]);
+    let w = ok_report(&r);
+    let vtu2 = out2.join(w["results"][0]["field_file"]["path"].as_str().unwrap());
+    assert!(vtu_eta(&vtu2).is_none());
+    assert!(
+        !std::fs::read_to_string(&vtu2)
+            .unwrap()
+            .contains("<CellData>")
+    );
+}
+
+/// The `E_mode_*.vtu` of an adaptive eigen run likewise carries one finite,
+/// non-negative `eta` value per tet of the final mesh (the worst-case
+/// indicator over the tracked modes); a non-adaptive run's has none. The
+/// loop refines once (`max_iterations: 2`, an unmet `target_error`), so the
+/// final mesh is **not** the initial one and the indicators are pinned to
+/// the final level, not level 0.
+#[test]
+fn adaptive_eigen_field_vtu_carries_the_per_tet_eta() {
+    let dir = Scratch::new("geode-adaptive-", "eta-eigen");
+    let mesh = write_box(&dir);
+    let adaptive = json!({"target_error": 0.01, "max_iterations": 2});
+    let spec = write_spec(&dir, "spec.json", &eigen_spec(&mesh, Some(adaptive)));
+    let out = dir.join("out");
+    let r = geode(&[
+        "eigen",
+        spec.to_str().unwrap(),
+        "--outdir",
+        out.to_str().unwrap(),
+    ]);
+    let v = ok_report(&r);
+    let am = &v["adaptive_mesh"];
+    assert_eq!(am["goal"], "energy");
+    assert_eq!(am["stop_reason"], "max_iterations");
+    let hist = am["history"].as_array().unwrap();
+    assert_eq!(hist.len(), 2, "one refinement: {am:#}");
+    let n0 = hist[0]["n_tets"].as_u64().unwrap();
+    let n_final = am["final_n_tets"].as_u64().unwrap();
+    assert!(n_final > n0, "the final mesh is refined: {n_final} vs {n0}");
+    let vtu = out.join(v["modes"][0]["field_file"]["path"].as_str().unwrap());
+    assert!(
+        vtu.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("E_mode_")
+    );
+    let eta = vtu_eta(&vtu).expect("adaptive run writes an `eta` cell array");
+    assert_eq!(eta.len() as u64, n_final);
+    assert_eq!(eta.len(), vtu_cells(&vtu));
+    assert_eq!(eta.len() as u64, v["mesh"]["n_tets"].as_u64().unwrap());
+    assert!(eta.iter().all(|e| e.is_finite() && *e >= 0.0));
+    assert!(eta.iter().any(|e| *e > 0.0), "indicators are not all zero");
+
+    // Non-adaptive run on the same mesh: unchanged, no cell data.
+    let plain = write_spec(&dir, "plain.json", &eigen_spec(&mesh, None));
+    let out2 = dir.join("out_plain");
+    let r = geode(&[
+        "eigen",
+        plain.to_str().unwrap(),
+        "--outdir",
+        out2.to_str().unwrap(),
+    ]);
+    let w = ok_report(&r);
+    let vtu2 = out2.join(w["modes"][0]["field_file"]["path"].as_str().unwrap());
+    assert!(vtu_eta(&vtu2).is_none());
+    assert!(
+        !std::fs::read_to_string(&vtu2)
+            .unwrap()
+            .contains("<CellData>")
+    );
+}
+
+/// Golden 3 (release tier, `--ignored`; CI runs it in the
+/// `geode-cli-release` job, which installs Gmsh and sets
+/// `GEODE_REQUIRE_GMSH=1`): an end-to-end `adaptive_mesh` run on a
+/// `geode mesh` layout reaches `target_met`.
+///
+/// The layout is the spiral inductor, whose lumped port is an interior
+/// sheet (#1340). The target is 0.85, not a round 0.5, because the layout
+/// converges slowly: measured in release on Gmsh 4.12.2, `eta_rel` runs
+/// 1.472 → 1.178 → 1.009 → 0.899 → 0.790 → 0.685 over levels 0-5 while
+/// the DOFs grow ×1.7 per level (16.5k → 212k), about `N^-0.26`. That is
+/// the quasi-static field at the thin PEC shells' edges, not the port: the
+/// tets touching the sheet hold 0.04 % (level 0) to 0.08 % (level 4) of
+/// `Ση²`. 0.5 would need ~1M DOFs; 0.85 is met at level 4 (122k DOFs,
+/// ~40 s and ~6 GB on 4 threads).
+#[test]
+#[ignore = "heavy in debug (~1 min in release: 5 spiral driven solves, the last at 122k DOFs); CI runs it in release with --ignored"]
+fn mesh_layout_reaches_target_met() {
+    if !gmsh_or_skip("mesh_layout_reaches_target_met") {
+        return;
+    }
+    let dir = Scratch::new("geode-adaptive-", "layout");
+    let layout =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/mesh/spiral_inductor.layout.json");
+    let (mesh, spec) = (dir.join("spiral.msh"), dir.join("spiral.spec.json"));
+    let m = geode(&[
+        "mesh",
+        layout.to_str().unwrap(),
+        "--analysis",
+        "driven",
+        "--mesh-out",
+        mesh.to_str().unwrap(),
+        "--spec-out",
+        spec.to_str().unwrap(),
+    ]);
+    assert!(
+        m.status.success(),
+        "geode mesh failed: {}",
+        String::from_utf8_lossy(&m.stderr)
+    );
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&spec).unwrap()).unwrap();
+    v["adaptive_mesh"] = json!({"target_error": 0.85, "max_iterations": 6});
+    let spec = write_spec(&dir, "adaptive.json", &v);
+    let r = ok_report(&run("driven", &spec));
+    let am = &r["adaptive_mesh"];
+    assert_eq!(am["stop_reason"], "target_met", "report: {:#}", am);
+    let hist = am["history"].as_array().expect("history[]");
+    let eta: Vec<f64> = hist.iter().map(|h| f64_at(&h["estimate"])).collect();
+    assert!(
+        hist.len() >= 3,
+        "the target was met only after refining: {eta:?}"
+    );
+    assert!(
+        eta.windows(2).all(|w| w[1] < w[0]),
+        "the estimate falls on every level: {eta:?}"
+    );
 }

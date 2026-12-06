@@ -93,8 +93,8 @@ use crate::eigen::lanczos::negligible;
 use crate::sparse_ops::lu_solve;
 
 use super::waveguide::{
-    TRI_NEDELEC2_DOF_FLIPS, TRI_QUAD_DEG4, TriMesh, n_dof_2d_nedelec2, tri_nedelec2_local,
-    tri_p1_local,
+    TRI_QUAD_DEG4, TriMesh, n_dof_2d_nedelec2, real_mode_field_shape, tri_bary_grads,
+    tri_nedelec2_basis, tri_nedelec2_dofs, tri_nedelec2_local, tri_p1_local,
 };
 
 /// Global DOF layout of the mixed pencil: the transverse (Nédélec p=2) block
@@ -140,56 +140,19 @@ impl MixedDofLayout {
 /// dA`. Returns `(G_local[8][3], signed_area)`.
 ///
 /// The per-basis vector values are the same closed forms `tri_nedelec2_local`
-/// evaluates; we integrate `N_i` over the degree-4 rule (exact for the ≤ degree
-/// 2 basis functions) and dot with each constant `g_k`.
+/// evaluates (the shared `tri_nedelec2_basis` evaluator); we integrate `N_i`
+/// over the degree-4 rule (exact for the ≤ degree 2 basis functions) and dot
+/// with each constant `g_k`.
 fn tri_nedelec2_p1_coupling_local(coords: &[[f64; 2]; 3]) -> ([[f64; 3]; 8], f64) {
-    let e1 = [coords[1][0] - coords[0][0], coords[1][1] - coords[0][1]];
-    let e2 = [coords[2][0] - coords[0][0], coords[2][1] - coords[0][1]];
-    let det = e1[0] * e2[1] - e1[1] * e2[0];
-    let area = 0.5 * det;
-    let area_abs = 0.5 * det.abs();
-
     // Constant barycentric gradients g_p = ∇λ_p (identical to
     // tri_nedelec2_local and tri_p1_local via tri_bary_grads).
-    let g = [
-        [
-            (coords[1][1] - coords[2][1]) / det,
-            (coords[2][0] - coords[1][0]) / det,
-        ],
-        [
-            (coords[2][1] - coords[0][1]) / det,
-            (coords[0][0] - coords[2][0]) / det,
-        ],
-        [
-            (coords[0][1] - coords[1][1]) / det,
-            (coords[1][0] - coords[0][0]) / det,
-        ],
-    ];
-
-    // Whitney value W_(a,b) = λ_a g_b − λ_b g_a at a barycentric point.
-    let whitney = |a: usize, b: usize, la: f64, lb: f64| -> [f64; 2] {
-        [la * g[b][0] - lb * g[a][0], la * g[b][1] - lb * g[a][1]]
-    };
-    // Gradient value Q_(a,b) = λ_a g_b + λ_b g_a = ∇(λ_a λ_b).
-    let qgrad = |a: usize, b: usize, la: f64, lb: f64| -> [f64; 2] {
-        [la * g[b][0] + lb * g[a][0], la * g[b][1] + lb * g[a][1]]
-    };
+    let (g, _gram, area, area_abs) = tri_bary_grads(coords);
 
     // ∫ N_i dA per basis function, accumulated over the degree-4 rule.
     let mut integral = [[0.0_f64; 2]; 8];
     for r in TRI_QUAD_DEG4.iter() {
-        let (l0, l1, l2) = (r[0], r[1], r[2]);
         let w = r[3] * area_abs;
-        let w0 = whitney(0, 1, l0, l1);
-        let w1 = whitney(0, 2, l0, l2);
-        let w2 = whitney(1, 2, l1, l2);
-        let q0 = qgrad(0, 1, l0, l1);
-        let q1 = qgrad(0, 2, l0, l2);
-        let q2 = qgrad(1, 2, l1, l2);
-        // Interior bubbles I₀ = λ₂ W₀, I₁ = λ₀ W₂.
-        let i0 = [l2 * w0[0], l2 * w0[1]];
-        let i1 = [l0 * w2[0], l0 * w2[1]];
-        let vals = [w0, q0, w1, q1, w2, q2, i0, i1];
+        let vals = tri_nedelec2_basis(&g, [r[0], r[1], r[2]]).0;
         for (acc, v) in integral.iter_mut().zip(vals.iter()) {
             acc[0] += w * v[0];
             acc[1] += w * v[1];
@@ -204,41 +167,6 @@ fn tri_nedelec2_p1_coupling_local(coords: &[[f64; 2]; 3]) -> ([[f64; 3]; 8], f64
     }
 
     (g_local, area)
-}
-
-/// Map a triangle's 8 local p=2 Nédélec DOFs to `(global_index, sign)` pairs,
-/// matching [`super::waveguide`]'s private `tri_nedelec2_dofs` exactly (the same
-/// numbering the reduced solver uses), so the mixed pencil's transverse block is
-/// numbered identically to the reduced pencil.
-///
-/// Global numbering: edge `e` owns DOFs `2e` (Whitney) and `2e+1` (gradient);
-/// triangle `t` owns interior DOFs `2·n_edges + 2t` and `+1`. Signs come from
-/// [`TRI_NEDELEC2_DOF_FLIPS`].
-fn nedelec2_local_dofs(
-    tri_edges_row: &[(u32, i8); 3],
-    tri_index: usize,
-    n_edges: usize,
-) -> [(usize, f64); 8] {
-    let mut out = [(0usize, 1.0f64); 8];
-    for (k, &(gedge, esign)) in tri_edges_row.iter().enumerate() {
-        let base = 2 * gedge as usize;
-        let w_sign = if TRI_NEDELEC2_DOF_FLIPS[2 * k] {
-            esign as f64
-        } else {
-            1.0
-        };
-        out[2 * k] = (base, w_sign);
-        let q_sign = if TRI_NEDELEC2_DOF_FLIPS[2 * k + 1] {
-            esign as f64
-        } else {
-            1.0
-        };
-        out[2 * k + 1] = (base + 1, q_sign);
-    }
-    let interior_base = 2 * n_edges + 2 * tri_index;
-    out[6] = (interior_base, 1.0);
-    out[7] = (interior_base + 1, 1.0);
-    out
 }
 
 /// Build the mixed-pencil interior/free-DOF mask from a transverse (Nédélec
@@ -415,7 +343,8 @@ pub fn solve_mixed_modes(
 
         let beta = beta_sq.max(0.0).sqrt();
         let n_eff = beta / k0;
-        let core_energy_fraction = transverse_core_energy_fraction(mesh, region_tags, &e_t);
+        let core_energy_fraction =
+            real_mode_field_shape(mesh, region_tags, &e_t).core_energy_fraction;
         modes.push(MixedMode {
             n_eff,
             beta,
@@ -506,7 +435,7 @@ fn assemble_mixed_pencil_sparse(
         );
         let (kz_local, mz_local, _) = tri_p1_local(&coords);
         let (g_local, _) = tri_nedelec2_p1_coupling_local(&coords);
-        let dofs = nedelec2_local_dofs(row, tri_index, n_edges);
+        let dofs = tri_nedelec2_dofs(row, tri_index, n_edges);
 
         // Transverse tt blocks.
         for i in 0..8 {
@@ -810,104 +739,6 @@ pub(crate) struct RitzTriple {
     pub(crate) vector: Vec<f64>,
     /// Imaginary part of the Ritz vector (zero for a real Ritz value).
     pub(crate) vector_im: Vec<f64>,
-}
-
-/// Core-energy fraction `∫_core |E_t|² / ∫ |E_t|²` of a transverse field, using
-/// the same p=2 Nédélec basis-value evaluation and degree-4 quadrature as
-/// [`super::waveguide::dielectric_mode_field_shape`]. `region_tags == REGION_CORE`
-/// (`1`) marks core triangles.
-fn transverse_core_energy_fraction(mesh: &TriMesh, region_tags: &[i32], e_t: &[f64]) -> f64 {
-    let n_edges = mesh.edges().len();
-    let tri_edges = mesh.tri_edges();
-    let mut core_energy = 0.0_f64;
-    let mut total_energy = 0.0_f64;
-
-    for (tri_index, ((tri, row), &tag)) in mesh
-        .tris
-        .iter()
-        .zip(tri_edges.iter())
-        .zip(region_tags.iter())
-        .enumerate()
-    {
-        let coords = [
-            mesh.nodes[tri[0] as usize],
-            mesh.nodes[tri[1] as usize],
-            mesh.nodes[tri[2] as usize],
-        ];
-        let e1 = [coords[1][0] - coords[0][0], coords[1][1] - coords[0][1]];
-        let e2 = [coords[2][0] - coords[0][0], coords[2][1] - coords[0][1]];
-        let area_abs = 0.5 * (e1[0] * e2[1] - e1[1] * e2[0]).abs();
-
-        let dofs = nedelec2_local_dofs(row, tri_index, n_edges);
-        let mut coef = [0.0_f64; 8];
-        for (i, item) in coef.iter_mut().enumerate() {
-            let (gi, si) = dofs[i];
-            *item = si * e_t[gi];
-        }
-
-        let mut tri_energy = 0.0_f64;
-        for q in TRI_QUAD_DEG4.iter() {
-            let lam = [q[0], q[1], q[2]];
-            let w = q[3] * area_abs;
-            let vals = nedelec2_basis_values(&coords, lam);
-            let mut ex = 0.0_f64;
-            let mut ey = 0.0_f64;
-            for k in 0..8 {
-                ex += coef[k] * vals[k][0];
-                ey += coef[k] * vals[k][1];
-            }
-            tri_energy += w * (ex * ex + ey * ey);
-        }
-        total_energy += tri_energy;
-        if tag == 1 {
-            core_energy += tri_energy;
-        }
-    }
-
-    if total_energy > 0.0 {
-        core_energy / total_energy
-    } else {
-        0.0
-    }
-}
-
-/// The 8 p=2 Nédélec basis vector values at a barycentric point (local, no
-/// orientation signs — the caller folds those into the coefficients). Same
-/// closed forms as [`tri_nedelec2_local`]'s `eval`.
-fn nedelec2_basis_values(coords: &[[f64; 2]; 3], lam: [f64; 3]) -> [[f64; 2]; 8] {
-    let e1 = [coords[1][0] - coords[0][0], coords[1][1] - coords[0][1]];
-    let e2 = [coords[2][0] - coords[0][0], coords[2][1] - coords[0][1]];
-    let det = e1[0] * e2[1] - e1[1] * e2[0];
-    let g = [
-        [
-            (coords[1][1] - coords[2][1]) / det,
-            (coords[2][0] - coords[1][0]) / det,
-        ],
-        [
-            (coords[2][1] - coords[0][1]) / det,
-            (coords[0][0] - coords[2][0]) / det,
-        ],
-        [
-            (coords[0][1] - coords[1][1]) / det,
-            (coords[1][0] - coords[0][0]) / det,
-        ],
-    ];
-    let (l0, l1, l2) = (lam[0], lam[1], lam[2]);
-    let whitney = |a: usize, b: usize, la: f64, lb: f64| -> [f64; 2] {
-        [la * g[b][0] - lb * g[a][0], la * g[b][1] - lb * g[a][1]]
-    };
-    let qgrad = |a: usize, b: usize, la: f64, lb: f64| -> [f64; 2] {
-        [la * g[b][0] + lb * g[a][0], la * g[b][1] + lb * g[a][1]]
-    };
-    let w0 = whitney(0, 1, l0, l1);
-    let w1 = whitney(0, 2, l0, l2);
-    let w2 = whitney(1, 2, l1, l2);
-    let q0 = qgrad(0, 1, l0, l1);
-    let q1 = qgrad(0, 2, l0, l2);
-    let q2 = qgrad(1, 2, l1, l2);
-    let i0 = [l2 * w0[0], l2 * w0[1]];
-    let i1 = [l0 * w2[0], l0 * w2[1]];
-    [w0, q0, w1, q1, w2, q2, i0, i1]
 }
 
 #[cfg(test)]

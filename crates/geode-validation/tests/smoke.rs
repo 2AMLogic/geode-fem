@@ -163,11 +163,12 @@ fn deliberate_corruption_produces_structured_diff_artifact() {
 }
 
 #[test]
-fn missing_field_in_actual_is_reported_as_distinct_failure_mode() {
-    let fixture = Fixture::load_from(&smoke_fixture_path(), FixtureFormat::Json)
+fn missing_real_field_is_reported_even_if_its_shape_product_overflows() {
+    let mut fixture = Fixture::load_from(&smoke_fixture_path(), FixtureFormat::Json)
         .expect("smoke fixture should load");
     let mut actual = p1_reference_tet_actual();
     actual.remove("m_local");
+    fixture.outputs.get_mut("m_local").unwrap().shape = vec![usize::MAX, 2];
 
     let report = geode_validation::compare_against(&fixture, &actual);
     assert!(!report.passed);

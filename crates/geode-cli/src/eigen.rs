@@ -361,6 +361,7 @@ pub fn run(
                     &e_edges,
                     solved.complex,
                     &eps_nodes,
+                    p.adaptive_eta.as_deref(),
                 )?)
             }
             None => None,

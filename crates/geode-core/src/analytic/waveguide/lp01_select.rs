@@ -753,72 +753,29 @@ pub struct ModeFieldShape {
     pub core_energy: f64,
 }
 
-/// Evaluate the 8 p=2 vector basis functions at a barycentric point — the
-/// field-evaluation companion to [`tri_nedelec2_local`]'s internal `eval`
-/// (kept in sync with it). Returns the basis **values** only (curls are not
-/// needed for energy integration), in local DOF order
-/// `[W₀, Q₀, W₁, Q₁, W₂, Q₂, I₀, I₁]`.
-pub(super) fn tri_nedelec2_basis_values(coords: &[[f64; 2]; 3], lam: [f64; 3]) -> [[f64; 2]; 8] {
-    let det = {
-        let e1 = [coords[1][0] - coords[0][0], coords[1][1] - coords[0][1]];
-        let e2 = [coords[2][0] - coords[0][0], coords[2][1] - coords[0][1]];
-        e1[0] * e2[1] - e1[1] * e2[0]
-    };
-    let g = [
-        [
-            (coords[1][1] - coords[2][1]) / det,
-            (coords[2][0] - coords[1][0]) / det,
-        ],
-        [
-            (coords[2][1] - coords[0][1]) / det,
-            (coords[0][0] - coords[2][0]) / det,
-        ],
-        [
-            (coords[0][1] - coords[1][1]) / det,
-            (coords[1][0] - coords[0][0]) / det,
-        ],
-    ];
-    let (l0, l1, l2) = (lam[0], lam[1], lam[2]);
-    let whitney = |a: usize, b: usize, la: f64, lb: f64| -> [f64; 2] {
-        [la * g[b][0] - lb * g[a][0], la * g[b][1] - lb * g[a][1]]
-    };
-    let qgrad = |a: usize, b: usize, la: f64, lb: f64| -> [f64; 2] {
-        [la * g[b][0] + lb * g[a][0], la * g[b][1] + lb * g[a][1]]
-    };
-    let w0 = whitney(0, 1, l0, l1);
-    let w1 = whitney(0, 2, l0, l2);
-    let w2 = whitney(1, 2, l1, l2);
-    let q0 = qgrad(0, 1, l0, l1);
-    let q1 = qgrad(0, 2, l0, l2);
-    let q2 = qgrad(1, 2, l1, l2);
-    // I₀ = λ₂ W₀, I₁ = λ₀ W₂.
-    let i0 = [l2 * w0[0], l2 * w0[1]];
-    let i1 = [l0 * w2[0], l0 * w2[1]];
-    [w0, q0, w1, q1, w2, q2, i0, i1]
-}
-
-/// Compute the [`ModeFieldShape`] (core-energy fraction) of a recovered p=2
-/// dielectric mode on a disk mesh, splitting the energy integral by the
-/// `disk_tri_mesh` region tags (tag `1` = core, anything else = cladding).
+/// Triangle integration loop shared by [`dielectric_mode_field_shape`] and
+/// [`dielectric_mode_field_shape_pml`]: reconstruct the transverse field on
+/// every triangle from a mode's p=2 `e_edges` DOFs (the DOF numbering of
+/// [`assemble_2d_nedelec2_with_epsilon`]), integrate `|E|²` with the
+/// degree-4 quadrature [`TRI_QUAD_DEG4`], and accumulate it into core
+/// (`tag == [`REGION_CORE`]`) and total buckets.
 ///
-/// The transverse field is reconstructed per triangle from the mode's
-/// `e_edges` p=2 DOFs via `tri_nedelec2_basis_values` and the global
-/// DOF map (the same numbering [`assemble_2d_nedelec2_with_epsilon`] uses),
-/// then `|E|²` is integrated with the degree-4 quadrature
-/// [`TRI_QUAD_DEG4`] and accumulated into core vs total buckets.
-///
-/// This is a **pure field-analysis diagnostic** — it touches none of the
-/// solver/eigensolve/assembly physics; it only reads back the field the
-/// solver already returned.
+/// The entry points differ only in their scalar arithmetic, supplied as
+/// closures over the coefficient type `S`: `oriented` folds a local DOF's
+/// `±1` orientation sign (from `tri_nedelec2_dofs`) into its global
+/// coefficient, and `sq_mag` returns `|E|²` at one quadrature point from the
+/// triangle's 8 signed local coefficients and the 8 basis values there.
 ///
 /// # Panics
 ///
-/// Panics if `region_tags.len() != mesh.n_tris()` or if `mode.e_edges` is
-/// not the p=2 DOF length for `mesh`.
-pub fn dielectric_mode_field_shape(
+/// Panics if `region_tags.len() != mesh.n_tris()` or if `e_edges` is not the
+/// p=2 DOF length for `mesh`.
+pub(super) fn integrate_mode_field_energy<S: Copy>(
     mesh: &TriMesh,
     region_tags: &[i32],
-    mode: &DielectricMode,
+    e_edges: &[S],
+    oriented: impl Fn(f64, S) -> S,
+    sq_mag: impl Fn(&[S; 8], &[[f64; 2]; 8]) -> f64,
 ) -> ModeFieldShape {
     assert_eq!(
         region_tags.len(),
@@ -829,15 +786,14 @@ pub fn dielectric_mode_field_shape(
     );
     let n_dof = n_dof_2d_nedelec2(mesh);
     assert_eq!(
-        mode.e_edges.len(),
+        e_edges.len(),
         n_dof,
         "mode.e_edges length ({}) must equal p=2 DOF count ({})",
-        mode.e_edges.len(),
+        e_edges.len(),
         n_dof
     );
 
-    let edges = mesh.edges();
-    let n_edges = edges.len();
+    let n_edges = mesh.edges().len();
     let tri_edges = mesh.tri_edges();
 
     let mut core_energy = 0.0_f64;
@@ -861,28 +817,18 @@ pub fn dielectric_mode_field_shape(
 
         let dofs = tri_nedelec2_dofs(row, tri_index, n_edges);
         // Local coefficients with orientation sign folded in.
-        let mut coef = [0.0_f64; 8];
-        for (i, item) in coef.iter_mut().enumerate() {
-            let (gi, si) = dofs[i];
-            *item = si * mode.e_edges[gi];
-        }
+        let coef: [S; 8] = std::array::from_fn(|i| oriented(dofs[i].1, e_edges[dofs[i].0]));
 
         let mut tri_energy = 0.0_f64;
         for q in TRI_QUAD_DEG4.iter() {
             let lam = [q[0], q[1], q[2]];
             let w = q[3] * area_abs;
             let vals = tri_nedelec2_basis_values(&coords, lam);
-            let mut ex = 0.0_f64;
-            let mut ey = 0.0_f64;
-            for k in 0..8 {
-                ex += coef[k] * vals[k][0];
-                ey += coef[k] * vals[k][1];
-            }
-            tri_energy += w * (ex * ex + ey * ey);
+            tri_energy += w * sq_mag(&coef, &vals);
         }
 
         total_energy += tri_energy;
-        if tag == 1 {
+        if tag == REGION_CORE {
             core_energy += tri_energy;
         }
     }
@@ -899,14 +845,78 @@ pub fn dielectric_mode_field_shape(
     }
 }
 
+/// Compute the [`ModeFieldShape`] (core-energy fraction) of a **real**
+/// transverse field given by full-length p=2 `e_edges` DOFs (the DOF
+/// numbering of [`assemble_2d_nedelec2_with_epsilon`]), splitting the energy
+/// integral by the mesh region tags (tag [`REGION_CORE`] = core, anything
+/// else = cladding).
+///
+/// The transverse field is reconstructed per triangle from the `e_edges`
+/// p=2 DOFs and `|E|² = Eₓ² + E_y²` is integrated in real arithmetic by the
+/// shared `integrate_mode_field_energy` loop. This is the real-arithmetic
+/// core of [`dielectric_mode_field_shape`], shared with the mixed pencil's
+/// confinement classifier (`crate::analytic::mixed_pencil`).
+///
+/// # Panics
+///
+/// Panics if `region_tags.len() != mesh.n_tris()` or if `e_edges` is not the
+/// p=2 DOF length for `mesh`.
+pub(crate) fn real_mode_field_shape(
+    mesh: &TriMesh,
+    region_tags: &[i32],
+    e_edges: &[f64],
+) -> ModeFieldShape {
+    integrate_mode_field_energy(
+        mesh,
+        region_tags,
+        e_edges,
+        |si, v| si * v,
+        |coef, vals| {
+            let mut ex = 0.0_f64;
+            let mut ey = 0.0_f64;
+            for k in 0..8 {
+                ex += coef[k] * vals[k][0];
+                ey += coef[k] * vals[k][1];
+            }
+            ex * ex + ey * ey
+        },
+    )
+}
+
+/// Compute the [`ModeFieldShape`] (core-energy fraction) of a recovered p=2
+/// dielectric mode on a disk mesh, splitting the energy integral by the
+/// `disk_tri_mesh` region tags (tag [`REGION_CORE`] = core, anything else =
+/// cladding).
+///
+/// The transverse field is reconstructed per triangle from the mode's
+/// `e_edges` p=2 DOFs and `|E|² = Eₓ² + E_y²` is integrated in real
+/// arithmetic by the shared `integrate_mode_field_energy` loop.
+///
+/// This is a **pure field-analysis diagnostic** — it touches none of the
+/// solver/eigensolve/assembly physics; it only reads back the field the
+/// solver already returned.
+///
+/// # Panics
+///
+/// Panics if `region_tags.len() != mesh.n_tris()` or if `mode.e_edges` is
+/// not the p=2 DOF length for `mesh`.
+pub fn dielectric_mode_field_shape(
+    mesh: &TriMesh,
+    region_tags: &[i32],
+    mode: &DielectricMode,
+) -> ModeFieldShape {
+    real_mode_field_shape(mesh, region_tags, &mode.e_edges)
+}
+
 /// p=2 analogue of [`dielectric_raw_candidates_with_target`]: assemble the
 /// p=2 pencil `A = k₀²M_ε − K`, `M₁`, PEC-reduce with the p=2 interior-DOF
 /// mask, and recover up to `n_request` raw eigenpairs (β², relative curl
 /// energy, eigenvector), sorted by decreasing β². No bound-window/curl
-/// filtering. The post-assembly tail is the shared
+/// filtering. Everything but the assembly is the shared
 /// [`dielectric_raw_candidates_tail`] — the p=1 core calls the same helper —
-/// so the shift placement (guided-band target vs `n_core`) is structurally in
-/// lockstep with the p=1 core; only the assembly order differs.
+/// so the input checks, the shift placement (guided-band target vs `n_core`)
+/// and the window are structurally in lockstep with the p=1 core; only the
+/// assembly order differs.
 pub(super) fn dielectric_raw_candidates_p2(
     mesh: &TriMesh,
     eps_r: &[f64],
@@ -915,41 +925,13 @@ pub(super) fn dielectric_raw_candidates_p2(
     n_request: usize,
     n_eff_target: Option<f64>,
 ) -> Result<RawDielectricSolve, EigenError> {
-    assert!(k0 > 0.0, "k0 must be positive; got {k0}");
-    assert_eq!(
-        eps_r.len(),
-        mesh.n_tris(),
-        "eps_r length ({}) must equal triangle count ({})",
-        eps_r.len(),
-        mesh.n_tris()
-    );
-    let n_dof = n_dof_2d_nedelec2(mesh);
-    assert_eq!(
-        interior_dof_mask.len(),
-        n_dof,
-        "interior_dof_mask length ({}) must match p=2 DOF count ({})",
-        interior_dof_mask.len(),
-        n_dof
-    );
-
-    let eps_max = eps_r.iter().cloned().fold(f64::MIN, f64::max);
-    let n_core = eps_max.sqrt();
-    let beta_sq_ceiling = n_core * n_core * k0 * k0;
-
     // Interior-restricted sparse p=2 operators, assembled directly from the
     // 8×8 local blocks (no dense N×N round-trip). Nonzeros equal the previous
     // dense `apply_pec_2d(&assemble_2d_nedelec2_with_epsilon …)` output entry
     // for entry.
-    let ops = assemble_2d_nedelec2_sparse_interior(mesh, eps_r, interior_dof_mask)?;
-    dielectric_raw_candidates_tail(
-        ops,
-        eps_r,
-        k0,
-        n_core,
-        beta_sq_ceiling,
-        n_request,
-        n_eff_target,
-    )
+    dielectric_raw_candidates_tail(mesh, eps_r, k0, n_request, n_eff_target, || {
+        assemble_2d_nedelec2_sparse_interior(mesh, eps_r, interior_dof_mask)
+    })
 }
 
 /// Solve the **p=2** metallic curl-curl transverse modal eigenproblem on a

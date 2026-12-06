@@ -87,11 +87,11 @@ pub fn run(
         &terminals,
         ConductionOptions::default(),
     )?;
-    let gm = sys.conductance_matrix(mesh)?;
+    let (gm, sol) = sys.conductance_matrix_with_first_solution(mesh)?;
+    let wall_time_s = t0.elapsed().as_secs_f64();
+
     let mut v = vec![0.0; terminals.len()];
     v[0] = 1.0;
-    let sol = sys.solve(mesh, &v)?;
-    let wall_time_s = t0.elapsed().as_secs_f64();
 
     let g_siemens = scaled_matrix(&gm.g, scale, "conductance")?;
     let terminal_current_a: Vec<f64> = sol.terminal_current.iter().map(|i| i * scale).collect();
@@ -106,7 +106,7 @@ pub fn run(
     let settings = ConductionSettingsSummary {
         terminals: conductor_summaries(&target.terminals),
         r_ext_ohm: target.r_ext.clone(),
-        operating_point_v: v.clone(),
+        operating_point_v: v,
         element: "p1_tet",
         n_dof: n_nodes,
         n_free_dof: n_nodes - n_pinned,
@@ -227,7 +227,7 @@ pub fn run(
         solver: ConductionSolverStats {
             method: "gradient_energy",
             inner: "direct_lu_jacobi_scaled",
-            max_rel_residual: gm.max_residual.max(sol.residual),
+            max_rel_residual: gm.max_residual,
             wall_time_s,
         },
     })

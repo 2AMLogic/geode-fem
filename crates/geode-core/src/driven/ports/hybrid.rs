@@ -199,15 +199,17 @@ use faer::c64;
 
 use super::hybrid_lossy::LossyState;
 use super::hybrid_report::{
-    HybridPortReport, HybridWavePortOpts, MixedPortSpecSweep, PortWarning, PortWarningKind,
-    WavePortSpecSweep,
+    HybridPortPointReport, HybridPortReport, HybridWavePortOpts, MixedPortSpecSweep,
+    PortAccuracyOpts, PortWarning, PortWarningKind, WavePortSpecSweep,
 };
 use super::hybrid_state::{ChanAt, FaceCtx, HybridState, PortState, check_face_matches_volume};
+use super::hybrid_z::{ImpedanceAccuracy, ZOutcome, ZWarnings};
 use super::lumped::LumpedPort;
 use super::mixed::{MixedPortSweepPoint, ModalSmw, PowerWeights, dot_t};
 use super::wave::{WavePort, WavePortSweepPoint, assemble_modal_flux};
 use super::wave_face::{PortFaceError, PortFaceProjection, project_port_face};
-use crate::analytic::port_mode_accuracy::{UniformRefinement, mesh_size};
+use crate::analytic::lossy_port_modes::lossy_alpha_estimate;
+use crate::analytic::port_mode_accuracy::{ModeAccuracy, UniformRefinement, mesh_size};
 use crate::analytic::port_modes::{
     HybridPecMasks, HybridPortError, HybridPortMode, HybridPortModeSet, HybridPortOpts,
     solve_hybrid_port_modes,
@@ -1705,14 +1707,297 @@ pub(crate) fn hybrid_port_channel_sweep(
         .collect())
 }
 
-/// The [`PortWarningKind::MultiplicityUncertified`] warning of port `p_idx`
-/// (shared by the real and the lossy path).
-pub(super) fn multiplicity_warning(
-    p_idx: usize,
-    omega: f64,
-    n_omegas: usize,
-    verified: bool,
-) -> PortWarning {
+/// What one hybrid port's sweep accumulates from one frequency to the next,
+/// shared by the real ([`super::hybrid_state`]) and the lossy
+/// ([`super::hybrid_lossy`]) path: the point reports, the observed `β` rates
+/// and every warning both paths record the same way. The pair warnings are
+/// the path's own; it hands them to [`SweepAcc::into_report`] as the head of
+/// the warning list.
+pub(super) struct SweepAcc {
+    /// A lossy face: the attenuation (α) estimate is recorded too (the #819
+    /// review), and an unavailable estimate names the refined *lossy* solve.
+    lossy: bool,
+    rates: Option<Vec<f64>>,
+    z_warn: ZWarnings,
+    points: Vec<Option<HybridPortPointReport>>,
+    /// Worst [`PortWarningKind::AccuracyAboveThreshold`] per channel.
+    acc_warn: Vec<Option<PortWarningKind>>,
+    /// Worst [`PortWarningKind::AttenuationAccuracyAboveThreshold`] per channel.
+    alpha_warn: Vec<Option<PortWarningKind>>,
+    /// First [`PortWarningKind::AccuracyUnavailable`] per channel.
+    acc_unavail: Vec<Option<PortWarningKind>>,
+    /// `(first ω, count, verified)` of uncertified multiplicity solves.
+    mult_warn: Option<(f64, usize, bool)>,
+    /// Cluster splits and non-canonical cluster bases.
+    cluster_warn: Vec<PortWarningKind>,
+}
+
+impl SweepAcc {
+    /// The accumulator of a real face reporting `k` channels over `n_omegas`
+    /// frequencies.
+    pub(super) fn new(n_omegas: usize, k: usize) -> Self {
+        Self::build(n_omegas, k, false)
+    }
+
+    /// [`Self::new`] of a lossy face.
+    pub(super) fn new_lossy(n_omegas: usize, k: usize) -> Self {
+        Self::build(n_omegas, k, true)
+    }
+
+    fn build(n_omegas: usize, k: usize, lossy: bool) -> Self {
+        Self {
+            lossy,
+            rates: None,
+            z_warn: ZWarnings::new(k),
+            points: vec![None; n_omegas],
+            acc_warn: vec![None; k],
+            alpha_warn: vec![None; k],
+            acc_unavail: vec![None; k],
+            mult_warn: None,
+            cluster_warn: Vec::new(),
+        }
+    }
+
+    /// Record that the solve at `omega` could not certify its multiplicity,
+    /// after a retry when `verified`.
+    pub(super) fn record_uncertified(&mut self, omega: f64, verified: bool) {
+        match &mut self.mult_warn {
+            Some(w) => w.1 += 1,
+            None => self.mult_warn = Some((omega, 1, verified)),
+        }
+    }
+
+    /// Record the line-impedance outcome `z_out[c]` of every channel at `omega`
+    /// (`h`, `h_min`: the face's largest and smallest edge) and return their
+    /// estimates.
+    pub(super) fn record_impedance(
+        &mut self,
+        omega: f64,
+        acc: &PortAccuracyOpts,
+        h: f64,
+        h_min: f64,
+        z_out: &[ZOutcome],
+    ) -> Vec<Option<ImpedanceAccuracy>> {
+        for (c, z) in z_out.iter().enumerate() {
+            self.z_warn.record(c, omega, z, acc, h, h_min);
+        }
+        z_out.iter().map(|z| z.accuracy()).collect()
+    }
+
+    /// Record that channel `c`'s line at `omega` carries no net conductor
+    /// current (#953).
+    pub(super) fn record_no_current(&mut self, c: usize, omega: f64) {
+        self.z_warn.record_no_current(c, omega);
+    }
+
+    /// Record the `β` estimate `beta_acc[c]` of every channel at `omega` (`h`:
+    /// the face's largest edge). `None` is unavailable; of a propagating
+    /// channel (`propagating(c)`) an estimate above
+    /// [`PortAccuracyOpts::threshold`] is kept as the channel's worst
+    /// ([`PortWarningKind::AccuracyAboveThreshold`]). On a lossy face the
+    /// attenuation estimate above [`PortAccuracyOpts::alpha_threshold`] is kept
+    /// the same way ([`PortWarningKind::AttenuationAccuracyAboveThreshold`]).
+    pub(super) fn record_beta(
+        &mut self,
+        omega: f64,
+        acc: &PortAccuracyOpts,
+        h: f64,
+        beta_acc: &[Option<ModeAccuracy>],
+        propagating: impl Fn(usize) -> bool,
+    ) {
+        for (c, a) in beta_acc.iter().enumerate() {
+            match a {
+                None => {
+                    if self.acc_unavail[c].is_none() {
+                        self.acc_unavail[c] =
+                            Some(PortWarningKind::AccuracyUnavailable { channel: c, omega });
+                    }
+                }
+                Some(a) if propagating(c) && a.estimate > acc.threshold => {
+                    let worse = match &self.acc_warn[c] {
+                        Some(PortWarningKind::AccuracyAboveThreshold { estimate, .. }) => {
+                            a.estimate > *estimate
+                        }
+                        _ => true,
+                    };
+                    if worse {
+                        self.acc_warn[c] = Some(PortWarningKind::AccuracyAboveThreshold {
+                            channel: c,
+                            omega,
+                            estimate: a.estimate,
+                            threshold: acc.threshold,
+                            h,
+                            h_required: a.required_h(h, acc.threshold),
+                            ez_energy_fraction: a.ez_energy_fraction,
+                        });
+                    }
+                }
+                Some(_) => {}
+            }
+            if self.lossy
+                && let (Some(a), Some(thr)) = (a, acc.alpha_threshold)
+                && propagating(c)
+                && let Some(est) = lossy_alpha_estimate(a)
+                && est > thr
+            {
+                let worse = match &self.alpha_warn[c] {
+                    Some(PortWarningKind::AttenuationAccuracyAboveThreshold {
+                        estimate, ..
+                    }) => est > *estimate,
+                    _ => true,
+                };
+                if worse {
+                    self.alpha_warn[c] = Some(PortWarningKind::AttenuationAccuracyAboveThreshold {
+                        channel: c,
+                        omega,
+                        estimate: est,
+                        threshold: thr,
+                        h,
+                        h_required: h * (thr / est).powf(1.0 / a.rate),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Record the report of frequency `input_index`.
+    pub(super) fn record_point(&mut self, input_index: usize, point: HybridPortPointReport) {
+        self.points[input_index] = Some(point);
+    }
+
+    /// The observed `β` rates of the first frequency, once observed.
+    pub(super) fn rates(&self) -> Option<&[f64]> {
+        self.rates.as_deref()
+    }
+
+    /// Record the observed `β` rate of every channel at the first frequency.
+    pub(super) fn record_rates(&mut self, rates: Vec<f64>) {
+        self.rates = Some(rates);
+    }
+
+    /// Record a [`PortWarningKind::ClusterSplit`] or a
+    /// [`PortWarningKind::NonCanonicalClusterBasis`].
+    pub(super) fn record_cluster(&mut self, kind: PortWarningKind) {
+        self.cluster_warn.push(kind);
+    }
+
+    /// The recorded cluster warnings.
+    #[cfg(test)]
+    pub(super) fn cluster_kinds(&self) -> &[PortWarningKind] {
+        &self.cluster_warn
+    }
+
+    /// The report of frequency `input_index` (`None` until visited).
+    #[cfg(test)]
+    pub(super) fn point(&self, input_index: usize) -> Option<&HybridPortPointReport> {
+        self.points[input_index].as_ref()
+    }
+
+    /// The port's report and warnings at the end of the sweep: `head` first
+    /// (the path's own pair warnings), then the `β`, attenuation, impedance,
+    /// multiplicity and cluster warnings; `n_conductors` and `h` the face's.
+    pub(super) fn into_report(
+        self,
+        p_idx: usize,
+        n_conductors: usize,
+        h: f64,
+        mut warnings: Vec<PortWarning>,
+    ) -> (HybridPortReport, Vec<PortWarning>) {
+        for kind in self.acc_warn.into_iter().flatten() {
+            let PortWarningKind::AccuracyAboveThreshold {
+                channel,
+                omega,
+                estimate,
+                threshold,
+                h,
+                h_required,
+                ez_energy_fraction,
+            } = &kind
+            else {
+                unreachable!()
+            };
+            warnings.push(PortWarning {
+                port: p_idx,
+                message: format!(
+                    "hybrid wave port {p_idx} channel {channel}: estimated β error {:.3} % at \
+                     ω = {omega} exceeds {:.3} % (E_z energy fraction {:.2}); refine the port \
+                     face to h ≤ {h_required:.4e} (now {h:.4e})",
+                    100.0 * estimate,
+                    100.0 * threshold,
+                    ez_energy_fraction
+                ),
+                kind,
+            });
+        }
+        for kind in self.alpha_warn.into_iter().flatten() {
+            let PortWarningKind::AttenuationAccuracyAboveThreshold {
+                channel,
+                omega,
+                estimate,
+                threshold,
+                h,
+                h_required,
+            } = &kind
+            else {
+                unreachable!()
+            };
+            warnings.push(PortWarning {
+                port: p_idx,
+                message: format!(
+                    "hybrid wave port {p_idx} channel {channel}: estimated attenuation (α) error \
+                     {:.3} % at ω = {omega} exceeds {:.3} %; refine the port face to h ≤ \
+                     {h_required:.4e} (now {h:.4e})",
+                    100.0 * estimate,
+                    100.0 * threshold,
+                ),
+                kind,
+            });
+        }
+        let solve = if self.lossy {
+            "refined lossy solve"
+        } else {
+            "refined solve"
+        };
+        for kind in self.acc_unavail.into_iter().flatten() {
+            let PortWarningKind::AccuracyUnavailable { channel, omega } = &kind else {
+                unreachable!()
+            };
+            warnings.push(PortWarning {
+                port: p_idx,
+                message: format!(
+                    "hybrid wave port {p_idx} channel {channel}: no refined (h/2) counterpart \
+                     matched (or the {solve} failed) at ω = {omega}; accuracy estimate \
+                     unavailable"
+                ),
+                kind,
+            });
+        }
+        warnings.extend(self.z_warn.into_warnings(p_idx));
+        if let Some((omega, n_omegas, verified)) = self.mult_warn {
+            warnings.push(multiplicity_warning(p_idx, omega, n_omegas, verified));
+        }
+        warnings.extend(
+            self.cluster_warn
+                .into_iter()
+                .map(|kind| cluster_warning(p_idx, kind)),
+        );
+        let report = HybridPortReport {
+            port: p_idx,
+            n_conductors,
+            mesh_size: h,
+            points: self
+                .points
+                .into_iter()
+                .map(|p| p.expect("every frequency visited"))
+                .collect(),
+            observed_rates: self.rates,
+        };
+        (report, warnings)
+    }
+}
+
+/// The [`PortWarningKind::MultiplicityUncertified`] warning of port `p_idx`.
+fn multiplicity_warning(p_idx: usize, omega: f64, n_omegas: usize, verified: bool) -> PortWarning {
     let why = if verified {
         "the multiplicity verification pass could not certify every copy of a repeated \
          eigenvalue, even with twice the Krylov cap"
@@ -1742,7 +2027,7 @@ pub(super) fn multiplicity_warning(
 
 /// The warning for a [`PortWarningKind::ClusterSplit`] or
 /// [`PortWarningKind::NonCanonicalClusterBasis`] of port `p_idx`.
-pub(super) fn cluster_warning(p_idx: usize, kind: PortWarningKind) -> PortWarning {
+fn cluster_warning(p_idx: usize, kind: PortWarningKind) -> PortWarning {
     let message = match &kind {
         PortWarningKind::ClusterSplit {
             channels,
@@ -1770,5 +2055,268 @@ pub(super) fn cluster_warning(p_idx: usize, kind: PortWarningKind) -> PortWarnin
         port: p_idx,
         message,
         kind,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::hybrid_z::{ImpedanceEstimate, LineImpedance};
+    use super::*;
+
+    /// The face's largest and smallest edge in the pinned messages.
+    const H: f64 = 1.2479094068093628;
+    const H_MIN: f64 = 0.12650541443173768;
+
+    /// A `Z_PI` estimate of `z` against `z_refined` at rate `p`, without a
+    /// voltage path.
+    fn z_pi(z: c64, z_refined: c64, rate: f64, rate_observed: bool) -> ZOutcome {
+        let rel_change = (z - z_refined).norm() / z_refined.norm();
+        ZOutcome::Estimate(ImpedanceAccuracy {
+            z_pi: ImpedanceEstimate {
+                z,
+                z_refined,
+                rel_change,
+                rate,
+                rate_observed,
+                estimate: rel_change / (1.0 - 2f64.powf(-rate)),
+            },
+            z_pv: None,
+            z_vi: None,
+        })
+    }
+
+    /// A `β` estimate of `estimate` at rate 2 whose coarse attenuation is
+    /// `alpha_im` and refined one `1` (`E_z` energy fraction 0.25).
+    fn beta(estimate: f64, alpha_im: f64) -> ModeAccuracy {
+        ModeAccuracy {
+            beta: c64::new(2.0, -alpha_im),
+            beta_refined: c64::new(2.01, -1.0),
+            match_overlap: 0.99,
+            rel_change: estimate,
+            rate: 2.0,
+            estimate,
+            ez_energy_fraction: 0.25,
+        }
+    }
+
+    /// Record the impedance outcomes `z_out` (at ω = 1) and one warning of
+    /// every other kind the two paths share; `verified` is the multiplicity
+    /// flag of the three uncertified solves.
+    fn record_shared(acc: &mut SweepAcc, z_out: &[ZOutcome], verified: bool) {
+        let opts = PortAccuracyOpts {
+            threshold: 0.01,
+            alpha_threshold: Some(0.01),
+            impedance_threshold: Some(0.001),
+            impedance: LineImpedance::PowerCurrent,
+            ..Default::default()
+        };
+        acc.record_no_current(2, 0.5);
+        acc.record_impedance(1.0, &opts, H, H_MIN, z_out);
+        acc.acc_warn[0] = Some(PortWarningKind::AccuracyAboveThreshold {
+            channel: 0,
+            omega: 1.0,
+            estimate: 0.05,
+            threshold: 0.01,
+            h: H,
+            h_required: 0.01,
+            ez_energy_fraction: 0.25,
+        });
+        acc.acc_unavail[1] = Some(PortWarningKind::AccuracyUnavailable {
+            channel: 1,
+            omega: 1.0,
+        });
+        for omega in [1.0, 2.0, 3.0] {
+            acc.record_uncertified(omega, verified);
+        }
+        acc.record_cluster(PortWarningKind::ClusterSplit {
+            channels: vec![0, 1],
+            omega: 1.0,
+            min_cosine: 0.9,
+        });
+        acc.record_cluster(PortWarningKind::NonCanonicalClusterBasis {
+            channels: vec![0, 1],
+            omega: 1.0,
+            reason: "why".into(),
+        });
+        acc.record_rates(vec![2.0, 1.5, 1.0]);
+    }
+
+    fn head() -> PortWarning {
+        PortWarning {
+            port: 7,
+            message: "head".into(),
+            kind: PortWarningKind::ComplexPairTerminated {
+                mode_indices: [3, 4],
+                beta_sq: c64::new(1.5, 2.5e-3),
+                omega: 2.0,
+                n_omegas: 3,
+                h_hint: Some(0.01),
+            },
+        }
+    }
+
+    fn messages(warnings: &[PortWarning]) -> Vec<&str> {
+        warnings.iter().map(|w| w.message.as_str()).collect()
+    }
+
+    fn check_report(report: &HybridPortReport, warnings: &[PortWarning]) {
+        assert!(warnings.iter().all(|w| w.port == 7));
+        assert_eq!(report.port, 7);
+        assert_eq!(report.n_conductors, 2);
+        assert_eq!(report.mesh_size, H);
+        assert!(report.points.is_empty());
+        assert_eq!(report.observed_rates, Some(vec![2.0, 1.5, 1.0]));
+    }
+
+    /// The real path's warnings after the head, in order and word for word.
+    #[test]
+    fn into_report_keeps_the_real_paths_warning_texts() {
+        let mut acc = SweepAcc::new(0, 3);
+        record_shared(
+            &mut acc,
+            &[
+                z_pi(c64::new(46.0, 0.0), c64::new(48.0, 0.0), 1.0, false),
+                z_pi(c64::new(50.0, 0.0), c64::new(50.5, 0.0), 2.0, true),
+                ZOutcome::Unavailable("why not".into()),
+            ],
+            false,
+        );
+        let (report, warnings) = acc.into_report(7, 2, H, vec![head()]);
+        assert_eq!(
+            messages(&warnings),
+            [
+                "head",
+                "hybrid wave port 7 channel 0: estimated β error 5.000 % at ω = 1 exceeds 1.000 % (E_z energy fraction 0.25); refine the port face to h ≤ 1.0000e-2 (now 1.2479e0)",
+                "hybrid wave port 7 channel 1: no refined (h/2) counterpart matched (or the refined solve failed) at ω = 1; accuracy estimate unavailable",
+                "hybrid wave port 7 channel 0: estimated Z_PI error 8.33 % at ω = 1 exceeds 0.10 % (Z_PI = 46.000 Ω; conservative singular rate p = 1.00 (rate not observed)). Line impedances converge slowly (the conductor-edge field is singular): refine the port face about 83.3×, grading toward the conductor edges — edge cells ≤ 1.5181e-3 (now 1.2651e-1), largest cells ≤ 1.4975e-2 (now 1.2479e0). This estimate covers discretization only: a shielded line's impedance also depends on the shield box, which no refinement changes",
+                "hybrid wave port 7 channel 1: estimated Z_PI error 1.32 % at ω = 1 exceeds 0.10 % (Z_PI = 50.000 Ω; observed convergence rate p = 2.00). Line impedances converge slowly (the conductor-edge field is singular): refine the port face about 3.6×, grading toward the conductor edges — edge cells ≤ 3.4818e-2 (now 1.2651e-1), largest cells ≤ 3.4346e-1 (now 1.2479e0). This estimate covers discretization only: a shielded line's impedance also depends on the shield box, which no refinement changes",
+                "hybrid wave port 7 channel 2: line-impedance accuracy estimate unavailable at ω = 1 (why not); the line impedance is reported without an error estimate",
+                "hybrid wave port 7 channel 2: the mode carries no net conductor current (from ω = 0.5: every conductor's current cancels to floating-point round-off) — a TE/TM waveguide mode of the port face, not a line mode — so Z_PI and Z_VI are undefined and no line impedance or line-impedance accuracy is reported for it. This is not a mesh problem; its modal S is still valid",
+                "hybrid wave port 7: at ω = 1 (3 frequencies) the multiplicity verification pass is switched off; a missed copy would be an unterminated channel the completeness guard cannot see. Raise max_krylov or enable verify_multiplicity",
+                "hybrid wave port 7: the degenerate cluster of channels [0, 1] split into distinct modes at ω = 1; its subspace was tracked (smallest principal cosine 0.9000) and the channels assigned by largest overlap, so their identity inside the cluster may change here",
+                "hybrid wave port 7: channels [0, 1] form an exactly degenerate cluster at ω = 1 without a canonical basis (why); the solver's basis is used and kept across the sweep by subspace tracking, so S on these channels is in that (arbitrary but consistent) basis",
+            ]
+        );
+        check_report(&report, &warnings);
+    }
+
+    /// The lossy path's: the attenuation warning after the `β` ones, and the
+    /// unavailable estimate naming the refined *lossy* solve.
+    #[test]
+    fn into_report_keeps_the_lossy_paths_warning_texts() {
+        let mut acc = SweepAcc::new_lossy(0, 3);
+        record_shared(
+            &mut acc,
+            &[
+                z_pi(c64::new(46.0, -0.1), c64::new(48.0, -0.1), 1.0, false),
+                ZOutcome::NotApplicable,
+                ZOutcome::Unavailable("why not".into()),
+            ],
+            true,
+        );
+        acc.alpha_warn[1] = Some(PortWarningKind::AttenuationAccuracyAboveThreshold {
+            channel: 1,
+            omega: 1.0,
+            estimate: 0.07,
+            threshold: 0.01,
+            h: H,
+            h_required: 0.02,
+        });
+        let (report, warnings) = acc.into_report(7, 2, H, vec![head()]);
+        assert_eq!(
+            messages(&warnings),
+            [
+                "head",
+                "hybrid wave port 7 channel 0: estimated β error 5.000 % at ω = 1 exceeds 1.000 % (E_z energy fraction 0.25); refine the port face to h ≤ 1.0000e-2 (now 1.2479e0)",
+                "hybrid wave port 7 channel 1: estimated attenuation (α) error 7.000 % at ω = 1 exceeds 1.000 %; refine the port face to h ≤ 2.0000e-2 (now 1.2479e0)",
+                "hybrid wave port 7 channel 1: no refined (h/2) counterpart matched (or the refined lossy solve failed) at ω = 1; accuracy estimate unavailable",
+                "hybrid wave port 7 channel 0: estimated Z_PI error 8.33 % at ω = 1 exceeds 0.10 % (Z_PI = 46.000-0.100j Ω; conservative singular rate p = 1.00 (rate not observed)). Line impedances converge slowly (the conductor-edge field is singular): refine the port face about 83.3×, grading toward the conductor edges — edge cells ≤ 1.5181e-3 (now 1.2651e-1), largest cells ≤ 1.4975e-2 (now 1.2479e0). This estimate covers discretization only: a shielded line's impedance also depends on the shield box, which no refinement changes",
+                "hybrid wave port 7 channel 2: line-impedance accuracy estimate unavailable at ω = 1 (why not); the line impedance is reported without an error estimate",
+                "hybrid wave port 7 channel 2: the mode carries no net conductor current (from ω = 0.5: every conductor's current cancels to floating-point round-off) — a TE/TM waveguide mode of the port face, not a line mode — so Z_PI and Z_VI are undefined and no line impedance or line-impedance accuracy is reported for it. This is not a mesh problem; its modal S is still valid",
+                "hybrid wave port 7: at ω = 1 (3 frequencies) the multiplicity verification pass could not certify every copy of a repeated eigenvalue, even with twice the Krylov cap; a missed copy would be an unterminated channel the completeness guard cannot see. Raise max_krylov",
+                "hybrid wave port 7: the degenerate cluster of channels [0, 1] split into distinct modes at ω = 1; its subspace was tracked (smallest principal cosine 0.9000) and the channels assigned by largest overlap, so their identity inside the cluster may change here",
+                "hybrid wave port 7: channels [0, 1] form an exactly degenerate cluster at ω = 1 without a canonical basis (why); the solver's basis is used and kept across the sweep by subspace tracking, so S on these channels is in that (arbitrary but consistent) basis",
+            ]
+        );
+        check_report(&report, &warnings);
+    }
+
+    /// Per channel the worst `β` estimate is kept and only the first
+    /// unavailable one; a non-propagating channel is never above threshold;
+    /// the attenuation estimate is kept the same way, on a lossy face alone —
+    /// whatever `alpha_threshold` a real face is given.
+    #[test]
+    fn record_beta_keeps_the_worst_per_channel() {
+        let opts = PortAccuracyOpts {
+            threshold: 0.01,
+            alpha_threshold: Some(0.01),
+            ..Default::default()
+        };
+        let estimates = |estimate: f64, alpha_im: f64| {
+            vec![
+                Some(beta(estimate, alpha_im)),
+                Some(beta(estimate, alpha_im)),
+                None,
+            ]
+        };
+        let mut real = SweepAcc::new(0, 3);
+        let mut lossy = SweepAcc::new_lossy(0, 3);
+        for acc in [&mut real, &mut lossy] {
+            acc.record_beta(1.0, &opts, H, &estimates(0.05, 0.9), |c| c == 0);
+            acc.record_beta(2.0, &opts, H, &estimates(0.02, 0.8), |c| c == 0);
+        }
+        for acc in [&real, &lossy] {
+            assert!(matches!(
+                &acc.acc_warn[0],
+                Some(PortWarningKind::AccuracyAboveThreshold { omega, estimate, h, h_required, ez_energy_fraction, .. })
+                    if *omega == 1.0 && *estimate == 0.05 && *h == H
+                        && (*h_required - H * 0.2f64.sqrt()).abs() < 1e-12
+                        && *ez_energy_fraction == 0.25
+            ));
+            assert!(acc.acc_warn[1..].iter().all(Option::is_none));
+            assert!(acc.acc_unavail[..2].iter().all(Option::is_none));
+            assert!(matches!(
+                &acc.acc_unavail[2],
+                Some(PortWarningKind::AccuracyUnavailable {
+                    channel: 2,
+                    omega: 1.0
+                })
+            ));
+        }
+        assert!(real.alpha_warn.iter().all(Option::is_none));
+        assert!(matches!(
+            &lossy.alpha_warn[0],
+            Some(PortWarningKind::AttenuationAccuracyAboveThreshold { omega, estimate, threshold, h, h_required, .. })
+                if *omega == 2.0 && (*estimate - 0.2 / 0.75).abs() < 1e-12
+                    && *threshold == 0.01 && *h == H
+                    && (*h_required - H * (0.01f64 / (0.2 / 0.75)).powf(0.5)).abs() < 1e-12
+        ));
+        assert!(lossy.alpha_warn[1..].iter().all(Option::is_none));
+    }
+
+    /// The sweep's points, in input order, and nothing else, make the report.
+    #[test]
+    fn into_report_collects_every_visited_point() {
+        let point = |omega| HybridPortPointReport {
+            omega,
+            channels: Vec::new(),
+            n_propagating: 0,
+            termination_real: 0,
+            termination_pairs: 0,
+            multiplicity_certified: true,
+            multiplicity_retried: false,
+            repeated_copies: 0,
+            degenerate_clusters: 0,
+            floor_accepted: 0,
+        };
+        let mut acc = SweepAcc::new(3, 1);
+        acc.record_point(2, point(3.0));
+        acc.record_point(0, point(1.0));
+        acc.record_point(1, point(2.0));
+        let (report, warnings) = acc.into_report(0, 0, H, Vec::new());
+        assert!(warnings.is_empty());
+        assert_eq!(report.observed_rates, None);
+        let omegas: Vec<f64> = report.points.iter().map(|p| p.omega).collect();
+        assert_eq!(omegas, [1.0, 2.0, 3.0]);
     }
 }
