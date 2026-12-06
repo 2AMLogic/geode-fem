@@ -283,10 +283,11 @@ agreement at R2.5 may be partly fortuitous, and the optimized-geometry pair has 
 **Optimized geometry: not run.** The E4 dumps are committed under
 `benchmarks/patch_antenna_conformal/geometry/` (`L0_combined_64.json`, `L1_combined_64.json`; the headline
 manufacturable design is `rbD_L1_copper_38_sm45.json`; hashes are pinned in the index). They hold free-form
-outlines (32 outline, 4 corner and 2 feed DOFs). Harness v2 builds a Yee-aligned rectangle from
-`patch_w`, `patch_l` and `probe_inset`, so loading a dump needs a polygon-to-sheet loader and a
-re-verified harness. That is a harness change, which #1088 rules out, and the R5 run alone is about 18 h.
-Running it needs an operator ruling on a harness v3.
+outlines (32 outline, 4 corner and 2 feed DOFs); harness v3 loads them (`HARNESS_V3.md`, #1427). Its first
+live audit on the headline dump (#1428, Spot batch fleet) stops before stepping: the per-column Ey check
+reports the neighbouring column's sheet, a false alarm in the audit (#1895), and the harness refuses to
+step while the audit has errors. After that fix the solves need about 2 h (R2.5) and 15 h (R5) on 32 cores
+with 134 GiB, which no profile of the Spot batch fleet has. The host is an operator ruling in #1428.
 
 ## Spend and teardown
 
