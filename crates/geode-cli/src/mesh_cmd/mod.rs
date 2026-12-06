@@ -747,10 +747,10 @@ fn bare_spec(mesh_path: PathBuf, length_unit_m: f64, materials: Vec<MaterialSpec
     }
 }
 
-/// The driven starter spec: every slab's `eps_r`, PEC outer walls and
-/// conductors, one lumped port per layout port (explicit width /
-/// length), UPML absorbing regions if requested, a placeholder 1 GHz
-/// sweep to edit.
+/// The driven starter spec: every slab's `eps_r` and `conductivity_s_m`,
+/// PEC outer walls and conductors, one lumped port per layout port
+/// (explicit width / length), UPML absorbing regions if requested, a
+/// placeholder 1 GHz sweep to edit.
 fn starter_spec_driven(r: &ResolvedLayout, script: &GeoScript, mesh_path: PathBuf) -> ProblemSpec {
     let l = &r.layout;
     let name = |role: GroupRole| group_name(script, role);
@@ -786,7 +786,7 @@ fn starter_spec_driven(r: &ResolvedLayout, script: &GeoScript, mesh_path: PathBu
             dispersion: None,
             eps_r_diag: None,
             mu_r_diag: None,
-            conductivity_s_m: None,
+            conductivity_s_m: d.conductivity_s_m,
         })
         .collect();
     ProblemSpec {
@@ -1089,6 +1089,45 @@ mod tests {
         let spec = go(&layout);
         assert!(spec.boundary_conditions.leontovich.is_empty());
         assert_eq!(spec.boundary_conditions.pec.len(), 3);
+    }
+
+    /// A slab's `conductivity_s_m` (issue #1288) reaches the driven starter
+    /// spec's material; the capacitance and eigen starters have no
+    /// conduction term and leave it out, as they do the loss in `eps_r`.
+    #[test]
+    fn slab_conductivity_reaches_only_the_driven_starter_spec() {
+        let layout: Layout = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "length_unit_m": 1e-6,
+            "dielectrics": [
+                {"name": "substrate", "z_bottom": -10, "thickness": 10, "eps_r": [11.9, 0],
+                 "conductivity_s_m": 2.0},
+                {"name": "air", "z_bottom": 0, "thickness": 20}
+            ],
+            "conductors": [{"name": "metal", "z_bottom": 1, "polygons": [
+                {"name": "a", "outer": [[0,0],[10,0],[10,4],[0,4]]},
+                {"name": "b", "outer": [[0,6],[10,6],[10,10],[0,10]]}]}],
+            "ports": [{"name": "p1", "layer": "metal", "between": ["a", "b"]}],
+            "margin": 5,
+            "mesh": {"size_max": 5, "size_conductor": 1}
+        }))
+        .unwrap();
+        let spec = |analysis| {
+            let r = layout.clone().resolve_for(analysis).unwrap();
+            let script = geo::generate(&r, "test");
+            starter_spec(&r, &script, PathBuf::from("m.msh"))
+        };
+        let driven = spec(MeshAnalysis::Driven);
+        assert_eq!(driven.materials[0].conductivity_s_m, Some(2.0));
+        assert_eq!(driven.materials[1].conductivity_s_m, None);
+        for analysis in [MeshAnalysis::Capacitance, MeshAnalysis::Eigen] {
+            let s = spec(analysis);
+            assert!(
+                s.materials.iter().all(|m| m.conductivity_s_m.is_none()),
+                "{:?}",
+                analysis.name()
+            );
+        }
     }
 
     /// A periodic driven starter spec derives each Floquet port's medium
