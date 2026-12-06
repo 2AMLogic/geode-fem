@@ -73,6 +73,7 @@ pub struct UniformRefinement {
     /// Free refined nodes: a coarse node keeps its flag; an edge midpoint is
     /// free iff its coarse edge is free.
     pub free_node_mask: Vec<bool>,
+    coarse_edge_count: usize,
     /// Refined edge → up to three `(coarse edge, coefficient)` terms.
     prolong_t: Vec<[(usize, f64); 3]>,
 }
@@ -213,13 +214,23 @@ impl UniformRefinement {
             eps_r: eps_f,
             interior_edge_mask: interior_edge_mask_f,
             free_node_mask: free_node_mask_f,
+            coarse_edge_count: edges.len(),
             prolong_t,
         }
     }
 
     /// Prolong a coarse Whitney edge vector (coarse [`TriMesh::edges`]
     /// ordering) to the refined edge ordering (exact, nested spaces).
+    ///
+    /// # Panics
+    ///
+    /// Panics unless the input has one coefficient per coarse edge.
     pub fn prolong_edges(&self, coarse: &[f64]) -> Vec<f64> {
+        assert_eq!(
+            coarse.len(),
+            self.coarse_edge_count,
+            "coarse e_t must have one coefficient per coarse edge"
+        );
         self.prolong_t
             .iter()
             .map(|t| t.iter().map(|&(e, w)| w * coarse[e]).sum())
@@ -275,6 +286,10 @@ impl ModeAccuracy {
 /// of the nested prolongation (module docs). Returns, per coarse mode, the
 /// refined index and the overlap, or `None` when no refined mode reaches
 /// [`MATCH_MIN_OVERLAP`].
+///
+/// # Panics
+///
+/// Panics if a coarse transverse field or a refined mode has a non-P1 layout.
 pub fn match_refined_modes(
     refinement: &UniformRefinement,
     coarse: &[&HybridPortMode],
@@ -375,7 +390,7 @@ pub fn mode_accuracy_from_matches(
 ///
 /// # Panics
 ///
-/// Panics if `coarse.e_t` is shorter than the coarse edge count, if
+/// Panics if `coarse.e_t` does not have the coarse edge count, if
 /// `refined.e_t` does not have the refined edge count, or if the refined
 /// blocks fail to assemble.
 pub fn mode_local_indicator(
