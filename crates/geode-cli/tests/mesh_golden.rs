@@ -52,19 +52,14 @@ use geode_core::analytic::spiral::{SquareSpiral, mohan_current_sheet_l};
 mod cli_support;
 #[path = "support/gmsh.rs"]
 mod gmsh;
+#[path = "support/scratch.rs"]
+mod scratch_support;
 use cli_support::{geode, json, manifest_dir, ok_status};
 use gmsh::gmsh_or_skip;
+use scratch_support::Scratch;
 
 fn fixtures() -> PathBuf {
     manifest_dir().join("tests/fixtures")
-}
-
-/// Fresh scratch dir for one test.
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("mesh_golden-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
 }
 
 fn assert_error(out: &Output, code: &str) -> String {
@@ -112,7 +107,7 @@ fn s(p: &Path) -> &str {
 
 #[test]
 fn missing_gmsh_is_a_clear_actionable_error() {
-    let dir = scratch("missing-gmsh");
+    let dir = Scratch::new("geode-mesh-", "missing-gmsh");
     let layout = dir.join("layout.json");
     write_json(&layout, &tiny_layout());
     let mesh = dir.join("m.msh");
@@ -154,7 +149,7 @@ fn missing_gmsh_is_a_clear_actionable_error() {
 #[test]
 fn hung_gmsh_times_out_with_gmsh_failed() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = scratch("gmsh-timeout");
+    let dir = Scratch::new_in("geode-mesh-", "gmsh-timeout", env!("CARGO_TARGET_TMPDIR"));
     let layout = dir.join("layout.json");
     write_json(&layout, &tiny_layout());
     let mesh = dir.join("m.msh");
@@ -188,7 +183,7 @@ fn hung_gmsh_times_out_with_gmsh_failed() {
 
 #[test]
 fn invalid_layouts_fail_before_gmsh_with_codes() {
-    let dir = scratch("invalid");
+    let dir = Scratch::new("geode-mesh-", "invalid");
     let bogus = dir.join("no-such-gmsh");
     let run = |name: &str, edit: &dyn Fn(&mut serde_json::Value)| {
         let mut v = tiny_layout();
@@ -247,7 +242,7 @@ fn invalid_layouts_fail_before_gmsh_with_codes() {
 #[cfg(unix)]
 fn geo_script_of(layout: &Path, analysis: &str, tag: &str) -> String {
     use std::os::unix::fs::PermissionsExt;
-    let dir = scratch(tag);
+    let dir = Scratch::new_in("geode-mesh-", tag, env!("CARGO_TARGET_TMPDIR"));
     let mesh = dir.join("m.msh");
     let stub = dir.join("fake-gmsh");
     std::fs::write(
@@ -351,7 +346,7 @@ fn octagon_ring_with_hole_meshes_and_tags_by_footprint() {
     if !gmsh_or_skip("octagon_ring_with_hole_meshes_and_tags_by_footprint") {
         return;
     }
-    let dir = scratch("hole45");
+    let dir = Scratch::new("geode-mesh-", "hole45");
     let (mesh, spec) = (dir.join("h.msh"), dir.join("h.spec.json"));
     let report = ok_status(
         &geode(&[
@@ -409,7 +404,7 @@ fn edge_radius_emits_arcs_and_rejects_oversized_radius() {
     assert_eq!(geo.matches("Circle(").count(), 4, "{geo}");
     assert!(geo.contains("Plane Surface(s_c1_0)"), "{geo}");
 
-    let dir = scratch("rounded-too-big");
+    let dir = Scratch::new("geode-mesh-", "rounded-too-big");
     let mut layout: serde_json::Value = serde_json::from_slice(
         &std::fs::read(fixtures().join("mesh_rounded_plate.layout.json")).unwrap(),
     )
@@ -444,7 +439,7 @@ fn rounded_plate_meshes_with_the_exact_rounded_area() {
     if !gmsh_or_skip("rounded_plate_meshes_with_the_exact_rounded_area") {
         return;
     }
-    let dir = scratch("rounded-plate");
+    let dir = Scratch::new("geode-mesh-", "rounded-plate");
     let mesh = dir.join("r.msh");
     ok_status(
         &geode(&[
@@ -474,7 +469,7 @@ fn via_stack_on_one_net_meshes_as_one_conductor_group() {
     if !gmsh_or_skip("via_stack_on_one_net_meshes_as_one_conductor_group") {
         return;
     }
-    let dir = scratch("viastack");
+    let dir = Scratch::new("geode-mesh-", "viastack");
     let (mesh, spec) = (dir.join("v.msh"), dir.join("v.spec.json"));
     let report = ok_status(
         &geode(&[
@@ -520,7 +515,7 @@ fn tiny_upml_layout_meshes_checks_and_drives_unedited() {
     if !gmsh_or_skip("tiny_upml_layout_meshes_checks_and_drives_unedited") {
         return;
     }
-    let dir = scratch("tiny");
+    let dir = Scratch::new("geode-mesh-", "tiny");
     let layout = dir.join("layout.json");
     write_json(&layout, &tiny_layout());
     let (mesh, spec) = (dir.join("tiny.msh"), dir.join("tiny.spec.json"));
@@ -637,7 +632,7 @@ fn thick_conductors_are_hollow_without_interface_faces() {
     if !gmsh_or_skip("thick_conductors_are_hollow_without_interface_faces") {
         return;
     }
-    let dir = scratch("hollow");
+    let dir = Scratch::new("geode-mesh-", "hollow");
     let layout = dir.join("layout.json");
     write_json(&layout, &hollow_layout());
     let mesh = dir.join("hollow.msh");
@@ -813,7 +808,7 @@ fn sheet_pierced_by_thick_via_is_cut_and_drives_with_leontovich() {
     if !gmsh_or_skip("sheet_pierced_by_thick_via_is_cut_and_drives_with_leontovich") {
         return;
     }
-    let dir = scratch("pierced");
+    let dir = Scratch::new("geode-mesh-", "pierced");
     let pads = serde_json::json!([
         {"name": "a", "outer": rect_json(0.0, 0.0, 10.0, 4.0)},
         {"name": "b", "outer": rect_json(0.0, 6.0, 10.0, 10.0)}
@@ -995,8 +990,8 @@ fn leontovich_variant_of(spec: &Path, out: &Path, expect: &[&str]) {
 }
 
 /// Mesh a spiral layout fixture; return (report, spec path, dir).
-fn mesh_spiral(fixture: &str, tag: &str) -> (serde_json::Value, PathBuf, PathBuf) {
-    let dir = scratch(tag);
+fn mesh_spiral(fixture: &str, tag: &str) -> (serde_json::Value, PathBuf, Scratch) {
+    let dir = Scratch::new("geode-mesh-", tag);
     let (mesh, spec) = (dir.join("spiral.msh"), dir.join("spiral.spec.json"));
     let report = ok_status(
         &geode(&[
@@ -1240,7 +1235,7 @@ fn gds_script_emits_a_layout_geode_mesh_accepts() {
     }
     let root = manifest_dir().join("../..");
     let gds = fixtures().join("gds");
-    let dir = scratch("gds-script");
+    let dir = Scratch::new("geode-mesh-", "gds-script");
     let layout = dir.join("layout.json");
     let run = Command::new("klayout")
         .args(["-b", "-r"])
@@ -1317,7 +1312,7 @@ fn ihp_inductor_flow_records_the_dof_and_never_passes_a_failed_step() {
         );
         return;
     }
-    let dir = scratch("ihp-flow");
+    let dir = Scratch::new_in("geode-mesh-", "ihp-flow", env!("CARGO_TARGET_TMPDIR"));
     let stub = |name: &str, body: &str| {
         let path = dir.join(name);
         std::fs::write(&path, format!("#!/usr/bin/env python3\n{body}")).unwrap();
@@ -1529,7 +1524,7 @@ fn periodic_layouts_mesh_and_check_with_declared_translations() {
     ];
     for (axes, expect) in cases {
         let tag = format!("periodic-{}", axes.join(""));
-        let dir = scratch(&tag);
+        let dir = Scratch::new("geode-mesh-", &tag);
         let layout = dir.join("layout.json");
         write_json(&layout, &periodic_layout(axes));
         let (mesh, spec) = (dir.join("p.msh"), dir.join("p.spec.json"));
