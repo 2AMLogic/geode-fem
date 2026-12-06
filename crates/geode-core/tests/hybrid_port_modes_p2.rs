@@ -133,7 +133,10 @@ fn p1_apis_reject_quadratic_modes() {
         &refinement.interior_edge_mask,
         &refinement.free_node_mask,
         k0,
-        &HybridPortOpts::default(),
+        &HybridPortOpts {
+            n_evanescent: 0,
+            ..Default::default()
+        },
     )
     .unwrap();
     assert!(
