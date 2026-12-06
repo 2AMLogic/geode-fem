@@ -1475,13 +1475,31 @@ pub fn lossy_pairing_vector(d: &SparseColMat<usize, f64>, mode: &LossyHybridMode
 ///
 /// # Panics
 ///
-/// Panics unless both modes and `d` share a layout.
+/// Panics unless both modes, `m1` and `d` share a layout.
 pub fn lossy_pairing(
     m1: &SparseColMat<usize, f64>,
     d: &SparseColMat<usize, f64>,
     m: &LossyHybridMode,
     n: &LossyHybridMode,
 ) -> c64 {
+    // `dot_u` zips, so any layout mismatch below would silently truncate.
+    assert_eq!(
+        m.e_t.len(),
+        d.nrows(),
+        "lossy_pairing: the left mode's ẽ_t and the gradient must share a transverse layout"
+    );
+    assert_eq!(
+        m.e_z.len(),
+        d.ncols(),
+        "lossy_pairing: the left mode's ẽ_z and the gradient must share a longitudinal layout"
+    );
+    assert!(
+        m1.nrows() == d.nrows() && m1.ncols() == d.nrows(),
+        "lossy_pairing: the transverse mass must be {0}×{0} like the gradient's rows, got {1}×{2}",
+        d.nrows(),
+        m1.nrows(),
+        m1.ncols()
+    );
     let w = lossy_pairing_vector(d, n);
     let mut m1w = vec![ZERO; w.len()];
     rmatvec(m1.as_ref(), &w, &mut m1w);

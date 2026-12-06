@@ -230,7 +230,14 @@ fn first_order_alpha_matches_the_lossy_solve() {
         {
             let dbs = first_order_beta_sq_shift(&face.mesh, m0, &delta, k0);
             let alpha_pert = -(dbs / (2.0 * m0.beta)).im;
-            let rel = (m1.alpha() - alpha_pert).abs() / alpha_pert;
+            // Passive fixtures: positive reference attenuation, magnitude
+            // denominator, so a sign reversal cannot pass.
+            assert!(
+                m1.alpha() > 0.0,
+                "passive fixture: α must be positive, got {}",
+                m1.alpha()
+            );
+            let rel = (m1.alpha() - alpha_pert).abs() / m1.alpha().abs();
             println!(
                 "ε {eps} k0 {k0}: β₀ = {:.6} α (lossy solve) = {:.6e} α (first order) = \
                  {alpha_pert:.6e} rel {rel:.2e}; Re δβ² = {:.2e}",

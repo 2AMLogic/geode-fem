@@ -32,12 +32,13 @@ use geode_core::analytic::loaded_guide::{LsFamily, SlabLoadedGuide};
 use geode_core::analytic::lossy_port_modes::{
     LossyHybridMode, LossyHybridModeSet, LossyHybridPencil, LossyRefinement,
     assemble_lossy_hybrid_pencil_p2, first_order_beta_sq_shift, first_order_beta_sq_shift_p2,
-    lossy_mode_accuracy, lossy_pairing, lossy_pairing_vector, solve_lossy_hybrid_port_modes_p2,
+    lossy_mode_accuracy, lossy_pairing, lossy_pairing_vector, solve_lossy_hybrid_port_modes,
+    solve_lossy_hybrid_port_modes_p2,
 };
 use geode_core::analytic::port_modes::{
     HybridPecMasks, HybridPecMasksP2, HybridPortModeSet, HybridPortOpts, NULL_BETA_SQ_TOL,
-    NULL_TRANSVERSE_TOL, PAIR_DEGENERATE_TOL, assemble_hybrid_blocks_p2, discrete_gradient,
-    discrete_gradient_p2, n_dof_2d_p2_lagrange, solve_hybrid_port_modes_p2,
+    NULL_TRANSVERSE_TOL, PAIR_DEGENERATE_TOL, assemble_hybrid_blocks, assemble_hybrid_blocks_p2,
+    discrete_gradient, discrete_gradient_p2, n_dof_2d_p2_lagrange, solve_hybrid_port_modes_p2,
 };
 use geode_core::analytic::waveguide::{TriMesh, n_dof_2d_nedelec2, rect_tri_mesh};
 use geode_core::eigen::complex::{ComplexEigenSolver, FaerComplexEigensolver};
@@ -371,7 +372,15 @@ fn p2_first_order_alpha_matches_the_lossy_solve() {
         {
             let dbs = first_order_beta_sq_shift_p2(&face.mesh, m0, &delta, k0);
             let alpha_pert = -(dbs / (2.0 * m0.beta)).im;
-            let rel = (m1.alpha() - alpha_pert).abs() / alpha_pert;
+            // Passive fixtures: the reference attenuation is positive, so a
+            // sign reversal of the first-order shift cannot hide in a signed
+            // denominator.
+            assert!(
+                m1.alpha() > 0.0,
+                "passive fixture: the lossy-solve α must be positive, got {}",
+                m1.alpha()
+            );
+            let rel = (m1.alpha() - alpha_pert).abs() / m1.alpha().abs();
             println!(
                 "ε {eps} k0 {k0}: β₀ = {:.6} α (lossy solve) = {:.6e} α (first order) = \
                  {alpha_pert:.6e} rel {rel:.2e}; Re δβ² = {:.2e}",
@@ -834,6 +843,44 @@ fn p2_lossy_modes_keep_the_window_classifier_and_pairing_contract() {
     refuses("lossy_mode_accuracy", &|| {
         lossy_mode_accuracy(&refinement, &[md], &set, None);
     });
+    // `lossy_pairing` checks both mode layouts and the mass against the
+    // gradient: mixed p=1 / p=2 operands must refuse, left operand and mass
+    // included (a `zip` would otherwise truncate to a finite wrong value).
+    let eps_re: Vec<f64> = face.eps(slab).iter().map(|e| e.re).collect();
+    let blocks1 = assemble_hybrid_blocks(mesh, &eps_re).unwrap();
+    let blocks2 = assemble_hybrid_blocks_p2(mesh, &eps_re).unwrap();
+    let (d1, d2) = (discrete_gradient(mesh), discrete_gradient_p2(mesh));
+    let set1 = solve_lossy_hybrid_port_modes(
+        mesh,
+        &face.eps(slab),
+        &masks1.interior_edge_mask,
+        &masks1.free_node_mask,
+        k0,
+        &HybridPortOpts::default(),
+    )
+    .unwrap();
+    let p1 = &set1.modes[0];
+    // Matched layouts still work.
+    assert!(lossy_pairing(&blocks1.m1, &d1, p1, p1).norm().is_finite());
+    assert!(lossy_pairing(&blocks2.m1, &d2, md, md).norm().is_finite());
+    refuses(
+        "lossy_pairing, p=2 left mode with p=1 gradient/mass/right",
+        &|| {
+            lossy_pairing(&blocks1.m1, &d1, md, p1);
+        },
+    );
+    refuses(
+        "lossy_pairing, p=1 left mode with p=2 gradient/mass/right",
+        &|| {
+            lossy_pairing(&blocks2.m1, &d2, p1, md);
+        },
+    );
+    refuses(
+        "lossy_pairing, p=1 mass with p=2 modes and gradient",
+        &|| {
+            lossy_pairing(&blocks1.m1, &d2, md, md);
+        },
+    );
     println!(
         "p=2 lossy contract: {} modes; zᵀBz = β² to {worst_norm:.1e}, β² = β·β to {worst_branch:.1e}; \
          worst |x_mᵀBx_n|/√|N_mN_n| = {worst_orth:.2e}; pairing identity residual {worst_pair:.2e}; \
