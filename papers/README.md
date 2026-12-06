@@ -121,13 +121,13 @@ python3 <2am>/infra/aws/repo-script-submit.py --tarball /tmp/papers.tar.gz \
 The script runs from the repository root, where the job puts it, and prints
 one line per step to the job log:
 
-- `TOOLCHAIN`: the pdflatex, bibtex and LaTeX versions. TeX Live goes into
+- `TOOLCHAIN`: the pdflatex, bibtex and LaTeX versions. TeX Live goes into a fresh subdirectory of
   `TEXLIVE_DIR` (default `/var/tmp/texlive`) when `pdflatex` or `bibtex` is
   missing, trying the mirrors in `TEXLIVE_MIRRORS` in turn.
 - `CONTROL_SAME` or `CONTROL_DIFF` for each `--control <published-dir>`: the
   dir is rebuilt in a scratch copy and compared with its committed
   `main.pdf`. `CONTROL_SAME` means the same page count and every rendered
-  page identical (`pdftoppm` at 100 dpi). The line also says whether the
+  RGB page identical (`pdftoppm` at 100 dpi). The line also says whether the
   extracted text and the BibTeX output match, which they need not, because
   the LaTeX kernel's glyph-to-Unicode tables change between releases. A
   control that differs is reported, not failed. The rebuilt copy is kept
@@ -148,7 +148,7 @@ copy is right when the two are byte-identical.
 Validation record (2026-12-06, #1231; heavy image `ami-08688417b66e0c74d`, a
 Spot `m7i.4xlarge`; job `rs-20261206T074702Z-a4f4f137`). TeX Live 2026 with
 cm-super installed in about a minute. The published `.13`, `.23` and `.24`
-sources rebuilt to pages that render identically to the committed PDFs, and
+sources rebuilt to pages that matched the committed PDFs in grayscale at 100 dpi, and
 BibTeX reproduced their `main.bbl` byte for byte. The three controls, the
 three builds and the full motor `verify.py` all fit in the job's 102 s of
 script wall time. The extracted text of the rebuilt v1 pages differs from
