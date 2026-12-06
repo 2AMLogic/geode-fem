@@ -235,7 +235,10 @@ GENERATED = (
 def clear_previous_attempt(out):
     for name in GENERATED:
         (out / name).unlink(missing_ok=True)
-    shutil.rmtree(out / "logs", ignore_errors=True)
+    # Only the `<step>.log` files the flow writes; anything else a user
+    # keeps under `logs/` is not ours to delete.
+    for log in (out / "logs").glob("*.log"):
+        log.unlink(missing_ok=True)
 
 
 def main(argv=None):
@@ -273,12 +276,17 @@ def main(argv=None):
             [args.klayout, "-b", "-r", CONVERTER, "-rd", f"gds={gds}", "-rd", f"cell={args.cell}",
              "-rd", f"layermap={args.layermap}", "-rd", f"out={layout}"],
         )
+        # The converter looks the cell up by exact name and writes nothing
+        # (KLayout still exits 0) when it is absent; `layout.json` was
+        # cleared at the start, so its presence means this run converted
+        # `args.cell`. The free-text `description` is not evidence: a layer
+        # map template may override it.
+        if not layout.is_file():
+            raise Fail(f"conversion wrote no {layout}: cell {args.cell} not found in {gds}; see {flow.logs / 'convert.log'}")
         doc = json.loads(layout.read_text())
         conductors = [c["name"] for c in doc["conductors"]]
-        # The converter writes "<cell> flattened from <gds> by ..."; compare
-        # the whole cell name, not a substring of the description.
-        if (doc.get("description") or "").split(" flattened from ", 1)[0] != args.cell or not conductors:
-            raise Fail(f"{layout} does not describe cell {args.cell} with conductors: {conductors}")
+        if not conductors:
+            raise Fail(f"{layout} has no conductors for cell {args.cell}")
         flow.run(
             "mesh",
             [geode, "mesh", layout, "--stackup", args.stackup, "--analysis", args.analysis,

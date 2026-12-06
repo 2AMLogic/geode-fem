@@ -98,6 +98,26 @@ class RunFlow(unittest.TestCase):
         p = self.run_flow(5, cell=cell[:-1])
         self.assertNotEqual(p.returncode, 0)
 
+    def test_unrelated_logs_survive_and_custom_description_works(self):
+        cell = self.cell_name()
+        self.assertEqual(self.run_flow(9, cell=cell).returncode, 0)
+        keep = self.out / "logs" / "manual" / "measurement.csv"
+        keep.parent.mkdir(parents=True)
+        keep.write_text("1,2\n")
+        # A failing run (missing cell) clears the old DOF but not the CSV.
+        self.assertNotEqual(self.run_flow(9, cell=cell + "Missing").returncode, 0)
+        self.assertTrue(keep.exists())
+        self.assertFalse((self.out / "dof.txt").exists())
+        # A layer map whose template sets its own description still converts.
+        lm = json.loads(LAYERMAP.read_text())
+        lm.setdefault("template", {})["description"] = "custom description"
+        custom = self.tmp / "custom.layermap"
+        custom.write_text(json.dumps(lm))
+        p = self.run_flow(9, "--layermap", str(custom), cell=cell)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.summary()["status"], "ok")
+        self.assertTrue(keep.exists())
+
     def cell_name(self):
         script = self.tmp / "cells.py"
         script.write_text(
