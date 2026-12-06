@@ -164,7 +164,6 @@ pub enum PortMarkingError {
 /// modes of a face and the faces of the level.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PortMarks {
-    threshold: f64,
     theta: f64,
     /// Tets to refine: the owners of the selected face triangles, ascending,
     /// each once.
@@ -174,48 +173,48 @@ pub struct PortMarks {
 }
 
 impl PortMarks {
-    /// An empty mark set driven by a relative `β` `threshold` and the loop's
-    /// Dörfler fraction `theta ∈ (0, 1]`.
+    /// An empty mark set using the loop's Dörfler fraction `theta ∈ (0, 1]`.
     ///
     /// # Errors
     ///
-    /// [`PortMarkingError::InvalidTheta`] or
-    /// [`PortMarkingError::InvalidThreshold`].
-    pub fn new(threshold: f64, theta: f64) -> Result<Self, PortMarkingError> {
+    /// [`PortMarkingError::InvalidTheta`] when the fraction is outside this range.
+    pub fn new(theta: f64) -> Result<Self, PortMarkingError> {
         if !(theta.is_finite() && theta > 0.0 && theta <= 1.0) {
             return Err(PortMarkingError::InvalidTheta(theta));
         }
-        if !(threshold.is_finite() && threshold > 0.0) {
-            return Err(PortMarkingError::InvalidThreshold(threshold));
-        }
         Ok(Self {
-            threshold,
             theta,
             tets: Vec::new(),
             modes: Vec::new(),
         })
     }
 
-    /// Mark from one port face: `owners` are the tets behind it and `modes`
-    /// its modes, in the order the caller tracks them. Every mode's outcome
+    /// Apply this port's relative β error threshold to its face.
+    /// `owners` gives the tet behind each triangle, and `modes` lists the
+    /// modes in the order the caller tracks them. Every mode's outcome
     /// is appended to [`Self::modes`], and the owners of its marked
     /// triangles to [`Self::tets`]. On an error nothing is marked: the face
     /// leaves `self` as it was.
     ///
     /// # Errors
     ///
+    /// [`PortMarkingError::InvalidThreshold`] unless the threshold is finite and positive.
     /// [`PortMarkingError::IndicatorLength`] when an over-threshold mode's
     /// indicator does not have one entry per face triangle.
     pub fn mark_face(
         &mut self,
         owners: &PortFaceOwners,
+        threshold: f64,
         modes: &[ModeMarkInput<'_>],
     ) -> Result<(), PortMarkingError> {
+        if !(threshold.is_finite() && threshold > 0.0) {
+            return Err(PortMarkingError::InvalidThreshold(threshold));
+        }
         let markings = modes
             .iter()
             .enumerate()
             .map(|(m, mode)| {
-                mode_marking(mode, self.threshold, self.theta, owners.n_tris()).map_err(|n| {
+                mode_marking(mode, threshold, self.theta, owners.n_tris()).map_err(|n| {
                     PortMarkingError::IndicatorLength {
                         mode: m,
                         n,
@@ -362,9 +361,9 @@ mod tests {
     #[test]
     fn over_threshold_mode_marks_the_doerfler_set_and_its_owners() {
         let eta = [1.0, 4.0, 0.5, 4.0];
-        let mut marks = PortMarks::new(0.005, 0.5).unwrap();
+        let mut marks = PortMarks::new(0.5).unwrap();
         marks
-            .mark_face(&owners(), &[matched(&accuracy(0.05), &eta)])
+            .mark_face(&owners(), 0.005, &[matched(&accuracy(0.05), &eta)])
             .unwrap();
         assert_eq!(
             marks.modes,
@@ -376,9 +375,9 @@ mod tests {
         assert_eq!(marks.tets, [0, 1], "triangles 1 and 3 are owned by 0 and 1");
         assert!(!marks.is_empty());
 
-        let mut marks = PortMarks::new(0.005, 0.5).unwrap();
+        let mut marks = PortMarks::new(0.5).unwrap();
         marks
-            .mark_face(&owners(), &[matched(&accuracy(0.05), &[0.0; 4])])
+            .mark_face(&owners(), 0.005, &[matched(&accuracy(0.05), &[0.0; 4])])
             .unwrap();
         assert_eq!(
             marks.modes,
@@ -396,10 +395,11 @@ mod tests {
     #[test]
     fn owners_are_listed_once_across_modes_and_faces() {
         let (eta_a, eta_b) = ([4.0, 1.0, 1.0, 0.0], [4.0, 0.0, 0.0, 4.0]);
-        let mut marks = PortMarks::new(0.005, 0.5).unwrap();
+        let mut marks = PortMarks::new(0.5).unwrap();
         marks
             .mark_face(
                 &owners(),
+                0.005,
                 &[
                     matched(&accuracy(0.05), &eta_a),
                     matched(&accuracy(0.05), &eta_b),
@@ -412,6 +412,7 @@ mod tests {
         marks
             .mark_face(
                 &owners(),
+                0.005,
                 &[
                     matched(&accuracy(0.05), &eta_a),
                     matched(&accuracy(0.05), &eta_b),
@@ -419,7 +420,7 @@ mod tests {
             )
             .unwrap();
         marks
-            .mark_face(&far, &[matched(&accuracy(0.05), &[1.0, 1.0])])
+            .mark_face(&far, 0.005, &[matched(&accuracy(0.05), &[1.0, 1.0])])
             .unwrap();
         assert_eq!(marks.tets, [0, 1]);
         assert_eq!(marks.modes.len(), 5);
@@ -438,10 +439,11 @@ mod tests {
     #[test]
     fn threshold_gates_marking_and_a_missing_estimate_is_not_a_zero() {
         let eta = [4.0, 1.0, 1.0, 0.0];
-        let mut marks = PortMarks::new(0.005, 0.5).unwrap();
+        let mut marks = PortMarks::new(0.5).unwrap();
         marks
             .mark_face(
                 &owners(),
+                0.005,
                 &[
                     matched(&accuracy(0.01), &eta),
                     matched(&accuracy(0.005), &eta),
@@ -469,8 +471,8 @@ mod tests {
             accuracy: None,
             eta_t: &[],
         };
-        let mut marks = PortMarks::new(1e-12, 0.5).unwrap();
-        marks.mark_face(&owners(), &[missing]).unwrap();
+        let mut marks = PortMarks::new(0.5).unwrap();
+        marks.mark_face(&owners(), 1e-12, &[missing]).unwrap();
         assert_eq!(marks.modes, vec![ModeMarking::NoEstimate]);
         assert!(marks.is_empty());
 
@@ -481,19 +483,44 @@ mod tests {
                 accuracy: acc.as_ref(),
                 eta_t: &[],
             };
-            let mut marks = PortMarks::new(0.005, 0.5).unwrap();
-            marks.mark_face(&owners(), &[evanescent]).unwrap();
+            let mut marks = PortMarks::new(0.5).unwrap();
+            marks.mark_face(&owners(), 0.005, &[evanescent]).unwrap();
             assert_eq!(marks.modes, vec![ModeMarking::Evanescent { estimate }]);
             assert!(marks.is_empty());
         }
     }
 
     #[test]
+    fn each_face_uses_its_own_threshold() {
+        let mesh = two_tets();
+        let first = PortFaceOwners::new(&mesh, &[[0, 1, 2]]).unwrap();
+        let second = PortFaceOwners::new(&mesh, &[[1, 2, 4]]).unwrap();
+        let estimate = 0.0075;
+        let acc = accuracy(estimate);
+        let modes = [matched(&acc, &[1.0])];
+        let mut marks = PortMarks::new(0.5).unwrap();
+        marks.mark_face(&first, 0.005, &modes).unwrap();
+        marks.mark_face(&second, 0.01, &modes).unwrap();
+        assert_eq!(
+            marks.modes,
+            [
+                ModeMarking::AboveThreshold {
+                    estimate,
+                    tris: vec![0]
+                },
+                ModeMarking::WithinThreshold { estimate },
+            ]
+        );
+        assert_eq!(marks.tets, [0]);
+    }
+
+    #[test]
     fn a_misfit_indicator_leaves_the_marks_untouched() {
-        let mut marks = PortMarks::new(0.005, 0.5).unwrap();
+        let mut marks = PortMarks::new(0.5).unwrap();
         let err = marks
             .mark_face(
                 &owners(),
+                0.005,
                 &[
                     matched(&accuracy(0.001), &[]),
                     matched(&accuracy(0.05), &[1.0, 4.0]),
@@ -518,16 +545,22 @@ mod tests {
     fn invalid_options_are_rejected() {
         for theta in [0.0, -0.5, 1.5, f64::NAN, f64::INFINITY] {
             assert!(matches!(
-                PortMarks::new(0.005, theta),
+                PortMarks::new(theta),
                 Err(PortMarkingError::InvalidTheta(t)) if t == theta || t.is_nan()
             ));
         }
+        let mut marks = PortMarks::new(1.0).unwrap();
+        let owners = owners();
+        let acc = accuracy(0.05);
+        let modes = [matched(&acc, &[4.0, 1.0, 1.0, 0.0])];
+        marks.mark_face(&owners, f64::MIN_POSITIVE, &modes).unwrap();
+        let before = marks.clone();
         for threshold in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             assert!(matches!(
-                PortMarks::new(threshold, 0.5),
+                marks.mark_face(&owners, threshold, &modes),
                 Err(PortMarkingError::InvalidThreshold(t)) if t == threshold || t.is_nan()
             ));
+            assert_eq!(marks, before);
         }
-        assert!(PortMarks::new(f64::MIN_POSITIVE, 1.0).is_ok());
     }
 }

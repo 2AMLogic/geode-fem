@@ -458,8 +458,10 @@ fn over_threshold_mode_marks_the_tets_behind_its_indicator_bulk() {
         100.0 * carried(eta, &bulk) / total
     );
 
-    let mut marks = PortMarks::new(DEFAULT_ACCURACY_THRESHOLD, theta).unwrap();
-    marks.mark_face(&f.owners, &[f.input(m)]).unwrap();
+    let mut marks = PortMarks::new(theta).unwrap();
+    marks
+        .mark_face(&f.owners, DEFAULT_ACCURACY_THRESHOLD, &[f.input(m)])
+        .unwrap();
     assert_eq!(
         marks.modes,
         vec![ModeMarking::AboveThreshold {
@@ -494,8 +496,10 @@ fn at_or_below_threshold_marks_nothing() {
     let f = marking_face();
     let (m, acc) = f.quasi_tem();
     for threshold in [acc.estimate, 2.0 * acc.estimate] {
-        let mut marks = PortMarks::new(threshold, 0.5).unwrap();
-        marks.mark_face(&f.owners, &[f.input(m)]).unwrap();
+        let mut marks = PortMarks::new(0.5).unwrap();
+        marks
+            .mark_face(&f.owners, threshold, &[f.input(m)])
+            .unwrap();
         assert_eq!(
             marks.modes,
             vec![ModeMarking::WithinThreshold {
@@ -535,11 +539,12 @@ fn missing_mode_match_is_not_a_measured_zero_error() {
     println!("measured zero error: estimate {:.3e}", zero.estimate);
     assert!(zero.estimate < 1e-9, "measured estimate {}", zero.estimate);
 
-    let mut marks = PortMarks::new(DEFAULT_ACCURACY_THRESHOLD, 0.5).unwrap();
+    let mut marks = PortMarks::new(0.5).unwrap();
     for accuracy in [missed[0].as_ref(), Some(&zero)] {
         marks
             .mark_face(
                 &f.owners,
+                DEFAULT_ACCURACY_THRESHOLD,
                 &[ModeMarkInput {
                     propagating: true,
                     accuracy,
@@ -584,8 +589,8 @@ fn evanescent_modes_never_drive_marking() {
     println!("threshold {threshold:.3e} under every estimate {estimates:?}");
 
     let inputs: Vec<ModeMarkInput<'_>> = (0..n).map(|m| f.input(m)).collect();
-    let mut marks = PortMarks::new(threshold, 0.5).unwrap();
-    marks.mark_face(&f.owners, &inputs).unwrap();
+    let mut marks = PortMarks::new(0.5).unwrap();
+    marks.mark_face(&f.owners, threshold, &inputs).unwrap();
     let ModeMarking::AboveThreshold { tris, .. } = &marks.modes[m] else {
         panic!("the quasi-TEM mode must be marked: {:?}", marks.modes[m])
     };
@@ -609,11 +614,17 @@ fn marks_accumulate_across_faces_and_modes_each_tet_once() {
     let (m, _) = f.quasi_tem();
     let bulk = dorfler_mark(&f.eta[m], 0.5, None);
 
-    let mut marks = PortMarks::new(DEFAULT_ACCURACY_THRESHOLD, 0.5).unwrap();
+    let mut marks = PortMarks::new(0.5).unwrap();
     marks
-        .mark_face(&f.owners, &[f.input(m), f.input(m)])
+        .mark_face(
+            &f.owners,
+            DEFAULT_ACCURACY_THRESHOLD,
+            &[f.input(m), f.input(m)],
+        )
         .unwrap();
-    marks.mark_face(&owners_out, &[f.input(m)]).unwrap();
+    marks
+        .mark_face(&owners_out, DEFAULT_ACCURACY_THRESHOLD, &[f.input(m)])
+        .unwrap();
 
     assert_eq!(marks.modes.len(), 3);
     let mut expected = owners_by_search(&f.tagged.mesh, &faces_in, &bulk);
