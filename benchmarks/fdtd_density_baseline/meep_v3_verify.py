@@ -13,7 +13,9 @@ Python, and the parity check compares it with the *committed* v2 records.
   records ``c_bent_R2.5``, ``c_bent_R5`` and ``c_flat_R2.5``: same columns, plane
   indices, metal rows, port, substrate, so Meep receives the same Yee-grid
   conductors and the same grid audit as in those runs. Every patch column has
-  the same rows [ja, jb].
+  the same rows [ja, jb]. At its left boundary, Ey sees the union of both
+  same-plane sheets (half-open row spans). Beyond the metal it sees FR-4
+  beside a taller substrate on the left, or the open face otherwise.
 * Optimized outline (``moved``, port from the dump): a golden digest of the
   layout at R2.5 and R5; an independent point-in-polygon rasterization of every
   patch column (rows ja + 1 .. jb - 1 inside the outline, rows ja - 1 and jb + 1

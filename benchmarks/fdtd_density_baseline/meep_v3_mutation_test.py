@@ -5,7 +5,9 @@ Copies the files the verifier reads into a temporary directory, corrupts one of
 them (the committed v1/v2 harness, the dump, a v2 record the parity check
 compares with, or the v3 loader itself: rounding, feed position, chart frame,
 scanline rule, contiguity and substrate guards), and runs the verifier there.
-Exit status 0 means every mutation was caught. Standard library only.
+Exit status 0 means every mutation was caught. The default checks use the
+standard library. Pass --live with a Meep-enabled Python to also mutate the
+constructed sheets and riser and sample them with the real grid audit.
 
     python3 benchmarks/fdtd_density_baseline/meep_v3_mutation_test.py
 """
@@ -75,6 +77,42 @@ CASES = {
  'v2 record port moved (parity reference)': lambda: jedit(REC, lambda d: d['layout'].__setitem__('port_rows', [18, 21])),
 }
 
+
+def live_sheet_mutations():
+    # At i=-43 the left sheet supplies the outermost row of the shared edge.
+    sheet = '        z = (k + offset) * dx'
+    cases = [
+        ('unmutated', None, None, None),
+        ('one row short', sheet, '        ja += (i1 == -43)\n' + sheet, 'patch Ey rows of column -43 '),
+        ('one row long', sheet, '        ja -= (i1 == -43)\n' + sheet, 'patch Ey rows of column -43 '),
+        ('missing riser', 'if a[2] == b[2]:', 'if a[2] == b[2] or a[1] == 16:', 'Ez step line 16:'),
+    ]
+    for name, old, new, diagnostic in cases:
+        fresh()
+        if old:
+            sub(V3, old, new)
+        # Keep the headline layout and remove unused air/PML in whole Yee cells.
+        config = WORK / 'reference/meep/docker/matched_initial_2g4.json'
+        data = json.loads(config.read_text())
+        data['domain'].update(air_margin=8.0, pml_thick=1.0)
+        config.write_text(json.dumps(data))
+        record = WORK / 'audit.json'
+        run = subprocess.run([sys.executable, str(WORK / V3), '--config', str(config),
+                              '--outline', str(WORK / GEOM), '--resolution', '2.5',
+                              '--loss-model', 'conductivity', '--audit-only', '--output', str(record)],
+                             capture_output=True, text=True)
+        if not record.is_file():
+            raise RuntimeError(f'{name}: missing audit record\n{run.stderr}')
+        audit = json.loads(record.read_text())['audit']
+        if diagnostic is None:
+            ok = run.returncode == 0 and not audit['errors'] and audit['patch_columns_with_wrong_metal_rows'] == 0
+        else:
+            ok = run.returncode == 1 and any(msg.startswith(diagnostic) for msg in audit['errors'])
+        if not ok:
+            raise RuntimeError(f"{name}: exit {run.returncode}, audit errors {audit['errors']}")
+        print(f"live {name}: {diagnostic or 'clean audit'}")
+
+
 fresh()
 base = subprocess.run([sys.executable, '-I', str(WORK / VER)], capture_output=True, text=True)
 print('unmutated:', 'PASS' if base.returncode == 0 else 'FAIL ' + (base.stderr or base.stdout)[-300:])
@@ -86,5 +124,7 @@ for name, mutate in CASES.items():
     msg = (r.stderr.strip() or r.stdout.strip()).splitlines()[-1] if (r.stderr.strip() or r.stdout.strip()) else 'passed'
     print(f"{'CAUGHT' if caught else 'MISSED'}  {name}: {msg}")
     bad |= not caught
+if '--live' in sys.argv:
+    live_sheet_mutations()
 shutil.rmtree(WORK.parent)
 sys.exit(1 if bad else 0)
