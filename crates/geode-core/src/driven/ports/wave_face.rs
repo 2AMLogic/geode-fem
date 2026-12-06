@@ -784,8 +784,8 @@ impl PortFaceProjection {
     }
 
     /// [`Self::guide_tets`] with each tet's index in `mesh.tets`: the guide
-    /// section the share-free TM cutoff of issue #955 is computed on
-    /// ([`Self::guide_section`]).
+    /// section the share-free TM cutoff and the guide-section diagnostic
+    /// of issue #955 are computed on ([`Self::guide_section`]).
     pub(super) fn guide_footprint(&self, mesh: &TetMesh) -> Vec<(usize, f64, f64)> {
         let sorted = |mut t: [u32; 3]| {
             t.sort_unstable();
@@ -1348,8 +1348,16 @@ impl GuideScan {
     /// The footprint is every tet over the face, so it can include a device
     /// region behind the port as well as the guide.
     pub fn far_extent(&self) -> f64 {
-        self.tets.iter().fold(0.0_f64, |m, &(e, d)| m.max(d + e))
+        guide_far_extent(self.tets.iter().copied())
     }
+}
+
+/// [`GuideScan::far_extent`] over `(axial extent, nearest distance)`
+/// entries: the largest `distance + axial extent`. Shared with the
+/// guide-section diagnostic of issue #955 (`wave_tm_guide`), which is
+/// computed only on a guide that does not reach beyond its window.
+pub(super) fn guide_far_extent(tets: impl IntoIterator<Item = (f64, f64)>) -> f64 {
+    tets.into_iter().fold(0.0_f64, |m, (e, d)| m.max(d + e))
 }
 
 /// The axial mesh of the guide feeding a port
@@ -1881,16 +1889,25 @@ pub const TM_GUARD_LONG_GUIDE_KH: f64 = 2.5;
 ///
 /// A mesh with `h_n ≈ b` is coarse but usable for TE₁₀ at p=2. **This
 /// guard must not be wired into the CLI as a hard error for p=2** without
-/// either a cutoff computed from the 3-D model itself (an eigensolve of
-/// the guide section, which needs neither the assumptions nor the
-/// constant; not implemented, issue #955) or a policy that warns and does
-/// not block in the gap between this guard and the measured cutoff. The
-/// share-free cutoff of issue #955 ([`PortFaceProjection::guide_tm_guard`],
-/// opt-in, not called by the crate) is not that cutoff: it bounds the
-/// `E_z` share of a mode, not its frequency, and measured, it is above the
-/// box's TM-like mode on 213 of the 815 rows of the p=2 table when used
-/// directly; its theorem-backed floor is safe there but below this guard on
-/// every row with `k_c·h_n` in `[1.41, 2.5]` (`wave_tm_guide`).
+/// either a cutoff computed from the 3-D model itself that is a bound, or
+/// a policy that warns and does not block in the gap between this guard
+/// and the measured cutoff. An eigensolve of the guide section needs
+/// neither the assumptions nor the constant, but neither computed cutoff
+/// of issue #955 is that bound, and both are opt-in (nothing in the crate
+/// calls them):
+///
+/// - the guide-section diagnostic
+///   ([`PortFaceProjection::guide_section_tm_diagnostic`]) takes the
+///   section's lowest TM-like mode, on guides within the section reach.
+///   It is below the box's TM-like mode on every row of the 815-row p=2
+///   table and recovers band there, but it is not a bound: on 21 of 216
+///   longer coarse guides, outside its eligibility, the same estimate is
+///   above that mode. It informs a warning and certifies no band;
+/// - the share-free cutoff ([`PortFaceProjection::guide_tm_guard`]) bounds
+///   the `E_z` share of a mode, not its frequency, and measured, it is
+///   above the box's TM-like mode on 213 of the 815 rows when used
+///   directly; its theorem-backed floor is safe there but below this guard
+///   on every row with `k_c·h_n` in `[1.41, 2.5]` (`wave_tm_guide`).
 pub fn tm_guard_margin(k_c: f64, axial_spacing: f64) -> f64 {
     let kh = k_c * axial_spacing;
     if !kh.is_finite() {
