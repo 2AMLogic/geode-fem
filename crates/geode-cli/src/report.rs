@@ -2003,9 +2003,10 @@ pub struct DrivenOrderEstimatePoint {
 /// final mesh.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct AdaptiveMeshReport {
-    /// The goal that steered the refinement (`"energy"` or
-    /// `"eigenfrequency"`).
-    pub goal: &'static str,
+    /// The goal that steered the refinement: `"energy"`, `"eigenfrequency"`,
+    /// or the core's name of an S-parameter goal (`"s21"` for
+    /// `adaptive_mesh.goal = {"s_param": [1, 0]}`).
+    pub goal: String,
     /// One entry per solved level, level 0 being the initial mesh.
     pub history: Vec<AdaptiveIteration>,
     /// Why the loop stopped: `target_met`, `max_iterations`, `max_dofs`,
@@ -2037,8 +2038,19 @@ pub struct AdaptiveIteration {
     /// frequencies / tracked modes).
     pub estimate: f64,
     /// The goal's value: `η_rel` for `"energy"`, the tracked
-    /// eigenfrequency in Hz for `"eigenfrequency"`.
+    /// eigenfrequency in Hz for `"eigenfrequency"`, the linear magnitude
+    /// `|S_ij|` of the level's S-parameter for an S goal.
     pub goal_value: f64,
+    /// The level's goal `S_ij` as `[re, im]` (additive in v1, Epic #835
+    /// Phase 4; present only on the history of an S-parameter goal, whose
+    /// `goal_value` is its magnitude).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal_value_complex: Option<Complex>,
+    /// The goal-oriented error estimator that ranked the level's tets
+    /// (additive in v1; present only on the history of an S-parameter
+    /// goal): `"dwr-p2"`, or the heuristic `"dwr-product"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimator: Option<&'static str>,
     /// Fraction of tets marked for refinement after this level (`null` on
     /// the last level, which is not refined).
     pub marked_fraction: Option<f64>,
