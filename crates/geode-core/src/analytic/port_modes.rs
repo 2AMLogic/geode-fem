@@ -2239,24 +2239,7 @@ impl HybridPecMasks {
     /// midpoint; a node stays Dirichlet iff it touches a PEC edge (the p=1
     /// rule, [`Self::free_node_mask`]); every triangle bubble is free.
     pub fn p2_masks(&self, mesh: &TriMesh) -> HybridPecMasksP2 {
-        assert_eq!(
-            self.interior_edge_mask.len(),
-            mesh.edges().len(),
-            "masks / mesh mismatch: edge count"
-        );
-        assert_eq!(
-            self.free_node_mask.len(),
-            mesh.n_nodes(),
-            "masks / mesh mismatch: node count"
-        );
-        let interior_dof_mask = interior_dofs2_from_edge_mask(mesh, &self.interior_edge_mask);
-        let mut free_node_mask = Vec::with_capacity(n_dof_2d_p2_lagrange(mesh));
-        free_node_mask.extend_from_slice(&self.free_node_mask);
-        free_node_mask.extend_from_slice(&self.interior_edge_mask);
-        HybridPecMasksP2 {
-            interior_dof_mask,
-            free_node_mask,
-        }
+        HybridPecMasksP2::from_free_masks(mesh, &self.interior_edge_mask, &self.free_node_mask)
     }
 }
 
@@ -2271,6 +2254,33 @@ pub struct HybridPecMasksP2 {
     /// `true` for free P2-Lagrange DOFs (nodes, then edge midpoints) — the
     /// `free_node_mask` input.
     pub free_node_mask: Vec<bool>,
+}
+
+impl HybridPecMasksP2 {
+    pub(crate) fn from_free_masks(
+        mesh: &TriMesh,
+        interior_edge_mask: &[bool],
+        node_mask: &[bool],
+    ) -> Self {
+        assert_eq!(
+            interior_edge_mask.len(),
+            mesh.edges().len(),
+            "masks / mesh mismatch: edge count"
+        );
+        assert_eq!(
+            node_mask.len(),
+            mesh.n_nodes(),
+            "masks / mesh mismatch: node count"
+        );
+        let interior_dof_mask = interior_dofs2_from_edge_mask(mesh, interior_edge_mask);
+        let mut free_node_mask = Vec::with_capacity(n_dof_2d_p2_lagrange(mesh));
+        free_node_mask.extend_from_slice(node_mask);
+        free_node_mask.extend_from_slice(interior_edge_mask);
+        HybridPecMasksP2 {
+            interior_dof_mask,
+            free_node_mask,
+        }
+    }
 }
 
 /// Line quantities of one **propagating** hybrid mode on a face with an
