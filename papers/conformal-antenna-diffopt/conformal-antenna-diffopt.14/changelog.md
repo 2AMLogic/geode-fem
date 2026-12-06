@@ -6,4 +6,4 @@ Input: geode-fem#1231, the v2 list after the Zenodo v1 release (antenna item, 20
 - `verify_evidence.py`: its author-block checks now accept the corresponding-author footnote added in `.13` (they failed on `.13` itself); the one-time v11-to-v12 comparison runs only in the `.12` source.
 - No number, claim, title, author, affiliation, figure, table or DOI changed; no computation run.
 
-Not built here: this host has no TeX toolchain, so `main.pdf` is absent from this directory. Build with `papers/build.sh` before the Zenodo re-upload.
+Built: `main.pdf` (23 pages, as `.13`) comes from `papers/build-spot-job.sh` on the Spot batch fleet, with TeX Live 2026 (pdfTeX 1.40.29, LaTeX 2026-11-01) and cm-super, job `rs-20261206T074702Z-a4f4f137`. In the same job the `.13` sources rebuilt to pages that render identically, at 100 dpi, to the committed `.13/main.pdf`, and BibTeX reproduced the committed `main.bbl` byte for byte. A word-level diff of the extracted text against `.13` shows no wording change beyond the items above.

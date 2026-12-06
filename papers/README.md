@@ -7,9 +7,9 @@ versions are:
 
 | Thread | Current version |
 |---|---|
-| [`conformal-antenna-diffopt`](conformal-antenna-diffopt/BRIEF.md) | [`conformal-antenna-diffopt.14/`](conformal-antenna-diffopt/conformal-antenna-diffopt.14/main.tex) (v13 text revision, #1231: the dual arithmetic is described as a plain-Rust dual-number type checked against the Burn production kernels, not run inside a tensor stack; `main.pdf` not yet built, build with `papers/build.sh` before the Zenodo re-upload; published Zenodo v1 is [`.13/`](conformal-antenna-diffopt/conformal-antenna-diffopt.13/main.pdf), DOI 10.5281/zenodo.21480892) |
-| [`transmon-benchmark`](transmon-benchmark/BRIEF.md) | [`transmon-benchmark.25/`](transmon-benchmark/transmon-benchmark.25/main.tex) (v24 text revision, #1231: Figure 4 legend reads p = 1 and p = 2, and its panel (b) title reads "tensor − scalar" instead of "gap"; the numbers are unchanged; `main.pdf` not yet built, build with `papers/build.sh` before the Zenodo re-upload; published Zenodo v1 is [`.24/`](transmon-benchmark/transmon-benchmark.24/main.pdf), DOI 10.5281/zenodo.23580545) |
-| [`motor-gradient-optimization`](motor-gradient-optimization/BRIEF.md) | [`motor-gradient-optimization.24/`](motor-gradient-optimization/motor-gradient-optimization.24/main.tex) (v23 text revision, #1231: the validation-anchor mean no longer uses the symbol of vacuum permeability, SLSQP's BFGS estimate is named among the fitted search models, the abstract's pair count and four-start factor are stated unambiguously; the numbers are unchanged; `main.pdf` not yet built, build with `papers/build.sh` before the Zenodo re-upload; published Zenodo v1 is [`.23/`](motor-gradient-optimization/motor-gradient-optimization.23/main.pdf), DOI 10.5281/zenodo.23580548; raw traces DOI 10.5281/zenodo.23580550) |
+| [`conformal-antenna-diffopt`](conformal-antenna-diffopt/BRIEF.md) | [`conformal-antenna-diffopt.14/`](conformal-antenna-diffopt/conformal-antenna-diffopt.14/main.pdf) (v13 text revision, #1231: the dual arithmetic is described as a plain-Rust dual-number type checked against the Burn production kernels, not run inside a tensor stack; built on the Spot batch fleet, 23 pages as `.13`; published Zenodo v1 is [`.13/`](conformal-antenna-diffopt/conformal-antenna-diffopt.13/main.pdf), DOI 10.5281/zenodo.21480892) |
+| [`transmon-benchmark`](transmon-benchmark/BRIEF.md) | [`transmon-benchmark.25/`](transmon-benchmark/transmon-benchmark.25/main.pdf) (v24 text revision, #1231: Figure 4 legend reads p = 1 and p = 2, and its panel (b) title reads "tensor − scalar" instead of "gap"; the numbers are unchanged; built on the Spot batch fleet, 21 pages as `.24`; published Zenodo v1 is [`.24/`](transmon-benchmark/transmon-benchmark.24/main.pdf), DOI 10.5281/zenodo.23580545) |
+| [`motor-gradient-optimization`](motor-gradient-optimization/BRIEF.md) | [`motor-gradient-optimization.24/`](motor-gradient-optimization/motor-gradient-optimization.24/main.pdf) (v23 text revision, #1231: the validation-anchor mean no longer uses the symbol of vacuum permeability, SLSQP's BFGS estimate is named among the fitted search models, the abstract's pair count and four-start factor are stated unambiguously, and Figure 4's "budget" label sits inside the first panel; the numbers are unchanged; built on the Spot batch fleet, 43 pages as `.23`; published Zenodo v1 is [`.23/`](motor-gradient-optimization/motor-gradient-optimization.23/main.pdf), DOI 10.5281/zenodo.23580548; raw traces DOI 10.5281/zenodo.23580550) |
 
 ## Building a paper
 
@@ -72,6 +72,88 @@ only ever hold class or style files, and never a `.bbl` or `.aux`.
 - **Don't commit** `*.aux`, `*.log`, `*.out`, `*.blg`, `*.fls`,
   `*.fdb_latexmk`, `*.synctex.gz`, or `build.log`. `papers/.gitignore` already
   ignores them.
+
+## Building on the Spot batch fleet
+
+A host without TeX, such as a Loom dispatch worker, cannot run
+`papers/build.sh`. `papers/build-spot-job.sh` is the script a `repo-script`
+job runs instead (2am
+[`infra/aws/repo-script-batch.md`](https://github.com/2AMLogic/2am/blob/main/infra/aws/repo-script-batch.md)).
+The job installs TeX Live on its own scratch disk, builds the version dirs
+with `papers/build.sh`, and returns the PDFs. Nothing is installed on the
+submitting host.
+
+TeX Live 2026 is the release the v1 PDFs were built with (pdfTeX 1.40.29),
+and the job refuses another release unless `TEXLIVE_YEAR` says otherwise. It
+installs `scheme-small` and two packages beside it. `xurl` is loaded by the
+antenna and transmon `main.tex`. `cm-super` supplies the Type 1 TS1 fonts
+for the glyphs all three papers set, the footnote mark and the itemize
+bullets. Without it those glyphs fall back to bitmap fonts, and the transmon
+paper fails under microtype's font expansion.
+
+The script has to travel in the source tarball. Cut the tarball from a
+commit with only the directories the job needs, because `git archive` of the
+whole tree is about 750 MB before compression:
+
+```bash
+git archive --format=tar.gz -o /tmp/papers.tar.gz HEAD -- \
+  papers/build.sh papers/build-spot-job.sh papers/_shared \
+  papers/<thread>/<thread>.N ...
+```
+
+Then submit it, declaring every file to get back. Agents on loom-workers
+pass `--wait-for-capacity 600`.
+
+```bash
+python3 <2am>/infra/aws/repo-script-submit.py --tarball /tmp/papers.tar.gz \
+  --script papers/build-spot-job.sh \
+  --shard "--control papers/<thread>/<thread>.N-1 \
+           --verify papers/<thread>/<thread>.N/verify.py \
+           papers/<thread>/<thread>.N" \
+  --output papers/<thread>/<thread>.N/main.pdf \
+  --output papers/<thread>/<thread>.N/main.bbl \
+  --output papers/<thread>/<thread>.N/build.log \
+  --repo 2AMLogic/geode-fem --commit <sha> --issue <n> \
+  --requirements '' --timeout 3000 --max-launch-attempts 2 \
+  --wait-for-capacity 600 --out /tmp/papers-run
+```
+
+The script runs from the repository root, where the job puts it, and prints
+one line per step to the job log:
+
+- `TOOLCHAIN`: the pdflatex, bibtex and LaTeX versions. TeX Live goes into
+  `TEXLIVE_DIR` (default `/var/tmp/texlive`) when `pdflatex` or `bibtex` is
+  missing, trying the mirrors in `TEXLIVE_MIRRORS` in turn.
+- `CONTROL_SAME` or `CONTROL_DIFF` for each `--control <published-dir>`: the
+  dir is rebuilt in a scratch copy and compared with its committed
+  `main.pdf`. `CONTROL_SAME` means the same page count and every rendered
+  page identical (`pdftoppm` at 100 dpi). The line also says whether the
+  extracted text and the BibTeX output match, which they need not, because
+  the LaTeX kernel's glyph-to-Unicode tables change between releases. A
+  control that differs is reported, not failed. The rebuilt copy is kept
+  under `papers/.spot-out/control/`, which is ignored.
+- `BUILD_OK <dir> pages=<n> sha256=<hash>`: any stale `main.pdf` is deleted,
+  then `papers/build.sh` runs. A build that leaves no PDF fails the job.
+- `VERIFY_OK <script>` for each `--verify <script>`, run as
+  `python3 -I -B` from the script's directory after the builds. In a
+  trimmed tarball only verifiers that read their own version dir can run:
+  the motor `verify.py` can, and the antenna and transmon
+  `verify_evidence.py` read the repository.
+
+The outputs come back under `/tmp/papers-run/s00/files/` at their declared
+paths. Copy each `main.pdf` into its version dir, run the verifiers that
+need the repository, and commit. `main.bbl` comes back too: the committed
+copy is right when the two are byte-identical.
+
+Validation record (2026-12-06, #1231; heavy image `ami-08688417b66e0c74d`, a
+Spot `m7i.4xlarge`; job `rs-20261206T074702Z-a4f4f137`). TeX Live 2026 with
+cm-super installed in about a minute. The published `.13`, `.23` and `.24`
+sources rebuilt to pages that render identically to the committed PDFs, and
+BibTeX reproduced their `main.bbl` byte for byte. The three controls, the
+three builds and the full motor `verify.py` all fit in the job's 102 s of
+script wall time. The extracted text of the rebuilt v1 pages differs from
+the committed ones only in CMEX display glyphs, which the LaTeX kernel has
+mapped to Unicode since 2026-06-01.
 
 ## anvil-paper.cls: where it lives
 
