@@ -1,0 +1,18 @@
+[harness 2026-12-06T09:27:01Z] watchdog armed: unconditional poweroff in 90m
+[harness 2026-12-06T09:27:01Z] instance=i-0778455fa7565cff9 type=m7i.4xlarge az=us-east-1d ami=ami-08688417b66e0c74d lifecycle=spot
+[harness 2026-12-06T09:27:01Z] job=rs-20261206T092606Z-e0aa72e6-s00 bucket=2am-batch-jobs-221082181346 prefix=jobs
+[harness 2026-12-06T09:27:01Z] watchdog armed: unconditional poweroff in 126m
+[harness 2026-12-06T09:27:01Z] aws CLI already on the image
+[harness 2026-12-06T09:27:01Z] cpu: vcpus=16 physical_cores=8
+[harness 2026-12-06T09:27:11Z] concurrency: 8 (cores_per_job=1, physical_cores=8, vcpus=16)
+[harness 2026-12-06T09:27:11Z] status=running (fetching inputs)
+[harness 2026-12-06T09:27:13Z] WARNING: PDK_ROOT unresolved (see eda-runner-env.sh's four layers)
+[harness 2026-12-06T09:27:14Z] status=running (executing)
+[harness 2026-12-06T09:27:14Z] running (timeout 6600s): RS_SRC_SHA256=ab6c67fa33affb9d21ec6e85fa7b5c93fc2af991e7ad0a59c0d6066d9bbc0afe bash "$EDA_INPUT_DIR/repo-script-run.sh"
+[repo-script-run 2026-12-06T09:27:26Z] running benchmarks/fdtd_density_baseline/meep_runs/v3/run_v3_fleet.sh (1 args)
+Using MPI version 4.1, 1 processes
+
+Elapsed run time = 0.0001 s
+run_v3_fleet: stage audit on ip-172-31-38-236, 1 vCPU, 2026-12-06T09:27:33Z
+run_v3_fleet: audit_opt_bent_R2.5 exit=1 Elapsed run time = 8.4212 s
+[repo-script-run 2026-12-06T09:27:54Z] script exited 1

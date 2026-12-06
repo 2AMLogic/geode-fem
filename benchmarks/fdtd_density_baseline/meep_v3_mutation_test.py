@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Mutation tests for meep_v3_verify.py (#1427). Each case must make the verifier fail.
+"""Mutation tests for meep_v3_verify.py (#1427, #1428). Each case must make the verifier fail.
 
 Copies the files the verifier reads into a temporary directory, corrupts one of
 them (the committed v1/v2 harness, the dump, a v2 record the parity check
-compares with, or the v3 loader itself: rounding, feed position, chart frame,
-scanline rule, contiguity and substrate guards), and runs the verifier there.
-Exit status 0 means every mutation was caught. Standard library only.
+compares with, the v3 loader itself: rounding, feed position, chart frame,
+scanline rule, contiguity and substrate guards; or one of the fleet records:
+the audit, the parity pair, the environment, the checksums, an envelope; for those the checksums are
+regenerated after the edit, except in the two checksum cases), and runs the verifier there. Exit status 0 means every mutation was caught.
+Standard library only.
 
     python3 benchmarks/fdtd_density_baseline/meep_v3_mutation_test.py
 """
-import json, shutil, subprocess, sys, tempfile
+import hashlib, json, shutil, subprocess, sys, tempfile
 from pathlib import Path
 SRC = Path(__file__).resolve().parents[2]
 WORK = Path(tempfile.mkdtemp(prefix='meep-v3-mutation-')) / 'repo'
@@ -19,6 +21,11 @@ V3 = 'reference/meep/docker/matched_antenna_v3.py'
 VER = 'benchmarks/fdtd_density_baseline/meep_v3_verify.py'
 GEOM = 'benchmarks/patch_antenna_conformal/geometry/rbD_L1_copper_38_sm45.json'
 REC = 'benchmarks/fdtd_density_baseline/meep_runs/v2/c_bent_R2.5.json'
+V3R = 'benchmarks/fdtd_density_baseline/meep_runs/v3'
+AUDIT = f'{V3R}/audit_opt_bent_R2.5.json'
+EXPLICIT = f'{V3R}/conda-explicit.txt'
+PARITY = f'{V3R}/parity_base_bent_R2.5.json'
+ENVELOPE = f'{V3R}/fleet/rs-20261206T092606Z-e0aa72e6'
 
 
 def tracked():
@@ -48,6 +55,17 @@ def sub(rel, old, new):
     p = WORK / rel; t = p.read_text(); assert t.count(old) == 1, (rel, old); p.write_text(t.replace(old, new))
 
 
+def edit_text(rel, fn):
+    p = WORK / rel; p.write_text(fn(p.read_text()))
+
+
+def resum():  # forge the checksums too, so the verifier's own reading of the record has to catch it
+    d = WORK / V3R
+    lines = [f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(d).as_posix()}'
+             for p in sorted(d.rglob('*')) if p.is_file() and p.name != 'SHA256SUMS']
+    (d / 'SHA256SUMS').write_text('\n'.join(lines) + '\n')
+
+
 def move_vertex(d):
     n = d['patch_outline_loop'][5]
     d['moved'][n][0] += 0.5
@@ -73,7 +91,50 @@ CASES = {
  'v1 harness edited': lambda: (WORK / 'reference/meep/docker/matched_antenna.py').open('a').write('# edit\n'),
  'v2 record layout edited (parity reference)': lambda: jedit(REC, lambda d: d['layout'].__setitem__('patch_rows', [-35, 36])),
  'v2 record port moved (parity reference)': lambda: jedit(REC, lambda d: d['layout'].__setitem__('port_rows', [18, 21])),
+ 'fleet audit: one reported Ey string edited': lambda: jedit(AUDIT, lambda d: d['audit']['errors'].__setitem__(
+     0, d['audit']['errors'][0].replace(': I', ': M', 1))),
+ 'fleet audit: one reported Ey string dropped': lambda: jedit(AUDIT, lambda d: d['audit']['errors'].pop()),
+ 'fleet audit: an error of another kind added': lambda: jedit(AUDIT, lambda d: d['audit']['errors'].append('Ex column 0: AAM')),
+ 'fleet audit: flagged-column count edited': lambda: jedit(AUDIT, lambda d: d['audit'].__setitem__(
+     'patch_columns_with_wrong_metal_rows', 14)),
+ 'fleet audit: row table edited': lambda: jedit(AUDIT, lambda d: d['layout']['patch_column_rows'][0].__setitem__(
+     2, d['layout']['patch_column_rows'][0][2] + 1)),
+ 'fleet audit: record stamped with another v3 hash': lambda: jedit(AUDIT, lambda d: d.__setitem__('source_sha256', '0' * 64)),
+ 'fleet audit: record stamped with another Meep': lambda: jedit(AUDIT, lambda d: d.__setitem__('meep_version', '1.33.0')),
+ 'fleet audit: run recorded as not aborted': lambda: jedit(AUDIT, lambda d: d.__setitem__('aborted_before_stepping', False)),
+ 'fleet audit: exit log edited': lambda: edit_text(f'{V3R}/logs/audit_opt_bent_R2.5.exit', lambda t: t.replace('exit=1', 'exit=0')),
+ 'fleet parity: stage recorded as passed': lambda: jedit(PARITY, lambda d: d.__setitem__('pass', True)),
+ 'fleet parity: a v3 DFT value perturbed': lambda: jedit(f'{V3R}/v3_base_short_R2.5.json', lambda d: d['voltage_dft'][0].__setitem__(
+     0, d['voltage_dft'][0][0] + 1e-12)),
+ 'fleet parity: flagged-column count on the rectangle edited': lambda: jedit(f'{V3R}/v3_base_short_R2.5.json', lambda d: d['audit'].__setitem__(
+     'patch_columns_with_wrong_metal_rows', 0)),
+ 'fleet parity: v2 audit edited against the committed record': lambda: jedit(f'{V3R}/v2_base_short_R2.5.json',
+                                                                             lambda d: d['audit'].__setitem__('ez_step_lines', 7)),
+ 'fleet parity: v3 record stamped with another v2 hash': lambda: jedit(f'{V3R}/v3_base_short_R2.5.json',
+                                                                       lambda d: d.__setitem__('v2_source_sha256', '0' * 64)),
+ 'environment: a second shard recorded as solving other packages': lambda: edit_text(
+     f'{ENVELOPE}/s01/conda-explicit.txt', lambda t: t.replace('linux-64/mpich-4.3.2', 'linux-64/mpich-4.3.1')),
+ 'environment: another Meep build in the explicit list': lambda: sub(
+     EXPLICIT, 'pymeep-1.34.0-mpi_mpich_py311h19cc00f_1', 'pymeep-1.33.0-mpi_mpich_py311h19cc00f_1'),
+ 'environment: an aarch64 package in the explicit list': lambda: sub(
+     EXPLICIT, 'conda-forge/linux-64/pymeep-1.34.0', 'conda-forge/linux-aarch64/pymeep-1.34.0'),
+ 'environment: a pin loosened in env-spec.txt': lambda: sub(f'{V3R}/env-spec.txt', 'mpich=4.3.2', 'mpich'),
+ 'environment: the archived v3 source edited': lambda: edit_text(f'{V3R}/sources/matched_antenna_v3.5cd627a7a40d.py', lambda t: t + '# edit\n'),
+ 'environment: the job script as run edited': lambda: edit_text(f'{V3R}/sources/run_v3_fleet.e0aa72e6.sh', lambda t: t + '# edit\n'),
+ 'checksums: one file dropped from SHA256SUMS': lambda: edit_text(f'{V3R}/SHA256SUMS', lambda t: '\n'.join(t.splitlines()[:-1]) + '\n'),
+ 'checksums: one hash altered': lambda: edit_text(f'{V3R}/SHA256SUMS', lambda t: t.replace(t.split('  ', 1)[0], '0' * 64, 1)),
+ 'envelope: the parity shard recorded as passing': lambda: jedit(f'{ENVELOPE}/s01/run.json', lambda d: d.__setitem__('exit_code', 0)),
 }
+
+FORGED = [k for k in CASES if k.startswith(('fleet audit:', 'envelope:', 'environment: another', 'environment: an aarch64',
+                                              'environment: a pin', 'environment: the archived', 'fleet parity:',
+                                              'environment: a second shard'))]
+def forged(f):
+    return lambda: (f(), resum())
+
+
+for _k in FORGED:
+    CASES[_k + ' (sums regenerated)'] = forged(CASES.pop(_k))
 
 fresh()
 base = subprocess.run([sys.executable, '-I', str(WORK / VER)], capture_output=True, text=True)
