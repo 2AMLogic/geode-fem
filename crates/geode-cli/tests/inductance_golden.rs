@@ -79,7 +79,10 @@ fn fixtures() -> PathBuf {
 
 #[path = "support/cli.rs"]
 mod cli_support;
+#[path = "support/scratch.rs"]
+mod scratch_support;
 use cli_support::geode;
+use scratch_support::{Scratch, ScratchFile};
 
 fn run_ok(sub: &str, spec: &Path) -> serde_json::Value {
     let out = geode(&[sub, spec.to_str().unwrap()]);
@@ -281,13 +284,6 @@ fn triax_smoke_matches_analytic_2x2_and_library() {
     assert!(kc > 0.0 && kc < 1.0, "coupling coefficient {kc}");
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("inductance-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 fn smoke_mesh() -> String {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../geode-core/tests/fixtures/coax_inductance_smoke.msh")
@@ -297,22 +293,19 @@ fn smoke_mesh() -> String {
 }
 
 /// The coax smoke spec with an absolute mesh path and `materials`.
-fn coax_with_materials(name: &str, materials: serde_json::Value) -> PathBuf {
+fn coax_with_materials(name: &str, materials: serde_json::Value) -> ScratchFile {
     coax_with_materials_on(name, &smoke_mesh(), materials)
 }
 
 /// The coax spec on `mesh` (absolute path) with `materials`.
-fn coax_with_materials_on(name: &str, mesh: &str, materials: serde_json::Value) -> PathBuf {
-    let dir = scratch(name);
-    let spec = dir.join("spec.json");
+fn coax_with_materials_on(name: &str, mesh: &str, materials: serde_json::Value) -> ScratchFile {
     let mut v: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(fixtures().join("inductance_coax_smoke.json")).unwrap(),
     )
     .unwrap();
     v["mesh"]["path"] = mesh.into();
     v["materials"] = materials;
-    std::fs::write(&spec, v.to_string()).unwrap();
-    spec
+    ScratchFile::write("geode-inductance-", name, "spec.json", v.to_string())
 }
 
 #[test]
@@ -450,7 +443,8 @@ fn benchmark_tier_holds_oracle_and_converges() {
 
 /// [`cli_support::run_err_in`] bound to this file's scratch directory.
 fn run_err(sub: &str, name: &str, spec: serde_json::Value) -> (String, String) {
-    cli_support::run_err_in(&scratch(name), sub, name, spec)
+    let dir = Scratch::new("geode-inductance-", name);
+    cli_support::run_err_in(&dir, sub, name, spec)
 }
 
 /// A valid one-path inductance spec on `mesh`.
@@ -711,9 +705,12 @@ fn source_and_sink_on_disconnected_pec_components_are_rejected() {
     // Restoring the shield restores a physical answer (the smoke oracle
     // test covers the value).
     let ok = ind_spec(&mesh);
-    let dir = scratch("with-shield");
-    let path = dir.join("spec.json");
-    std::fs::write(&path, ok.to_string()).unwrap();
+    let path = ScratchFile::write(
+        "geode-inductance-",
+        "with-shield",
+        "spec.json",
+        ok.to_string(),
+    );
     let report = run_ok("inductance", &path);
     assert_eq!(report["status"], "ok");
     assert_eq!(report["is_spd"], true);
