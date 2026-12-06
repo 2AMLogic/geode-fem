@@ -1849,7 +1849,9 @@ pub const TM_GUARD_LONG_GUIDE_KH: f64 = 2.5;
 /// `k_c·h_n` is above [`TM_GUARD_LONG_GUIDE_KH`] = 2.5 and its guide
 /// extends beyond the reach ([`GuideScan::far_extent`]). The warning marks
 /// the regime of those rows, not a predicted failure (see the constant).
-/// A computed 3-D cutoff at p=1 waits on issue #955.
+/// At p=1 no cutoff is computed from the 3-D model: the section
+/// eigensolve of issue #955 ([`PortFaceProjection::guide_section_tm_guard`])
+/// is a p=2 diagnostic.
 ///
 /// # An interim bound, and who enforces it
 ///
@@ -1880,15 +1882,21 @@ pub const TM_GUARD_LONG_GUIDE_KH: f64 = 2.5;
 ///   2.09.
 ///
 /// A mesh with `h_n ≈ b` is coarse but usable for TE₁₀ at p=2. **This
-/// guard must not be wired into the CLI as a hard error for p=2** without
-/// either a cutoff computed from the 3-D model itself (an eigensolve of
-/// the guide section, which needs neither the assumptions nor the
-/// constant; not implemented, issue #955) or a policy that warns and does
-/// not block in the gap between this guard and the measured cutoff. The
-/// share-free cutoff of issue #955 ([`PortFaceProjection::guide_tm_guard`],
-/// opt-in, not called by the crate) is not that cutoff: it bounds the
-/// `E_z` share of a mode, not its frequency, and measured, it is above the
-/// box's TM-like mode on 213 of the 815 rows of the p=2 table when used
+/// guard must not be wired into the CLI as a hard error for p=2**: the
+/// operator ruled (issue #955) that a computed cutoff warns and does not
+/// block. That cutoff exists as a diagnostic: the section eigensolve of the
+/// guide ([`PortFaceProjection::guide_section_tm_guard`], `wave_tm_guide`;
+/// opt-in, not called by the crate) solves the PEC-closed guide at p=2 and
+/// takes its lowest TM-like resonance, for a guide that lies within the
+/// guard's reach. On the 815 rows of the p=2 table (all within the reach)
+/// its guard is below the box's TM-like cutoff on every row and recovers
+/// band (none lost against 45 % on the `2 × 1` guide with `h_n = b`). It
+/// is not a certificate: a cut of a longer guide misses TM-like modes, so
+/// beyond the reach it falls back to this law, whose own gaps there stand.
+/// The share-free cutoff of the same issue
+/// ([`PortFaceProjection::guide_tm_guard`]) is not that cutoff: it bounds
+/// the `E_z` share of a mode, not its frequency, and measured, it is above
+/// the box's TM-like mode on 213 of the 815 rows of the p=2 table when used
 /// directly; its theorem-backed floor is safe there but below this guard on
 /// every row with `k_c·h_n` in `[1.41, 2.5]` (`wave_tm_guide`).
 pub fn tm_guard_margin(k_c: f64, axial_spacing: f64) -> f64 {

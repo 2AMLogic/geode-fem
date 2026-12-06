@@ -43,7 +43,10 @@
 //!   order-pluggable H(curl) space, including p=2 (Epic #836 Phase 3a, issue
 //!   #884); the TE-only TM guard takes its P2 face estimate from
 //!   [`PortFaceProjection::tm_cutoff_estimate_at_order`] and the same margin
-//!   law at every order ([`tm_guard_margin`], issue #905).
+//!   law at every order ([`tm_guard_margin`], issue #905). On a p=2 guide
+//!   within the section's reach, the opt-in, warn-only
+//!   [`PortFaceProjection::guide_section_tm_guard`] computes the cutoff from
+//!   the 3-D model instead (issue #955).
 //!
 //! The hybrid-port concern is itself spread over one leaf per job, so no
 //! single file carries the whole path: `hybrid` holds the port-face
@@ -117,6 +120,7 @@ pub use wave_p2::{
     wave_port_from_faces_on_space, waveguide_mode_reduce_on_space,
 };
 pub use wave_tm_guide::{
-    GuideTmGuard, ShareFreeCutoff, ShareFreeError, TM_GUIDE_SHALLOW_FRACTION, TM_LIKE_AXIAL_SHARE,
-    TmCutoffSource, TmMarginLawReason, share_free_tm_cutoff,
+    GuideTmGuard, SectionTmMode, ShareFreeCutoff, ShareFreeError, TM_GUARD_COMPUTED_MARGIN,
+    TM_GUIDE_SHALLOW_FRACTION, TM_LIKE_AXIAL_SHARE, TmCutoffSource, TmMarginLawReason,
+    guide_section_tm_cutoff, share_free_tm_cutoff,
 };
