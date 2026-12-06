@@ -95,9 +95,14 @@ environment and the spend).
 - **Consequence.** The harness raises whenever the audit has errors, so nothing steps on the
   optimized outline until `audit_grid3` is corrected: harness v3 code, out of the scope of
   #1428, filed as #1895.
-- **Not yet run live.** The `base` outline through v3 beside v2 (the field-level parity
-  pair that `run_v3_fleet.sh` has as its `parity` stage), any step timing, and the audit at
-  R5, which needs a host with at least 256 GiB.
+- **v2 and v3 give the same initial-geometry fields.** The `parity` stage runs the bent
+  rectangle through v2 and through v3 (the dump's `base` outline, v2's port rule), 8 ranks
+  each: identical layouts, identical DFTs and S11 snapshots, and the v2 run's audit equal to
+  the committed Graviton one. The v3 audit flags 4 columns there, the 4 beside a downward
+  staircase step, which is the second group of the finding by count. The stage exits 1 only
+  because its own comparison requires the audit to flag nothing.
+- **Not yet run live.** Any step timing, and the audit at R5, which needs a host with at
+  least 256 GiB.
 
 ### What the fleet can host
 

@@ -483,7 +483,7 @@ TOLERANCES_MHZ = [1.0, 5.0, 10.0]
 # #1428's two live-check jobs on the Spot batch fleet (meep_runs/v3/README.md): the on-demand table
 # rate of scripts/aws/geode-worker.sh for m7i.4xlarge times an upper bound on their instance hours,
 # which bounds the Spot bill. The fleet's own per-job estimate is not readable from this repository.
-FLEET_SPEND_USD = 1.5
+FLEET_SPEND_USD = 1.0
 
 
 def final_dip(run):

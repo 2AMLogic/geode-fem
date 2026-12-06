@@ -28,7 +28,7 @@ Python, and the parity check compares it with the *committed* v2 records.
   their SHA256SUMS, the linux-64 environment the job solved, the job script as it ran,
   the optimized outline's audit as Meep ran it (it stops before stepping: the per-column
   Ey check reports the neighbouring column's sheet, every string reproduced by that rule),
-  and the job envelope.
+  a v2/v3 pair on the initial geometry (identical fields), and the job envelopes.
 """
 import copy
 import hashlib
@@ -123,6 +123,10 @@ PINNED = ('python-3.11.17', 'pymeep-1.34.0-mpi_mpich_py311h19cc00f_1', 'mpich-4.
 EY_COLUMNS = [-43, -36, -19, 47, 49, 50, 51, 52, 54, 55, 56, 58, 59, 60]
 EY_DOWNSTEPS = 8
 EY_FLAGGED = 22
+# The parity pair: on the rectangle no column gains rows from its neighbour, so the audit's
+# count there is the 4 columns beside a downward staircase step alone.
+PARITY_DOWNSTEPS = 4
+PARITY_FIELDS = ('voltage_dft', 'injected_current_dft', 'snapshots', 'time_step', 'steps')
 
 
 def ey_string(i, rows, planes, own_only=False):
@@ -150,6 +154,9 @@ def fleet_environment():
     check(len(urls) >= 100 and sum('/pymeep-1.34.0-' in u for u in urls) == 1, 'fleet environment: Meep 1.34.0 count')
     check(all(any(p in u for u in urls) for p in PINNED), 'fleet environment: a pin of env-spec.txt was not realized')
     check((V3REC / 'env-spec.txt').read_text().split() == ENV_SPEC, 'fleet environment: env-spec.txt changed')
+    raw = [sorted(l for l in (V3REC / FLEET / shard / 'conda-explicit.txt').read_text().splitlines()
+                  if l.startswith('https://')) for shard in ('s00', 's01')]
+    check(raw[0] == raw[1] == sorted(urls), 'fleet environment: the shards solved different packages')
     check(sha(V3REC / RAN) == RAN_SHA256, 'fleet environment: the job script as run')
     check(f'MM_SHA256={MICROMAMBA_SHA256}' in (V3REC / RAN).read_text(), 'fleet environment: micromamba pin')
     check(sha(V3REC / 'sources/matched_antenna_v3.5cd627a7a40d.py') == V3_SHA256
@@ -206,9 +213,43 @@ def fleet_audit():
           and 'grid audit failed' in (V3REC / 'logs/audit_opt_bent_R2.5.log').read_text(), 'fleet audit: log')
 
 
+def fleet_parity():
+    """v2 and v3 give the same initial-geometry fields; the stage's own exit is the audit's false alarm."""
+    p = load(V3REC / 'parity_base_bent_R2.5.json')
+    a = load(V3REC / 'v2_base_short_R2.5.json'); b = load(V3REC / 'v3_base_short_R2.5.json')
+    for r, want in ((a, PINS['matched_antenna_v2.py']), (b, V3_SHA256)):
+        check(r['source_sha256'] == want and r['meep_version'] == '1.34.0' and r['architecture'] == 'x86_64'
+              and r['mode'] == 'antenna' and r['mpi_ranks'] == 8 and r['audit']['errors'] == [], 'fleet parity: provenance')
+    v2 = load(V2REC / 'c_bent_R2.5.json')
+    check(a['layout'] == v2['layout'] and a['audit'] == load(V2REC / 'audit_bent_R2.5.json')['audit'],
+          'fleet parity: v2 here against the committed v2 record (Graviton, 4 ranks)')
+    # v3's layout is v2's plus the row table and the outline record.
+    check(b['schema'] == 'geode-matched-meep/3' and b['v2_source_sha256'] == PINS['matched_antenna_v2.py']
+          and set(b['layout']) == set(a['layout']) | {'patch_column_rows', 'outline'}
+          and all(b['layout'][k] == v for k, v in a['layout'].items())
+          and b['layout']['outline']['which'] == 'base' and b['layout']['outline']['port'] == 'config',
+          'fleet parity: v3 layout')
+    slices = {'slice_Ex', 'slice_Ez'}      # the two audit functions record these differently
+    check(all(b['audit'][k] == v for k, v in a['audit'].items() if k in b['audit'] and k not in slices),
+          'fleet parity: audit')
+    rows = {i: (lo, hi) for i, lo, hi in b['layout']['patch_column_rows']}; planes = dict(b['layout']['patch_columns'])
+    down = [i for i in rows if i - 1 in rows and planes[i - 1] == planes[i] + 1]
+    check(not [i for i in rows if ey_string(i, rows, planes) != ey_string(i, rows, planes, own_only=True)]
+          and len(down) == b['audit']['patch_columns_with_wrong_metal_rows'] == PARITY_DOWNSTEPS,
+          'fleet parity: the columns the audit flags on the rectangle')
+    check(all(a[name] == b[name] for name in PARITY_FIELDS) and p['max_abs_diff'] == p['max_rel_diff'] == 0.0,
+          'fleet parity: v2 and v3 fields')
+    check(p['pass'] is False and p['layout_keys_unequal'] == [] and sorted(p['audit_keys_unequal']) == sorted(slices)
+          and p['candidate_patch_columns_with_wrong_metal_rows'] == PARITY_DOWNSTEPS
+          and len(a['snapshots']) == p['snapshots_compared'] == 2
+          and p['meep_time'] == a['snapshots'][-1]['time'], 'fleet parity: the stage record')
+    for name in ('v2_base_short_R2.5', 'v3_base_short_R2.5'):
+        check((V3REC / f'logs/{name}.exit').read_text().startswith('exit=0 '), f'fleet parity: {name} exit')
+
+
 def fleet_envelopes():
-    """The audit ran as a real Spot job on the heavy image."""
-    for shard, code in (('s00', 1),):
+    """Both shards ran as real Spot jobs of one group on the heavy image."""
+    for shard, code in (('s00', 1), ('s01', 1)):
         run = load(V3REC / FLEET / shard / 'run.json'); status = load(V3REC / FLEET / shard / 'status.json')
         check(run['kind'] == 'repo-script' and run['repo'] == '2AMLogic/geode-fem' and run['commit'] == RUN_COMMIT
               and run['exit_code'] == code and run['image_id'] == IMAGE_ID
@@ -231,6 +272,7 @@ def fleet_records():
     fleet_checksums()
     fleet_environment()
     fleet_audit()
+    fleet_parity()
     fleet_envelopes()
 
 

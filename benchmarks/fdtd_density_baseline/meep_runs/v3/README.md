@@ -22,13 +22,13 @@ One `repo-script` group on the Spot batch fleet (2am#6381), image profile `heavy
 | Shard | Stage | Instance | Outcome |
 |---|---|---|---|
 | `s00` | `audit`: optimized outline, bent, R2.5, `--audit-only`, 16 ranks | Spot `m7i.4xlarge` (8 cores, 64 GiB), `us-east-1d` | exit 1 after 28 s: the grid audit failed, no step taken |
-| `s01` | `parity`: v2 and v3 on the initial geometry, 8 ranks each, side by side | Spot `m7i.4xlarge`, `us-east-1b` | not part of this record (see below) |
+| `s01` | `parity`: v2 and v3 on the initial geometry, 8 ranks each, side by side | Spot `m7i.4xlarge` (8 cores, 64 GiB), `us-east-1b` | exit 1 after 4,486 s: identical fields; the stage's own verdict fails on the audit (below) |
 
-Both ran from `ami-08688417b66e0c74d`. `run_v3_fleet.sh` is the job script and
+Both ran from `ami-08688417b66e0c74d` with a CPU busy fraction of 0.99 on the parity shard. `run_v3_fleet.sh` is the job script and
 `sources/run_v3_fleet.e0aa72e6.sh` the copy these jobs ran. The committed script differs
 from it in two later fixes: it exports the package list in `@EXPLICIT` form, and it reports
 vCPUs without the `OMP_NUM_THREADS` override (the job log of the audit says "1 vCPU" for
-that reason; the shard's `harness.log` shows the instance's 16). `fleet/` holds the audit
+that reason; each shard's `harness.log` shows the instance's 16). `fleet/` holds each
 shard's envelope: `run.json`, `status.json`, `harness.log` and the raw package export. The
 command that reproduces either stage is in the script's header.
 
@@ -37,7 +37,7 @@ Environment. The audit job installed Meep 1.34.0 from conda-forge for linux-64 b
 package list. `conda-explicit.txt` is that export with the `@EXPLICIT` header in place of
 micromamba's own title line, which `create --file` would try to solve as a spec: 127
 packages, `pymeep-1.34.0-mpi_mpich_py311h19cc00f_1`, MPICH 4.3.2, HDF5 1.14.6, numpy 2.4.6,
-Python 3.11.17. Against the v2 production image it differs by architecture and by the
+Python 3.11.17. Shard `s01` solved the same 127 packages. Against the v2 production image it differs by architecture and by the
 pymeep build string (`h19cc00f` for linux-64, `h66c3e7a` for linux-aarch64); the version,
 the build number, Python and MPI are the same. Installing from the committed file is the
 script's replay path; no job has exercised it yet.
@@ -58,8 +58,10 @@ with 16 staircase steps, and the port (11 rows, 50.0 Ω).
   reported. The other 8 do not change their count, so the harness lists no string for them:
   they are the columns just right of a downward staircase step, where the taller left
   column's FR-4 block reaches `e` past the boundary and Ey on the open face beyond the
-  patch reads FR-4, not the face. That second group is inferred from the box extents; the
-  record holds only its count.
+  patch reads FR-4, not the face. That second group is inferred from the box extents; this
+  record holds only its count. The parity pair below supports it: on the rectangle, where
+  no column gains rows from a neighbour, the audit still flags a count, and it is the
+  number of those step columns.
 - **Cause of the 14.** A run's sheet spans x from `i0·dx − e` to `i1·dx + e`, and Ey is sampled on
   the column boundaries. The Ey samples at `x = i·dx` therefore lie on column i's sheet
   and, when column i−1 is on the same plane, on that column's sheet too, so Meep reports
@@ -76,33 +78,36 @@ with 16 staircase steps, and the port (11 rows, 50.0 Ω).
 The `audit` stage stops at this failure, before its second audit (the `base` outline) and
 its step-timing probes, so neither ran.
 
-## The parity pair is not in this record
+**v2 and v3 give the same initial-geometry fields.** `v2_base_short_R2.5.json` is the
+initial geometry through v2 (`--geometry bent`); `v3_base_short_R2.5.json` is the same
+board through v3 (the dump's `base` outline, `--port config`); 8 ranks each, side by side
+on one instance, two snapshots to Meep time 863.4 (4,317 steps). Their layouts agree, their
+DFTs and S11 snapshots are identical (largest absolute and relative difference 0.0), and
+the v2 run's layout and audit equal the committed Graviton ones key by key. The v3 audit
+agrees with the v2 audit in every entry the two functions share, and it flags 4 columns,
+the 4 beside a downward staircase step of the bent rectangle.
 
-Shard `s01` runs the initial geometry through v2 and through v3 (the dump's `base` outline,
-v2's port rule), 8 ranks each, and compares the two records. Two 8-rank solves share one
-8-core instance there, which is slower than estimated: the submitting process stopped
-waiting at 45 min (its `--wait 2700`), and the shard was still executing at 10:22Z, 55 min
-after launch, when this record was cut. Its outputs are on the job bucket until the batch
-lifecycle removes them (30 days) and are collected with:
-
-```sh
-2am/infra/aws/repo-script-submit.py --collect rs-20261206T092606Z-e0aa72e6 --out <dir>
-```
-
-Until those records are committed and verified, the v3 sheet builder is checked live only by
-the audit above. No claim about v2/v3 field parity on the fleet host is made here.
+`parity_base_bent_R2.5.json` still says `pass: false`, so the shard exits 1: the stage's
+comparison requires the v3 audit to flag no column, which the false alarm defeats, and it
+lists `slice_Ex` and `slice_Ez` as unequal because the two audit functions record those
+slices in different formats. `meep_v3_verify.py` reads the pair directly and does not rely
+on that flag. The stage's comparison should take the audit's false alarm into account once
+the audit is corrected.
 
 ## What this does not establish
 
 - No S11 curve and no timing of the optimized board.
-- No timing anywhere, and no live check of the `base` outline through v3.
+- Nothing about the optimized board beyond its audit: the parity pair is the initial
+  geometry, and its two solves share one 8-core instance, so their 1.03 s/step is no timing
+  of either harness.
 - That the fleet can host the production solves. It cannot: from a fleet worker only the
   `heavy` profile launches (64 GiB, 2 h cap), R5 needs 134 GiB and 52,858 s on 32 Graviton4
   cores, and the fleet has no Graviton. `HARNESS_V3.md` has the numbers.
 
 ## Spend
 
-Two Spot `m7i.4xlarge` jobs: 28 s for the audit shard, and up to 6,600 s (the job cap) for
-the parity shard, which was still running when this record was cut. At the on-demand table rate of `scripts/aws/geode-worker.sh`, $0.768/h,
-that is at most $1.50, which bounds the Spot bill; the fleet ledger's per-job figures are
-not readable from this repository. The #1088 cap is $250.
+Two Spot `m7i.4xlarge` jobs, 28 s and 4,486 s of job wall time, about 1.3 instance-hours
+with boot and teardown. At the on-demand table rate of `scripts/aws/geode-worker.sh`,
+$0.768/h, that is $1.00, which bounds the Spot bill; the fleet ledger's per-job figures are
+not readable from this repository. The #1088 cap is $250. The intermediate `.partial.json`
+records of the pair are not committed.

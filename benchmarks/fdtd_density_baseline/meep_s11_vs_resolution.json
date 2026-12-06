@@ -266,7 +266,7 @@
     "first_live_checks": {
       "records": "meep_runs/v3/",
       "job": "rs-20261206T092606Z-e0aa72e6 (heavy profile, two Spot m7i.4xlarge)",
-      "spend_usd_upper_bound": 1.5
+      "spend_usd_upper_bound": 1.0
     },
     "no_new_aws_spend": false
   },
@@ -358,8 +358,8 @@
   },
   "aws_spend": {
     "this_increment_usd": 0.0,
-    "fleet_live_checks_usd_upper_bound": 1.5,
-    "cumulative_conservative_estimate_usd": 57.2,
+    "fleet_live_checks_usd_upper_bound": 1.0,
+    "cumulative_conservative_estimate_usd": 56.7,
     "cap_usd": 250,
     "note": "Estimate at the table rate from #1153, not an AWS bill. The index increment launched no instance; the bound on the #1428 live-check jobs is added to the cumulative figure."
   },
