@@ -173,6 +173,7 @@ jobs:
               --test high_contrast_fiber_benchmark \
               --test hybrid_port_lossy \
               --test hybrid_port_microstrip \
+              --test hybrid_port_microstrip_p2 \
               --test hybrid_port_modes \
               --test hybrid_port_modes_p2 \
               --test hybrid_port_phase5 \
@@ -331,6 +332,7 @@ jobs:
               --test high_contrast_fiber_benchmark \
               --test hybrid_port_lossy \
               --test hybrid_port_microstrip \
+              --test hybrid_port_microstrip_p2 \
               --test hybrid_port_modes \
               --test hybrid_port_modes_p2 \
               --test hybrid_port_phase5 \
