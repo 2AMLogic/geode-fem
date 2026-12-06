@@ -98,15 +98,24 @@ class RunFlow(unittest.TestCase):
         p = self.run_flow(5, cell=cell[:-1])
         self.assertNotEqual(p.returncode, 0)
 
+    def test_empty_cell_name_is_an_argument_error(self):
+        p = self.run_flow(5, cell="")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("--cell requires a nonempty cell name", p.stderr)
+
     def test_unrelated_logs_survive_and_custom_description_works(self):
         cell = self.cell_name()
         self.assertEqual(self.run_flow(9, cell=cell).returncode, 0)
         keep = self.out / "logs" / "manual" / "measurement.csv"
         keep.parent.mkdir(parents=True)
         keep.write_text("1,2\n")
-        # A failing run (missing cell) clears the old DOF but not the CSV.
+        operator_log = self.out / "logs" / "operator.log"
+        operator_log.write_text("measurement 42\n")
+        # Conversion fails before the mesh and check steps can run.
         self.assertNotEqual(self.run_flow(9, cell=cell + "Missing").returncode, 0)
-        self.assertTrue(keep.exists())
+        self.assertEqual(keep.read_text(), "1,2\n")
+        self.assertEqual(operator_log.read_text(), "measurement 42\n")
+        self.assertFalse((self.out / "logs" / "check.log").exists())
         self.assertFalse((self.out / "dof.txt").exists())
         # A layer map whose template sets its own description still converts.
         lm = json.loads(LAYERMAP.read_text())

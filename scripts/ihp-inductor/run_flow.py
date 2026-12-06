@@ -229,16 +229,15 @@ def bbox_um(layout):
 GENERATED = (
     "layout.json", "inductor.msh", "spec.json", "mesh_report.json",
     "check_report.json", "summary.json", "commands.txt", "dof.txt",
+    "logs/klayout-version.log", "logs/gmsh-version.log", "logs/geode-version.log",
+    "logs/apt-build-essential.log", "logs/rustup-install.log", "logs/cargo-build.log",
+    "logs/convert.log", "logs/mesh.log", "logs/check.log",
 )
 
 
 def clear_previous_attempt(out):
     for name in GENERATED:
         (out / name).unlink(missing_ok=True)
-    # Only the `<step>.log` files the flow writes; anything else a user
-    # keeps under `logs/` is not ours to delete.
-    for log in (out / "logs").glob("*.log"):
-        log.unlink(missing_ok=True)
 
 
 def main(argv=None):
@@ -254,6 +253,8 @@ def main(argv=None):
     ap.add_argument("--klayout", default="klayout", help="KLayout binary")
     ap.add_argument("--gmsh", help="gmsh binary (default: PATH, else the pinned SDK build)")
     args = ap.parse_args(argv)
+    if args.cell == "":
+        ap.error("--cell requires a nonempty cell name")
 
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
