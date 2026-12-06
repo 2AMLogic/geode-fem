@@ -12,3 +12,5 @@
 *.toc
 *.lof
 *.lot
+# papers/build-spot-job.sh control copies (regenerable from the published dirs)
+.spot-out/
