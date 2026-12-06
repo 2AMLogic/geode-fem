@@ -22,7 +22,7 @@
 use faer::c64;
 use geode_core::analytic::loaded_guide::{LoadedGuideMode, LsFamily, SlabLoadedGuide};
 use geode_core::analytic::port_mode_accuracy::{
-    UniformRefinement, match_refined_modes, mode_local_indicator,
+    UniformRefinement, match_refined_modes, mode_accuracy_p2, mode_local_indicator,
 };
 use geode_core::analytic::port_mode_sensitivity::{
     FaceDesign, FaceModes, PortFace, PortModeSensitivityError, cluster_sensitivity, real_eps,
@@ -94,6 +94,92 @@ fn solve(f: &Fixture, k0: f64, n_evanescent: usize) -> HybridPortModeSet {
         &opts,
     )
     .unwrap_or_else(|e| panic!("solve: {e}"))
+}
+
+#[test]
+fn slab_accuracy_uses_the_matched_observed_rate() {
+    let k0 = 3.0;
+    let f = fixture(4, 2.25, 1.0);
+    let masks = HybridPecMasks::from_mesh(&f.mesh, None);
+    let face = PortFace {
+        mesh: &f.mesh,
+        interior_edge_mask: &masks.interior_edge_mask,
+        free_node_mask: &masks.free_node_mask,
+        k0,
+    };
+    let opts = HybridPortOpts {
+        n_evanescent: 0,
+        ..Default::default()
+    };
+    let coarse = solve(&f, k0, 0);
+    let oracle = SlabLoadedGuide::new(A, B, D, 2.25).modes(k0, -60.);
+    // Track the isolated LSM10 root independently by proximity to its analytic beta.
+    let root = &oracle[0];
+    assert_eq!((root.family, root.m, root.n), (LsFamily::Lsm, 1, 0));
+    let nearest = |modes: &HybridPortModeSet| {
+        modes
+            .modes
+            .iter()
+            .min_by(|a, b| {
+                (a.beta_sq - root.beta_sq)
+                    .abs()
+                    .total_cmp(&(b.beta_sq - root.beta_sq).abs())
+            })
+            .unwrap()
+            .beta
+    };
+    let m = &coarse.modes[0];
+    assert_eq!(m.beta, nearest(&coarse));
+    let two_levels = mode_accuracy_p2(face, &f.eps_r, &[m], &opts, false).unwrap()[0].unwrap();
+    assert_eq!(two_levels.rate, 2.0);
+    let result = mode_accuracy_p2(face, &f.eps_r, &[m], &opts, true).unwrap()[0].unwrap();
+    let r = UniformRefinement::new(
+        &f.mesh,
+        &f.eps_r,
+        face.interior_edge_mask,
+        face.free_node_mask,
+    );
+    let rr = UniformRefinement::new(&r.mesh, &r.eps_r, &r.interior_edge_mask, &r.free_node_mask);
+    let matched = |r: &UniformRefinement| {
+        let masks = HybridPecMasks::from_mesh(&r.mesh, None).p2_masks(&r.mesh);
+        nearest(
+            &solve_hybrid_port_modes_p2(
+                &r.mesh,
+                &r.eps_r,
+                &masks.interior_dof_mask,
+                &masks.free_node_mask,
+                k0,
+                &opts,
+            )
+            .unwrap(),
+        )
+    };
+    let (mid, fine) = (matched(&r), matched(&rr));
+    assert!((result.beta_refined - mid).norm() < 1e-9);
+    let rate = ((m.beta - mid).norm() / (mid - fine).norm())
+        .log2()
+        .clamp(0.5, 4.);
+    assert!(
+        rate < 3.999,
+        "expected a sub-fourth-order triple, got {rate}"
+    );
+    assert!(
+        (result.rate - rate).abs() < 1e-5,
+        "rate {} vs {rate}",
+        result.rate
+    );
+    let estimate = (m.beta - mid).norm() / mid.norm() / (1. - 2_f64.powf(-rate));
+    assert!((result.estimate / estimate - 1.).abs() < 1e-6);
+    let ratio = result.estimate / beta_err(m.beta_sq, root.beta_sq);
+    assert!(
+        (0.5..=2.).contains(&ratio),
+        "estimate / analytic error = {ratio}"
+    );
+    println!("LSM10 Richardson exponent {rate:.5}, estimate / coarse analytic error {ratio:.5}");
+    let target = estimate / 8.;
+    assert!(
+        (result.required_h(0.25, target) - 0.25 * (target / estimate).powf(1. / rate)).abs() < 1e-6
+    );
 }
 
 #[test]
