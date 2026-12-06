@@ -733,6 +733,21 @@ const MANIFEST: &[Entry] = &[
          re-solves three of its points, see benchmarks/tcda_design/README.md)",
     ),
     a(
+        "benchmarks/tcda_design/results_p2.toml",
+        "written by a release run of the TestBackend (f64) Design A example in its forward \
+         re-solve mode: TCDA_DESIGN_FORWARD_FROM=benchmarks/tcda_design/results.toml \
+         TCDA_DESIGN_ORDER=2 cargo run --release -j2 -p geode-core --example tcda_design_run \
+         (issue #1581; the p=2 re-solve of the #1579 design on its own grid, see \
+         benchmarks/tcda_design/README.md)",
+    ),
+    b(
+        "benchmarks/tcda_design/results_p2.points.toml",
+        "per-point journal of the bucket-A benchmarks/tcda_design/results_p2.toml: the same \
+         TestBackend (f64) run's raw output, appended as each grid point was solved (carries \
+         generated_at_commit; the record derived from it holds the trio, and \
+         tests/tcda_design.rs ties that record's tables to this journal)",
+    ),
+    a(
         "benchmarks/tcda_design/cma/cmaes_n52.toml",
         "python3 benchmarks/patch_antenna_conformal/scripts/cma_loop.py --exe \
          <target>/release/examples/tcda_design_cma --budget 60 --sigma0 0.3 --seed 11 \
