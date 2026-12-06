@@ -1035,7 +1035,7 @@ This section collects what the repository has measured about run time and
 memory against Palace, and then what geode-fem adds that Palace does not
 provide. It uses only committed data; every number in
 Table~\ref{tab:palace-wins} is read from the file named in its source
-column. The long form is \texttt{docs/research/geode-vs-palace-comparison.md}.
+column. The long form is \path{docs/research/geode-vs-palace-comparison.md}.
 
 \paragraph{Where Palace is ahead.}
 Table~\ref{tab:palace-wins} lists the three places where the measurements
@@ -1043,75 +1043,96 @@ favor Palace.
 
 \begin{table}[htbp]
   \centering
-  \caption{Measured cases in which Palace is ahead. At the large size the
-  Palace memory is the per-rank maximum of $4.1$\,GB times eight ranks, an
-  aggregate of about $33$\,GB. The $133$k-DOF wall clocks are medians of three
-  runs on one otherwise idle host.}
+  \caption{Measured cases in which Palace is ahead. At $1.16$M DOF the
+  same-host measurement is on a $61$\,GB host, where Palace completes and
+  geode-fem runs out of memory; the completed geode-fem COLAMD run and the
+  custom-AMD kill are from a later run on a larger-memory host, so the two
+  wall clocks are not a same-host timing. Palace's $4.1$\,GB figure is the
+  maximum single-rank RSS; eight times that maximum gives an upper bound of
+  about $33$\,GB on summed rank RSS, not an aggregate RSS measurement. The
+  $133$k-DOF wall clocks are medians of three runs on one otherwise idle host.}
   \label{tab:palace-wins}
   \footnotesize
   \begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.17\linewidth}>{\raggedright\arraybackslash}p{0.50\linewidth}>{\raggedright\arraybackslash}p{0.27\linewidth}@{}}
     \toprule
-    Case & Reading & Source (under \texttt{benchmarks/transmon\_bench\_cpu/}) \\
+    Case & Reading & Source (under \path{benchmarks/}) \\
     \midrule
     $1.16$M DOF, $\sigma = 4.5$\,GHz, six modes &
-    geode-fem direct (COLAMD): $565.5$\,s, $92.2$\,GB, completed. geode-fem with a custom AMD ordering: killed at $128.5$\,GB. Palace, eight ranks: $423$\,s, about $33$\,GB. &
-    \texttt{geode\_runs\_1p16M\_2026-07-15.log}; \texttt{results.toml}, \texttt{[matched.large\_scale]} \\
+    Same $61$\,GB host: Palace, eight ranks, completes in $423.1$\,s with $4.1$\,GB maximum single-rank RSS (upper bound of about $33$\,GB on summed rank RSS); geode-fem direct is OOM-killed at $63.9$\,GB before returning modes. Later, larger-memory host: geode-fem direct (COLAMD) completes in $565.5$\,s at $92.2$\,GB; custom AMD ordering is killed at $128.5$\,GB. &
+    \path{transmon_bench_cpu/results.toml} (\path{[matched.large_scale]}); \path{transmon_bench_cpu/geode_runs_1p16M_2026-07-15.log} \\
     Interior eigensolve at $\sigma = 4.5$\,GHz, matrix-free &
-    The AMS-preconditioned MINRES inner solve plateaus: $14{,}300$ iterations, $\lVert r\rVert \approx 2.57\times10^{-6}$, still in the first outer step when stopped; the plateau does not change with the coarse solve. Palace factorizes the shift-invert operator. &
-    \texttt{sigma4p5\_deepshift\_characterization.md} \\
+    The AMS-preconditioned MINRES inner solve plateaus: $14{,}300$ iterations, relative preconditioned residual $\lVert r\rVert_{M^{-1}}/\lVert r_0\rVert_{M^{-1}} \approx 2.57\times10^{-6}$, still in the first outer step when stopped. A later coarse-solve comparison records SGS, AMG and exact direct-LU coarse solves all plateauing near $1.1\times10^{-5}$ ($1.09\times10^{-5}$ at $2{,}000$ iterations in \path{[result]}). Palace factorizes the shift-invert operator. &
+    \path{transmon_bench_cpu/sigma4p5_deepshift_characterization.md}; \path{transmon_ams_minres_133k/results.toml} (\path{[gate_decision]}) \\
     $133$k DOF, eight wide, wall clock &
     Palace without field output: $23.6$\,s. geode-fem, requests that return Palace's six modes: $27.3$\,s and $29.1$\,s (oracle-tuned), $51.1$\,s (port-aware). &
-    \texttt{results\_like\_for\_like\_m6i.toml} (2026-10-08 re-timing) \\
+    \path{transmon_bench_cpu/results_like_for_like_m6i.toml} (2026-10-08 re-timing) \\
     \bottomrule
   \end{tabular}
 \end{table}
 
-At the large size the 1.16M-DOF geode-fem mode list is not an oracle-checked
-answer: no Palace eigenvalue file is committed for that mesh, so the
-comparison is of a request, not of a verified answer, and geode-fem is the
-slower and heavier of the two either way.
+At $1.16$M DOF the two wall clocks come from different hosts: on the $61$\,GB
+host geode-fem runs out of memory before returning modes while Palace
+completes, and the $565.5$\,s geode-fem COLAMD run is from a later,
+larger-memory host. In addition, no Palace eigenvalue file is committed for
+that mesh, so the completed geode-fem mode list is not an oracle-checked
+answer; the comparison is of a request, not of a verified answer. Even on the
+larger-memory host, geode-fem takes more memory ($92.2$\,GB against the
+$\approx 33$\,GB upper bound on Palace's summed rank RSS) and does not match
+the $61$\,GB host's $423.1$\,s Palace run.
 
 \paragraph{Readings that lean toward geode-fem, and why they are not wins.}
-On the same $133$k-DOF mesh geode-fem takes $33$ to $35$\,s on one core for
-the six-mode requests ($67$\,s port-aware), against $113.0$\,s (one run,
-without field output) to $186.8$\,s for Palace on one rank, and uses $33$ to
-$92$ core-seconds against $113$ to $267$. We do not enter these as wins. The
-Palace build is the vendored recipe's, without libxsmm and with
-\texttt{-march=x86-64-v2}, so its times are an upper bound for a tuned
-build. Its MPICH ranks busy-wait, so its core-seconds are close to ranks
-times wall clock by construction. Its times include an error estimator
-($40.2$\,s of the $112.9$\,s one-rank run without field output) that the
-geode-fem benchmark has no counterpart for. Palace also solves about $17\%$
-more unknowns. Two of the three geode-fem six-mode requests were tuned
-against Palace's answer. Source: the same file as the last row of
-Table~\ref{tab:palace-wins}.
+On the same $133$k-DOF mesh, across the three routes that recover Palace's six
+fixture-request modes, geode-fem has one-core medians of $33.21$ and
+$34.45$\,s (oracle-tuned) and $67.26$\,s (port-aware), against $113.0$\,s
+(one run, without field output) to $186.8$\,s for Palace on one rank, and uses
+$33.20$--$91.72$ core-seconds across widths against $112.98$--$266.66$ for
+Palace. We do not enter these as wins. The Palace build is the vendored
+recipe's, without libxsmm and with \texttt{-march=x86-64-v2}, so its times are
+an upper bound for a tuned build. Its MPICH ranks busy-wait, so its
+core-seconds are close to ranks times wall clock by construction. Its times
+include an error estimator ($40.2$\,s of the $112.9$\,s one-rank run without
+field output, from \path{[palace_fixture]}) that the geode-fem benchmark has
+no counterpart for. Palace also solves about $17\%$ more unknowns. Two of the
+three geode-fem six-mode requests were tuned against Palace's answer. Source:
+the same file as the last row of Table~\ref{tab:palace-wins}.
 
 \paragraph{The admission.}
 There is no case measured here in which geode-fem is clearly preferred on raw
-solve performance. Palace is ahead at scale, in memory at scale, in the
-interior eigensolve at the physical shift, and in eight-wide wall clock at
-$133$k DOF. This agrees with the \emph{Not claimed} row of
+solve performance. Palace completes at $1.16$M DOF where geode-fem runs out of
+memory on the same $61$\,GB host (with a summed-rank RSS upper bound of about
+$33$\,GB against $92.2$\,GB for geode-fem on a larger-memory host), handles
+the interior eigensolve at the physical shift, and leads in eight-wide wall
+clock at $133$k DOF. This agrees with the \emph{Not claimed} row of
 Table~\ref{tab:tiers}, which lists a speed advantage over Palace.
 
 \paragraph{What geode-fem adds: solver-derived design sensitivities.}
-geode-fem differentiates through the solve with a discrete adjoint that reuses
-the forward factorization, and each result below is asserted against a central
-finite difference of the whole pipeline by a committed test. The set covers
-material and geometry derivatives for the scalar electrostatic problem
-(relative error below $10^{-4}$), for the driven $H(\mathrm{curl})$ problem
-(below $10^{-3}$), and for eigenmodes
-(\texttt{tests/transmon\_eigen\_sensitivity.rs}: material $<10^{-4}$, geometry
-$<5\times10^{-3}$), plus a magnetostatic inductance derivative
-(\texttt{tests/magnetostatic\_inductance.rs}). On the real DeviceLayout mesh
-the island-pad shape derivative of the capacitance agrees with a central
-finite difference to $1.154\times10^{-4}$
-(\texttt{benchmarks/transmon\_diffopt/pad\_results.toml}), and the damped
-Newton design of a capacitor geometry parameter in
-\texttt{benchmarks/transmon\_diffopt/results.toml} uses one forward and one
-adjoint solve per step. Section~\ref{sec:reopt} gives this paper's own
-gradient check and re-optimization with their controls. We state the
-capability, not a speedup: a derivative-free design loop needs extra forward
-solves per parameter, and no wall-clock advantage is claimed. As a
+geode-fem computes design sensitivities directly from its FEM operators, and
+each result below is asserted against a central finite difference of the whole
+pipeline by a committed test. For the linear-solve problems it uses a discrete
+adjoint that reuses the forward factorization: material and geometry
+derivatives for the scalar electrostatic problem (relative error below
+$10^{-4}$ for general objectives, below $10^{-3}$ for capacitance and $E_C$
+shape gradients), material and geometry derivatives for the driven
+$H(\mathrm{curl})$ problem (below $10^{-3}$; below $5\times10^{-3}$ on
+matched-UPML shape tests), and a magnetostatic inductance derivative
+(\path{crates/geode-core/tests/magnetostatic_inductance.rs}, below $10^{-4}$).
+For simple eigenmodes of the symmetric pencil, no adjoint solve is needed: as
+in Eq.~\eqref{eq:hf-eig}, the eigenvalue derivative is evaluated from the
+computed eigenpair alone
+(\path{crates/geode-core/tests/transmon_eigen_sensitivity.rs}: uniform
+material and tensor-$\varepsilon$ geometry $<10^{-4}$, per-region material
+$<5\times10^{-4}$, isotropic geometry $<5\times10^{-3}$). On the real
+DeviceLayout mesh the island-pad shape derivative of the capacitance agrees
+with a central finite difference to $1.154\times10^{-4}$
+(\path{benchmarks/transmon_diffopt/pad_results.toml}), and the damped Newton
+design of a capacitor geometry parameter in
+\path{benchmarks/transmon_diffopt/results.toml} uses one forward and one
+adjoint solve per step (sharing one factorization). Section~\ref{sec:reopt}
+gives this paper's own gradient check and re-optimization with their controls.
+We state the capability, not a speedup: finite-difference gradients require
+extra forward solves per parameter, whereas a derivative-free loop need not
+when a physical scaling law supplies the slope (as the scaling-law control in
+Section~\ref{sec:reopt} shows), and no wall-clock advantage is claimed. As a
 cross-check that adds a derivative, geode-fem sits beside Palace; it is not
 offered as a faster replacement for it.
 
