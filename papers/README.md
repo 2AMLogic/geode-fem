@@ -18,7 +18,8 @@ The following historical inputs stay in-tree:
 
 - **Conformal antenna v1–v11 and their critic siblings.** The evidence verifier
   compares these directories with the merge base and reads v9–v11 directly.
-- **Transmon v9–v22.** The figure checks read v9 and v19, and the evidence
+- **Transmon v6–v22.** The v9 and v10 evidence verifiers compare the v6–v8
+  manuscripts, and v9 also reads the v6 bibliography. The figure checks read v9 and v19. The evidence
   verifier checks the v10–v22 manuscripts and reads the v9 literature search.
   Anvil also uses the v0 literature search when drafting.
 - **Motor v6, v17 and v19–v22.** The coarse-physics screen reads v6.
@@ -32,7 +33,7 @@ To recover one:
 ```bash
 git checkout papers-archive-2026-11 -- papers/<thread>/<thread>.N
 # or read a single file without touching the tree:
-git show papers-archive-2026-11:papers/transmon-benchmark/transmon-benchmark.8/main.tex
+git show papers-archive-2026-11:papers/transmon-benchmark/transmon-benchmark.3/main.tex
 ```
 
 Prose in the `BRIEF.md` files and in older docs that mentions a pruned version
