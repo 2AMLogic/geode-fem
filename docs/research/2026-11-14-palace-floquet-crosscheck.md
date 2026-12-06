@@ -1,7 +1,8 @@
 # Can Palace model the Design A Floquet cell? — desk research for the #1581 cross-check
 
 **Issue:** #1629 (research note; sizes the Phase-4 cross-check in #1581, Epic #1252) ·
-**Date:** 2026-11-14 · **geode:** `origin/main` at `8f31f5f9`.
+**Date:** 2026-11-14 · **geode:** `origin/main` at `8f31f5f9`; geode-side line references
+re-verified at `2388e271` (2026-12-06).
 
 **Status.** Answered (desk research against Palace's source and in-tree documentation at a
 stated version; no Palace run, no config written — both out of scope here). One verdict, at
@@ -92,8 +93,10 @@ the *incidence angle constant* across a sweep (`"FloquetReferenceFrequency"`,
 `palace/utils/iodata.cpp:737-742`). The grating example uses exactly this for a swept
 oblique incidence (`examples/dielectric_grating/dielectric_grating_uniform.json:31-63`).
 
-So a geode scan grid (one factorization per angle in-process,
-`FloquetCell::scan_cut`, `crates/geode-core/src/driven/floquet.rs:1639-1645`) maps to **N
+So a geode scan grid (one factorization per grid point in-process — each
+`edge_scan_impedance` call is one LU and one back-solve,
+`crates/geode-core/src/driven/floquet.rs:1741-1767`, and `max_gamma_active` walks the
+`(ω, θ, φ)` grid, `crates/geode-core/tests/common/tcda_baseline.rs:485`) maps to **N
 Palace runs, one per angle** — the same one-invocation-per-config pattern this repo's
 Palace benchmark tooling already uses (`benchmarks/gpu_driven_scaling/`). Each run
 re-assembles the `k_F`-dependent terms, so there is no reuse loss to model; the cost
@@ -103,11 +106,11 @@ difference is process overhead, not capability.
 
 **Geode side (fixed by the code):** `FloquetCell::edge_scan_impedance(omega, theta, phi,
 edge)` returns the scan impedance `Z = −V/I` of a unit delta-gap current on one full edge
-DOF — a lumped feed in a Bloch-phased cell (`crates/geode-core/src/driven/floquet.rs:1606`);
+DOF — a lumped feed in a Bloch-phased cell (`crates/geode-core/src/driven/floquet.rs:1741`);
 `Γ = (Z − z_ref)/(Z + z_ref)` with real feed-line impedance `z_ref`
 (`crates/geode-core/tests/common/tcda_design.rs:16`), wrapped by `gamma_active`
-(`crates/geode-core/tests/common/tcda_baseline.rs:339`) and reduced over a scan grid by
-`max_gamma_active`.
+(`crates/geode-core/tests/common/tcda_baseline.rs:359`) and reduced over a scan grid by
+`max_gamma_active` (`crates/geode-core/tests/common/tcda_baseline.rs:485`).
 
 **Palace counterpart, feed-side (primary):** the lumped-port S-parameter.
 `LumpedPortData::GetSParameter` projects the solution field onto the port mode,
@@ -173,8 +176,8 @@ p=2 re-centre half of #1581 is untouched by this note.
   `docs/src/` files are the sources of the published palace.readthedocs.io pages.
 - Pin provenance: `reference/palace/docker/{Dockerfile:47,Dockerfile.cuda:97,Dockerfile.tuned:86}`;
   `reference/fixtures/transmon_palace/results_controls_1123/*/palace.json:56`.
-- Geode side: `crates/geode-core/src/driven/floquet.rs:1600-1660`;
+- Geode side: `crates/geode-core/src/driven/floquet.rs:1728-1767`;
   `crates/geode-core/tests/common/tcda_design.rs:16`;
-  `crates/geode-core/tests/common/tcda_baseline.rs:339-368`.
+  `crates/geode-core/tests/common/tcda_baseline.rs:359-388` and `:485`.
 - Format precedent: `docs/research/geode-vs-palace-comparison.md` (contains no
   periodic/Floquet/Bloch content; not overlapped by this note).
