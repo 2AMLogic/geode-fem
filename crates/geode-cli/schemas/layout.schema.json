@@ -139,6 +139,14 @@
       "additionalProperties": false,
       "description": "One dielectric slab of the layer stack.",
       "properties": {
+        "conductivity_s_m": {
+          "description": "Volumetric electrical conductivity σ in S/m (`> 0`), e.g. a\nsemiconductor substrate (additive in v1, issue #1288). Omit (or\n`null`) for an insulator. The driven starter spec passes it to the\nslab's material (`materials[].conductivity_s_m`); the static and\neigen analyses have no conduction term and leave it out, as they\ndo the imaginary part of `eps_r`.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "eps_r": {
           "default": [
             1.0,

@@ -7,6 +7,9 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ### 2026-12-06
 
+- **PR #1901**: fix: audit shared Ey sheet boundaries in the Meep harness
+- **PR #1899**: feat(meep): first live checks of harness v3 on the Spot batch fleet
+- **PR #1894**: docs(papers): build the v2 paper PDFs on the Spot batch fleet
 - **PR #1793**: docs(papers): prune superseded version snapshots, archive at papers-archive-2026-11
 - **Issue #1629** (closed): Research note: can Palace model the Design A Floquet cell for the #1581 cross-check?
 - **PR #1889**: docs: Palace can model the Design A Floquet cell (crosscheck note)
