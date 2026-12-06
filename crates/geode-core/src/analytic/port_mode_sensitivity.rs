@@ -1200,6 +1200,15 @@ impl<'a> FaceCtx<'a> {
         })
     }
 
+    fn validate_layout(&self, v: &FullVec) -> Result<(), PortModeSensitivityError> {
+        if v.t.len() != self.n_t || v.z.len() != self.n_z {
+            return Err(PortModeSensitivityError::InvalidInput(
+                "the mode set does not belong to this face (DOF layout mismatch)".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     fn gather(&self, v: &FullVec) -> Vec<c64> {
         self.free
             .iter()
@@ -1602,11 +1611,7 @@ impl<'a> HybridModeDerivative<'a> {
             FaceModes::Real(set) => ShippedMode::Real(set.modes[mode].clone()),
             FaceModes::Lossy(set) => ShippedMode::Lossy(set.modes[mode].clone()),
         };
-        if list[mode].z.t.len() != ctx.n_t || list[mode].z.z.len() != ctx.n_z {
-            return Err(PortModeSensitivityError::InvalidInput(
-                "the mode set does not belong to this face (DOF layout mismatch)".to_string(),
-            ));
-        }
+        ctx.validate_layout(&list[mode].z)?;
         if cond[mode] <= super::port_modes::PAIR_DEGENERATE_TOL || cond[mode].is_nan() {
             return Err(PortModeSensitivityError::DegeneratePairing {
                 mode,
@@ -2505,6 +2510,7 @@ pub fn cluster_sensitivity(
     let m = members.len();
     let mut norms = Vec::with_capacity(m);
     for &j in &members {
+        ctx.validate_layout(&list[j].z)?;
         if cond[j] <= super::port_modes::PAIR_DEGENERATE_TOL || cond[j].is_nan() {
             return Err(PortModeSensitivityError::DegeneratePairing {
                 mode: j,

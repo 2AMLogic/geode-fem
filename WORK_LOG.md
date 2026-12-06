@@ -7,6 +7,9 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ### 2026-12-06
 
+- **PR #1793**: docs(papers): prune superseded version snapshots, archive at papers-archive-2026-11
+- **Issue #1629** (closed): Research note: can Palace model the Design A Floquet cell for the #1581 cross-check?
+- **PR #1889**: docs: Palace can model the Design A Floquet cell (crosscheck note)
 - **Issue #1741** (closed): CI: m-z integration default-tier step (core-tests-b) has no in-script bound or log-retention step — a hang there burns the 45-min job bound and discards the log
 - **Issue #1266** (closed): [#835 P4] Goal-oriented DWR for S-parameters and eigenfrequency — GoalFunctional shared with the adjoint gradients
 
