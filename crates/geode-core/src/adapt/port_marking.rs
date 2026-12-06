@@ -6,7 +6,7 @@
 //! whose accuracy estimate is too coarse only raises the "refine port face
 //! to h ≤ …" warning. Phase 5 makes the estimate **drive** the refinement
 //! instead. This module is the marking step for the lossless hybrid port
-//! face, built from three pieces that already exist:
+//! face, built from four pieces that already exist:
 //!
 //! 1. **Whether.** Per propagating mode, the relative `β` estimate of the
 //!    `h/2` re-solve ([`ModeAccuracy`]) decides: above the port's configured
@@ -19,6 +19,13 @@
 //!    bounds ([`face_to_tet_map`]): the depth-zero layer of the feed. The
 //!    owners are listed once each across the modes of a face and the faces
 //!    of a level ([`PortMarks`]).
+//! 4. **How far.** [`PortMarks::graded`] extends the owners along the feed:
+//!    layer `k + 1` is every tet sharing a face with a tet of layer `k`, up
+//!    to the requested depth. The 3-D field next to the port is then
+//!    resolved like the refined mode instead of dropping to the coarse size
+//!    at the port plane. The walk reads the face connectivity of the current
+//!    mesh only ([`TetAdjacency`]), which a refined mesh keeps: refinement
+//!    turns an extruded fixture into a plain `TaggedTetMesh`.
 //!
 //! A mode without an estimate (no refined counterpart matched, or the
 //! refined solve failed) is reported as such and never marked: a **missing**
@@ -26,16 +33,19 @@
 //! at or below the threshold.
 //!
 //! Not yet wired into [`super::driver`]: the union with the volume marks,
-//! the feed grading depth, the Z₀ estimate and the lossy twin are the
-//! remaining Phase 5 slices.
+//! the Z₀ estimate and the lossy twin are the remaining Phase 5 slices,
+//! and so is the CLI key for the grading depth.
 //!
 //! [`mode_local_indicator`]: crate::analytic::port_mode_accuracy::mode_local_indicator
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use crate::adapt::driver::dorfler_mark;
 use crate::analytic::port_mode_accuracy::ModeAccuracy;
 use crate::assembly::electrostatic::face_to_tet_map;
 use crate::driven::ports::PortFaceError;
-use crate::mesh::TetMesh;
+use crate::mesh::{TET_LOCAL_FACES, TetMesh};
 use crate::vec3::sorted3;
 
 /// The volume tets behind one port face: for every face triangle, the tet
@@ -86,6 +96,92 @@ impl PortFaceOwners {
     /// The tet behind each face triangle, in face-triangle order.
     pub fn tet_of_tri(&self) -> &[usize] {
         &self.tet_of_tri
+    }
+}
+
+/// Which tets share a face: the face adjacency of a tetrahedral mesh, over
+/// which port marks are graded along the feed ([`PortMarks::graded`]).
+///
+/// A port face lies on the boundary, so no tet lies behind it for the walk
+/// to cross to. The walk needs no extrusion bookkeeping, which a refinement
+/// loses: any [`TetMesh`] carries the connectivity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TetAdjacency {
+    /// Per tet, in [`TET_LOCAL_FACES`] order, the tet across each of its
+    /// four faces; `None` on the boundary.
+    across: Vec<[Option<usize>; 4]>,
+}
+
+impl TetAdjacency {
+    /// Resolve the face neighbours of every tet of `volume`.
+    ///
+    /// # Errors
+    ///
+    /// [`PortMarkingError::NonManifoldFace`] when three or more tets share
+    /// a face: the layers cannot be walked across such a face.
+    pub fn new(volume: &TetMesh) -> Result<Self, PortMarkingError> {
+        let mut across = vec![[None; 4]; volume.n_tets()];
+        let mut first: HashMap<[u32; 3], (usize, usize)> =
+            HashMap::with_capacity(2 * volume.n_tets());
+        for (t, tet) in volume.tets.iter().enumerate() {
+            for (f, lf) in TET_LOCAL_FACES.iter().enumerate() {
+                let face = sorted3([tet[lf[0]], tet[lf[1]], tet[lf[2]]]);
+                match first.entry(face) {
+                    Entry::Vacant(slot) => {
+                        slot.insert((t, f));
+                    }
+                    Entry::Occupied(slot) => {
+                        let &(u, g) = slot.get();
+                        if across[u][g].is_some() {
+                            return Err(PortMarkingError::NonManifoldFace { face, tet: t });
+                        }
+                        across[u][g] = Some(t);
+                        across[t][f] = Some(u);
+                    }
+                }
+            }
+        }
+        Ok(Self { across })
+    }
+
+    /// The tets within `depth` face-adjacency layers of `seeds`, ascending
+    /// and each once: the seeds, then `depth` times over every tet sharing
+    /// a face with a tet of the layer before that no layer holds yet. The
+    /// walk stops early when a layer adds nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`PortMarkingError::UnknownTet`] for a seed that is not a tet of the
+    /// mesh the adjacency was built from.
+    fn within(&self, seeds: &[usize], depth: usize) -> Result<Vec<usize>, PortMarkingError> {
+        let n_tets = self.across.len();
+        if let Some(&tet) = seeds.iter().find(|&&t| t >= n_tets) {
+            return Err(PortMarkingError::UnknownTet { tet, n_tets });
+        }
+        let mut reached = vec![false; n_tets];
+        let mut layer: Vec<usize> = Vec::new();
+        for &t in seeds {
+            if !reached[t] {
+                reached[t] = true;
+                layer.push(t);
+            }
+        }
+        for _ in 0..depth {
+            let mut next = Vec::new();
+            for t in layer {
+                for neighbour in self.across[t].into_iter().flatten() {
+                    if !reached[neighbour] {
+                        reached[neighbour] = true;
+                        next.push(neighbour);
+                    }
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            layer = next;
+        }
+        Ok((0..n_tets).filter(|&t| reached[t]).collect())
     }
 }
 
@@ -157,6 +253,23 @@ pub enum PortMarkingError {
         n: usize,
         /// Triangles of the face.
         n_tris: usize,
+    },
+    /// Three or more tets share a face ([`TetAdjacency::new`]): the feed
+    /// layers cannot be walked across it.
+    #[error("face {face:?} is shared by more than two tets (tet {tet} is the third)")]
+    NonManifoldFace {
+        /// The face, node IDs ascending.
+        face: [u32; 3],
+        /// The first tet found that overfills the face.
+        tet: usize,
+    },
+    /// A marked tet is not a tet of the mesh the adjacency was built from.
+    #[error("marked tet {tet} is not a tet of the mesh ({n_tets} tets)")]
+    UnknownTet {
+        /// The offending index.
+        tet: usize,
+        /// Tets in that mesh.
+        n_tets: usize,
     },
 }
 
@@ -239,6 +352,30 @@ impl PortMarks {
             self.tets.dedup();
         }
         Ok(())
+    }
+
+    /// These marks extended `depth` layers along the feed: ascending, each
+    /// tet once.
+    ///
+    /// Layer 0 is [`Self::tets`], the owners of the marked face triangles,
+    /// so depth 0 returns them as they are. Layer `k + 1` adds every tet
+    /// sharing a face with a tet of layer `k` that no earlier layer holds.
+    /// The refined band behind the marked triangles is then `depth + 1`
+    /// layers thick instead of stopping at the port plane; being a walk
+    /// over faces, it also spreads sideways as it goes. A port face bounds
+    /// the mesh, so nothing lies behind it to cross to. [`Self::tets`] is
+    /// left as it was.
+    ///
+    /// # Errors
+    ///
+    /// [`PortMarkingError::UnknownTet`] when a mark is not a tet of the
+    /// mesh `adjacency` was built from.
+    pub fn graded(
+        &self,
+        adjacency: &TetAdjacency,
+        depth: usize,
+    ) -> Result<Vec<usize>, PortMarkingError> {
+        adjacency.within(&self.tets, depth)
     }
 
     /// `true` when no tet is marked.
@@ -562,5 +699,115 @@ mod tests {
             ));
             assert_eq!(marks, before);
         }
+    }
+
+    /// A chain of three tets, `[0, 1, 2, 3]`, `[1, 2, 3, 4]` and
+    /// `[2, 3, 4, 5]`: consecutive tets share a face, the first and the
+    /// last only the edge `{2, 3}`.
+    fn three_tets() -> TetMesh {
+        TetMesh {
+            nodes: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [1.0, 1.0, 1.0],
+                [2.0, 0.0, 0.0],
+            ],
+            tets: vec![[0, 1, 2, 3], [1, 2, 3, 4], [2, 3, 4, 5]],
+            physical_groups: Default::default(),
+        }
+    }
+
+    /// A mark set of exactly `tets`: the marking itself is not under test.
+    fn marked_with(tets: &[usize]) -> PortMarks {
+        PortMarks {
+            theta: 0.5,
+            tets: tets.to_vec(),
+            modes: Vec::new(),
+        }
+    }
+
+    /// Tets 0 and 1 of `two_tets` share `{1, 2, 3}`: local face 0 of tet 0
+    /// and local face 3 of tet 1. Every other face is on the boundary.
+    #[test]
+    fn tets_across_a_shared_face_are_neighbours_and_boundary_faces_have_none() {
+        let adjacency = TetAdjacency::new(&two_tets()).unwrap();
+        assert_eq!(
+            adjacency.across,
+            [[Some(1), None, None, None], [None, None, None, Some(0)]]
+        );
+    }
+
+    /// Every depth adds the tets across a face: along the chain `0 – 1 – 2`.
+    /// The walk stops when a layer is empty, and empty marks stay empty.
+    #[test]
+    fn grading_adds_one_face_layer_per_depth() {
+        let adjacency = TetAdjacency::new(&three_tets()).unwrap();
+        for (depth, expected) in [
+            (0usize, vec![0]),
+            (1, vec![0, 1]),
+            (2, vec![0, 1, 2]),
+            (3, vec![0, 1, 2]),
+            (usize::MAX, vec![0, 1, 2]),
+        ] {
+            assert_eq!(
+                marked_with(&[0]).graded(&adjacency, depth).unwrap(),
+                expected,
+                "depth {depth}"
+            );
+        }
+        assert_eq!(
+            marked_with(&[1]).graded(&adjacency, 1).unwrap(),
+            [0, 1, 2],
+            "from the middle of the chain both ends are one face away"
+        );
+        assert_eq!(
+            marked_with(&[2, 0, 2]).graded(&adjacency, 0).unwrap(),
+            [0, 2],
+            "seeds are listed once, in whatever order they come"
+        );
+        assert!(marked_with(&[]).graded(&adjacency, 3).unwrap().is_empty());
+    }
+
+    /// A mark that is not a tet of the mesh the adjacency was built from is
+    /// rejected before anything is graded.
+    #[test]
+    fn a_mark_of_another_mesh_is_rejected() {
+        let adjacency = TetAdjacency::new(&two_tets()).unwrap();
+        let err = marked_with(&[0, 7]).graded(&adjacency, 1).unwrap_err();
+        assert!(
+            matches!(err, PortMarkingError::UnknownTet { tet: 7, n_tets: 2 }),
+            "{err}"
+        );
+    }
+
+    /// A face shared by three tets cannot be walked across: the third tet
+    /// on the face is named.
+    #[test]
+    fn a_face_shared_by_three_tets_is_rejected() {
+        let mesh = TetMesh {
+            nodes: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, -1.0],
+                [1.0, 1.0, 1.0],
+            ],
+            tets: vec![[0, 1, 2, 3], [0, 1, 2, 4], [0, 1, 2, 5]],
+            physical_groups: Default::default(),
+        };
+        let err = TetAdjacency::new(&mesh).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                PortMarkingError::NonManifoldFace {
+                    face: [0, 1, 2],
+                    tet: 2
+                }
+            ),
+            "{err}"
+        );
     }
 }
