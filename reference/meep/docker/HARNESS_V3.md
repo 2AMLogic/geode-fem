@@ -69,10 +69,50 @@ Meep needed:
 rounding, feed sign and swap, chart frame, scanline rule, contiguity,
 substrate, port, odd-gap and board guards) each make the verifier fail.
 
-## Not verified here
+## Live checks on the Spot batch fleet (#1428)
 
-`antenna_setup3`, `audit_grid3` and the `main` wrapper need Meep 1.34.0, which this
-host does not have (`meep`, `numpy` absent; the check was `import meep`). They are
-only byte-compiled. #1428 must run `--audit-only` at R2.5 on the Spot worker first;
-that audit (Meep's own `chi1inv` against the layout) is the first live check of the
-Meep-side code, before any production solve.
+`antenna_setup3`, `audit_grid3` and the `main` wrapper need Meep 1.34.0, which the #1427
+host did not have. They first ran on 2026-12-06 as `repo-script` jobs on the Spot batch
+fleet (2am#6381): x86_64, Meep 1.34.0 from conda-forge, records and the job envelope under
+`benchmarks/fdtd_density_baseline/meep_runs/v3/` (its README has the commands, the
+environment and the spend).
+
+- **The audit stops the harness on the headline dump.** `--audit-only` at R2.5 on
+  `rbD_L1_copper_38_sm45.json` (`moved`, `--port dump`) exits 1 with 14 errors, all from the
+  per-column Ey metal-extent check; `patch_columns_with_wrong_metal_rows` is 22: the 14
+  columns whose Ey count changes, and 8 beside a downward staircase step whose Ey count is
+  unchanged (inferred: there the taller left column's FR-4 block reaches `e` past the
+  boundary, so Ey on the open face beyond the patch reads FR-4, not the face). The layout
+  is the golden R2.5 one, and every other section passes: the lattice conventions, the gap
+  under all 123 columns, the 122 interior Ez lines with 16 steps, the port.
+- **The check is wrong, not the layout.** A run's sheet spans x from `i0·dx − e` to
+  `i1·dx + e`, and Ey is sampled on column boundaries. The Ey samples at `x = i·dx` lie on
+  column i's sheet and, when column i−1 is on the same plane, on that column's sheet too, so
+  Meep reports the union of the row spans, the usual per-cell rule for a PEC sheet.
+  `audit_grid3` expects each column's own rows. The union rule reproduces all 14 strings and
+  flags no other column (`meep_v3_verify.py` re-derives this from the record). On the
+  rectangle every column shares rows, which is why the static parity above could not see it.
+- **Consequence.** The harness raises whenever the audit has errors, so nothing steps on the
+  optimized outline until `audit_grid3` is corrected: harness v3 code, out of the scope of
+  #1428, filed as #1895.
+- **Not yet run live.** The `base` outline through v3 beside v2 (the field-level parity
+  pair that `run_v3_fleet.sh` has as its `parity` stage), any step timing, and the audit at
+  R5, which needs a host with at least 256 GiB.
+
+### What the fleet can host
+
+Read on 2026-12-06 from 2am's `batch-fleet.env` and its IAM document, with zero-spend
+`run-instances --dry-run` probes and one `repo-script` submit per profile:
+
+| | `heavy` | `heavylong` |
+|---|---|---|
+| Rows | `m7i.4xlarge`, `m6i.4xlarge` (8 cores), `c7i.8xlarge` (16 cores) | `r7i.4xlarge`, `r6i.4xlarge`, `r5.4xlarge` (8 cores) |
+| Memory, job cap | 64 GiB, 7,200 s | 128 GiB, 28,800 s |
+| Launch from a fleet worker | yes | no: `UnauthorizedOperation`; the 2am#9157 grant is not applied to the worker role |
+| Graviton | no (2am#7055) | no (2am#7055) |
+
+The production solves of v2 took 6,903 s (R2.5, 19.1 GiB) and 52,858 s (R5, 134.2 GiB) on
+32 Graviton4 cores, and the harness preflight puts R5 at 215 GiB. No profile can run R5, and
+R2.5 does not fit `heavy` reliably: about 6,900 s against a 7,200 s cap, and twice that on
+the 8-core rows. The optimized-geometry R2.5/R5 solves, their S11 index rows, the cost rows
+and the verdict remain open in #1428; which host they run on is an operator ruling.

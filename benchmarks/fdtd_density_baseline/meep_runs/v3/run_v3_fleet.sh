@@ -94,7 +94,11 @@ install_env() { # the pinned Meep 1.34.0 environment, under the job directory
     export GF_ENV_SPEC=env-spec.txt
     "$MM/bin/micromamba" create -y -q -p "$PREFIX" --override-channels -c conda-forge --file "$HERE/env-spec.txt" \
       || { echo "environment solve failed"; return 1; }
-    "$MM/bin/micromamba" list -p "$PREFIX" --explicit > "$OUT/conda-explicit.txt" || { echo "explicit export failed"; return 1; }
+    # @EXPLICIT form: micromamba's own `list --explicit` starts with a header line that
+    # `create --file` would try to solve as a spec.
+    { printf '# This file may be used to create an environment using:\n# $ micromamba create -p <prefix> --file <this file>\n@EXPLICIT\n'
+      "$MM/bin/micromamba" list -p "$PREFIX" --explicit | grep '^https://'; } > "$OUT/conda-explicit.txt" \
+      || { echo "explicit export failed"; return 1; }
   fi
   [ "$(grep -c '^https://' "$OUT/conda-explicit.txt")" -ge 100 ] || { echo "explicit package list is short"; return 1; }
   export PATH="$PREFIX/bin:$PATH" CONDA_PREFIX="$PREFIX"
@@ -203,7 +207,7 @@ PY
 finish() { snapshot "$1"; echo "run_v3_fleet: stage $STAGE done, $(date -u +%FT%TZ)"; }
 
 install_env || exit $?
-echo "run_v3_fleet: stage $STAGE on $(hostname), $(nproc) vCPU, $(date -u +%FT%TZ)"
+echo "run_v3_fleet: stage $STAGE on $(hostname), $(getconf _NPROCESSORS_ONLN) vCPU, $(date -u +%FT%TZ)"
 
 case "$STAGE" in
   audit)

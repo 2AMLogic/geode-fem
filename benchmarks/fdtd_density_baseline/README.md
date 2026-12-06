@@ -104,7 +104,9 @@ into electromagnetic accuracy or solver cost is the open question of
 comparison does, in `meep_s11_vs_resolution.json` (index of every Meep S11 curve,
 the cost-to-accuracy table and the verdict). That verdict covers the forward solve
 on the initial geometry only: the optimized-geometry runs are not done and the
-optimizer comparison is #1090. See `reference/meep/docker/HARNESS_V2.md` § 7.
+optimizer comparison is #1090. See `reference/meep/docker/HARNESS_V2.md` § 7. The harness
+that loads the optimized outlines (`HARNESS_V3.md`) has had its first live checks, in
+`meep_runs/v3/`: its grid audit stops it before the first step.
 
 ## Operator-gated: Meep-3D (the *definitive* baseline)
 

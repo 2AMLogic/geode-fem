@@ -480,6 +480,10 @@ V1_RECORDS = [
     ('v1_diag_bent_R2', 'meep_runs/diag/bent_R2.json', 'bent', 'meep_runs/diag/environment.json'),
 ]
 TOLERANCES_MHZ = [1.0, 5.0, 10.0]
+# #1428's two live-check jobs on the Spot batch fleet (meep_runs/v3/README.md): the on-demand table
+# rate of scripts/aws/geode-worker.sh for m7i.4xlarge times an upper bound on their instance hours,
+# which bounds the Spot bill. The fleet's own per-job estimate is not readable from this repository.
+FLEET_SPEND_USD = 1.5
 
 
 def final_dip(run):
@@ -560,11 +564,15 @@ def build_index(result):
             'status': 'not run',
             'dumps_committed': {rel: digest(ROOT / rel) for rel in DUMPS},
             'headline_dump': DUMPS[2],
-            'blocker': ('Harness v2 builds a Yee-aligned rectangular patch from patch_w/patch_l/probe_inset. The dumps '
-                        'hold free-form outlines (32 outline + 4 corner + 2 feed DOFs), so loading one needs a '
-                        'polygon-to-Yee-sheet loader and a re-verified harness. Both are out of scope for #1088 as '
-                        'curated, and the R5 run would take about 18 h (52,858 s at the initial geometry).'),
-            'no_new_aws_spend': True},
+            'blocker': ('Harness v3 (#1427) loads the dumps. Its first live audit on the headline dump (#1428) stops '
+                        'before stepping: the per-column Ey check reports the neighbouring column\'s sheet, a false '
+                        'alarm in the audit (#1895), and the harness refuses to step while the audit has errors. '
+                        'After that fix R2.5 needs about 2 h and R5 about 15 h on 32 cores with 134 GiB, and the '
+                        'Spot batch fleet has no profile that can host them.'),
+            'first_live_checks': {'records': 'meep_runs/v3/',
+                                  'job': 'rs-20261206T092606Z-e0aa72e6 (heavy profile, two Spot m7i.4xlarge)',
+                                  'spend_usd_upper_bound': FLEET_SPEND_USD},
+            'no_new_aws_spend': False},
         'cost_to_accuracy': {
             'reference': {'palace_p3_ghz': palace, 'geode_rim_extrapolated_band_ghz': ext,
                           'note': ('Palace p3 is the same model on a finite mesh, not a converged value: the GEODE '
@@ -581,8 +589,10 @@ def build_index(result):
             'file_states_2.52e12': '2.52e12' in scaling['cells_at_curve_faithful_resolution'],
             'file_states_5700x': '5,700' in scaling['R250_ram_note'],
             'file_cells_at_R250': scaling['cells_at_R250'], 'file_ratio': scaling['cell_ratio_R250_over_R14']},
-        'aws_spend': {'this_increment_usd': 0.0, 'cumulative_conservative_estimate_usd': 55.7, 'cap_usd': 250,
-                      'note': 'Estimate at the table rate from #1153, not an AWS bill. No instance was launched here.'},
+        'aws_spend': {'this_increment_usd': 0.0, 'fleet_live_checks_usd_upper_bound': FLEET_SPEND_USD,
+                      'cumulative_conservative_estimate_usd': round(55.7 + FLEET_SPEND_USD, 2), 'cap_usd': 250,
+                      'note': ('Estimate at the table rate from #1153, not an AWS bill. The index increment launched '
+                               'no instance; the bound on the #1428 live-check jobs is added to the cumulative figure.')},
         'verdict': {
             'forward_solve_only': True, 'optimizer_comparison': '#1090',
             'text': ('The committed data do not show GEODE cheaper than Meep for this forward solve. At the one rung with '
