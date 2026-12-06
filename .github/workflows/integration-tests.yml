@@ -845,6 +845,10 @@ jobs:
       # the issue #955 columns. Issue #955 adds the share-free section solves
       # and the option-1 reproduction to every measurement-table row: the 288
       # structured rows took 227 s locally (release, loaded Mac, serial).
+      # The guide-section diagnostic of the same issue adds a second pair of
+      # section solves per row: with it they took 491 and 547 s in two local
+      # runs (release, loaded 16-core linux host, serial, the eigensolves
+      # capped at 2 threads).
       - name: geode-core release-only and heavy tests (--ignored tier)
         run: |
           cargo test -p geode-core --release --features spade-mesh \
