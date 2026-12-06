@@ -11,8 +11,6 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 - **PR #1917**: feat: estimate quadratic port mode errors from nested solves
 - **PR #1909**: feat: mark the tets behind port faces from mode accuracy estimates
 - **PR #1914**: refactor: drop postproc/sample.rs vector copies for vec3 helpers
-- **Issue #1897** (closed): [#835 P4] CLI half: adaptive_mesh goal {s_param: [i, j]} on the merged DWR goal marking
-- **Issue #1907** (closed): p=2 epic Phase 3b (child): h/2 estimator at p=2 — Richardson exponent from the observed rate clamped to [0.5, 4]
 - **PR #1893**: feat: read the public gds2palace stackup format and add the IHP inductor flow
 - **PR #1912**: chore: raise integration --ignored tiers job timeout 45 to 60
 - **PR #1902**: feat: p=2 hybrid port face pencil with matched P2-Lagrange E_z
