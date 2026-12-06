@@ -497,7 +497,9 @@ fn p2_complex_arnoldi_matches_the_dense_oracle() {
 /// `diag(M₁, k₀²ε′_max T)`. The p=1 test normalizes it by `‖ẽ_t‖₂` alone,
 /// which reads the `E_z`-dominated evanescent mode β² = −5.457 of ε = 4,
 /// k₀ = 3 (where `‖ẽ_z‖₂` is 19 × ‖ẽ_t‖₂`) at 1.2e-10 for a mismatch of
-/// 8e-12 in field size; the energy norm is the scale-invariant measure.
+/// 8e-12 in field size. Two scale-invariant assertions therefore replace it:
+/// the pencil's energy norm, and the #819 comparison itself with its
+/// denominator corrected to `‖(ẽ_t, ẽ_z)‖₂` (both at 1e-10).
 ///
 /// Measured: 18 modes (4 + 4 + 10); worst `|Δβ²|/|β²|` 1.0e-11 and worst
 /// field mismatch 1.1e-11 (energy norm), both at the `E_z`-dominated
@@ -537,8 +539,10 @@ fn p2_lossless_limit_reproduces_the_real_solver() {
                 r.beta_sq
             );
             assert!((c.norm - c.beta_sq).norm() <= 1e-12 * c.beta_sq.norm());
-            // The p=1 test's measure (whole mismatch over ‖ẽ_t‖₂), for the
-            // record only: it is not scale-invariant for an `E_z`-dominated mode.
+            // The #819 comparison (`hybrid_port_lossy.rs:488-504`): whole
+            // (ẽ_t, ẽ_z) mismatch over ‖ẽ_t‖₂, printed for the record. Asserted
+            // below with the denominator corrected to ‖(ẽ_t, ẽ_z)‖₂, because
+            // ‖ẽ_t‖₂ alone is not scale-invariant for an `E_z`-dominated mode.
             let nrm: f64 = r.e_t.iter().map(|v| v * v).sum::<f64>().sqrt();
             let nz: f64 = r.e_z.iter().map(|v| v * v).sum::<f64>().sqrt();
             let sc = r.pairing_scale();
@@ -556,7 +560,14 @@ fn p2_lossless_limit_reproduces_the_real_solver() {
                     .sum::<f64>()
                     .sqrt()
             };
-            let df_t = d_p1(1.0).min(d_p1(-1.0)) / nrm;
+            let d_min = d_p1(1.0).min(d_p1(-1.0));
+            let df_t = d_min / nrm;
+            let df_c = d_min / (nrm * nrm + nz * nz).sqrt();
+            assert!(
+                df_c <= LOSSLESS_TOL,
+                "#819 field comparison (scale-invariant denominator) {df_c:e} at β² = {}",
+                r.beta_sq
+            );
             println!(
                 "  ε {eps} k0 {k0}: β² {:+.9} |Δβ²|/|β²| {db:.1e} field (energy norm) {df:.1e}; \
                  p=1 measure {df_t:.1e} (‖ẽ_z‖₂/‖ẽ_t‖₂ {:.1}, η {:.3}); residual {:.1e} / {:.1e}",
