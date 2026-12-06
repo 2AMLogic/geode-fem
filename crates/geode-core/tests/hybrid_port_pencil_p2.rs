@@ -664,7 +664,7 @@ fn p2_pairing_scale_pins_ztbz_eq_beta_sq_on_both_branches() {
 /// | b/16 | 4.09e-3 | 1.40e-1 |
 /// | b/32 | 1.03e-3 | — |
 ///
-/// The p=2 coupling falls by 3.9–4.0 per refinement (`O(h⁴)`).
+/// The p=2 coupling falls by a factor of 3.9–4.0 per halving of h, consistent with quadratic decay.
 ///
 /// **The fixture.** The test runs 0.008 above the crossing, at `k₀ = 2.43`,
 /// off the LSE₀₁ cutoff (its `β²` is 0.067 there), on `h = b/8`: the pair is
@@ -676,7 +676,7 @@ fn p2_pairing_scale_pins_ztbz_eq_beta_sq_on_both_branches() {
 /// (LSE₂₁/LSM₂₁) straddles the last slot and is kept whole.
 ///
 /// **Refinement.** At `h = b/4` the pair has `|Im β²| = 6.28e-2` (4.06× the
-/// `h = b/8` value: the `O(h⁴)` coupling); at `h = b/16` the coupling
+/// `h = b/8` value); at `h = b/16` the coupling
 /// (4.1e-3) no longer reaches the 0.0099 gap and the pair resolves into two
 /// real modes, `−2.40219` and `−2.40766`, of opposite B-signature — the
 /// "refine the mesh" remedy the `ComplexPair` error names.
@@ -875,7 +875,7 @@ fn p2_carried_complex_pair_is_biorthogonal_and_normalized() {
     );
     assert!(
         coupling[0] / coupling[1] >= 3.5,
-        "the coupling is not O(h⁴)"
+        "at k₀ = 2.43, |Im β²| must drop by at least 3.5× from b/4 to b/8"
     );
 }
 
@@ -967,26 +967,26 @@ fn p2_repeated_eigenvalues_form_b_orthogonal_clusters() {
         assert!(dg.degenerate_clusters >= 1);
         let blocks = assemble_hybrid_blocks_p2(&f.mesh, &f.eps_r).unwrap();
         let m1 = blocks.m1.as_ref();
-        for w in tem.windows(2) {
-            let (a, b) = (&verified.modes[w[0]], &verified.modes[w[1]]);
+        for (pos, &i) in tem.iter().enumerate() {
+            let a = &verified.modes[i];
             assert!(
-                (a.beta_sq - b.beta_sq).abs() <= DEGENERATE_REL_TOL * tem_sq,
-                "{label}: the TEM cluster is not exactly repeated: Δβ² = {}",
-                (a.beta_sq - b.beta_sq).abs()
+                (pairing(m1, &f.mesh, a, a) - a.beta_sq).abs() <= 1e-9 * tem_sq,
+                "{label}: TEM copy {i} has xᵀBx ≠ β²"
             );
-            let rel = pairing(m1, &f.mesh, a, b).abs() / (a.norm * b.norm).abs().sqrt();
-            println!("  TEM copies B-pairing {rel:.2e}");
-            assert!(
-                rel <= 1e-10,
-                "{label}: copies are not B-orthogonal: {rel:e}"
-            );
-        }
-        for &i in &tem {
-            let m = &verified.modes[i];
-            assert!(
-                (m.norm - m.beta_sq).abs() <= 1e-9 * tem_sq,
-                "{label}: xᵀBx ≠ β²"
-            );
+            for &j in &tem[pos + 1..] {
+                let b = &verified.modes[j];
+                assert!(
+                    (a.beta_sq - b.beta_sq).abs() <= DEGENERATE_REL_TOL * tem_sq,
+                    "{label}: the TEM cluster is not exactly repeated: Δβ² = {}",
+                    (a.beta_sq - b.beta_sq).abs()
+                );
+                let rel = pairing(m1, &f.mesh, a, b).abs() / tem_sq;
+                println!("  TEM copies {i}, {j} B-pairing {rel:.2e}");
+                assert!(
+                    rel <= 1e-10,
+                    "{label}: copies are not B-orthogonal: {rel:e}"
+                );
+            }
         }
     }
 
@@ -1033,10 +1033,10 @@ fn p2_repeated_eigenvalues_form_b_orthogonal_clusters() {
                 "degenerate copies are not B-orthogonal: {rel:e}"
             );
             for m in [a, b] {
-                assert!((m.norm.abs() - m.beta_sq.abs()).abs() <= 1e-10 * m.beta_sq.abs());
+                let diagonal = pairing(m1, &coax.mesh, m, m);
                 let c = m.pairing_scale();
                 assert!(
-                    ((c * c * c64::new(m.norm, 0.0)) - c64::new(m.beta_sq, 0.0)).norm()
+                    ((c * c * diagonal) - c64::new(m.beta_sq, 0.0)).norm()
                         <= 1e-10 * m.beta_sq.abs()
                 );
             }
