@@ -188,11 +188,11 @@
 //! | Block | Element kernel |
 //! |---|---|
 //! | `K`, `M_ε`, `M₁` | [`super::waveguide::tri_nedelec2_local`] |
-//! | `G` | [`tri_nedelec2_p2_coupling_local`] (quadrature, its own kernel) |
+//! | `G` | `tri_nedelec2_p2_coupling_local` (quadrature, its own kernel) |
 //! | `S`, `T_ε`, `T` | [`super::waveguide::tri_p2_local`] |
 //!
 //! **Layout.** The transverse DOFs are in the 3-D trace layout of the p=2
-//! geometric port ([`crate::driven::ports::wave_p2`]): edge `e` of
+//! geometric port (`crate::driven::ports::wave_p2`): edge `e` of
 //! [`TriMesh::edges`] owns `2e` (`W`) and `2e + 1` (`Q`), triangle `t` owns
 //! `2·n_edges + 2t` (`φ0`) and `2·n_edges + 2t + 1` (`φ1`), so
 //! `n_t = 2·n_edges + 2·n_tris`. Every triangle is built on its vertices in
