@@ -111,50 +111,11 @@ pub(super) fn restrict_gradient_dense_2d_p2(
             mesh.nodes[tri[1] as usize],
             mesh.nodes[tri[2] as usize],
         ];
-        // Local p=2 mass and the affine gradient gram, plus the local
-        // basis evaluator (re-derived here to keep the kernel private).
+        // Local p=2 mass, affine barycentric gradients, and area from the
+        // shared element helpers of tri_nedelec2_local.
         let (_k_local, m_local, signed_area) = tri_nedelec2_local(&coords);
         debug_assert!(signed_area > 0.0);
-
-        // Affine barycentric gradients (same as tri_nedelec2_local).
-        let det = (coords[1][0] - coords[0][0]) * (coords[2][1] - coords[0][1])
-            - (coords[1][1] - coords[0][1]) * (coords[2][0] - coords[0][0]);
-        let area_abs = 0.5 * det.abs();
-        let g = [
-            [
-                (coords[1][1] - coords[2][1]) / det,
-                (coords[2][0] - coords[1][0]) / det,
-            ],
-            [
-                (coords[2][1] - coords[0][1]) / det,
-                (coords[0][0] - coords[2][0]) / det,
-            ],
-            [
-                (coords[0][1] - coords[1][1]) / det,
-                (coords[1][0] - coords[0][0]) / det,
-            ],
-        ];
-
-        // Local edge basis evaluator (mirrors tri_nedelec2_local::eval but
-        // returns only the 8 vector values).
-        let eval_vecs = |lam: [f64; 3]| -> [[f64; 2]; 8] {
-            let (l0, l1, l2) = (lam[0], lam[1], lam[2]);
-            let whitney = |a: usize, b: usize, la: f64, lb: f64| -> [f64; 2] {
-                [la * g[b][0] - lb * g[a][0], la * g[b][1] - lb * g[a][1]]
-            };
-            let qgrad = |a: usize, b: usize, la: f64, lb: f64| -> [f64; 2] {
-                [la * g[b][0] + lb * g[a][0], la * g[b][1] + lb * g[a][1]]
-            };
-            let w0 = whitney(0, 1, l0, l1);
-            let w1 = whitney(0, 2, l0, l2);
-            let w2 = whitney(1, 2, l1, l2);
-            let q0 = qgrad(0, 1, l0, l1);
-            let q1 = qgrad(0, 2, l0, l2);
-            let q2 = qgrad(1, 2, l1, l2);
-            let i0 = [l2 * w0[0], l2 * w0[1]];
-            let i1 = [l0 * w2[0], l0 * w2[1]];
-            [w0, q0, w1, q1, w2, q2, i0, i1]
-        };
+        let (g, _gram, _signed_area, area_abs) = tri_bary_grads(&coords);
 
         // Build the RHS b_{i,s} = ∫ N_i · ∇φ_s over the element, for each
         // of the 6 scalar basis functions s. ∇φ_s is affine in λ; quadrature
@@ -163,7 +124,7 @@ pub(super) fn restrict_gradient_dense_2d_p2(
         for qrow in TRI_QUAD_DEG4.iter() {
             let lam = [qrow[0], qrow[1], qrow[2]];
             let w = qrow[3] * area_abs;
-            let vecs = eval_vecs(lam);
+            let vecs = tri_nedelec2_basis(&g, lam).0;
             let sgrads = tri_scalar2_grads(&g, lam);
             for i in 0..8 {
                 for s in 0..6 {

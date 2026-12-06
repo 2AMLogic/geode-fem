@@ -185,57 +185,19 @@ pub fn assemble_global_nedelec<B: Backend>(
     let coords = gather_tet_coords(nodes, tets);
     let local = batched_nedelec_local_matrices(coords);
 
-    // 2. Build the per-element sign tensor `[n_elem, 6]` and the
-    //    outer product `[n_elem, 6, 6]` of signs. This multiplies
-    //    `k_local` and `m_local` to account for orientation flips.
-    let sign_flat: Vec<f32> = tet_edge_sign
-        .iter()
-        .flat_map(|row| row.iter().map(|&s| s as f32))
-        .collect();
-    let sign_2d = Tensor::<B, 2>::from_data(TensorData::new(sign_flat, [n_elem, 6]), &device);
-    // Outer product per element: sign[:, i] * sign[:, j].
-    let sign_row = sign_2d.clone().unsqueeze_dim::<3>(2); // [n_elem, 6, 1]
-    let sign_col = sign_2d.unsqueeze_dim::<3>(1); // [n_elem, 1, 6]
-    let sign_outer = sign_row.mul(sign_col); // [n_elem, 6, 6]
-
-    let k_signed = local.k_local.mul(sign_outer.clone());
-    let m_signed = local.m_local.mul(sign_outer);
-
-    // 3. Collect the global `(tet_edge_idx[e, i], tet_edge_idx[e, j])` pair
-    //    for every (e, i, j). Same row-blocked 1-D scatter as P1 assembly
-    //    ([`DenseScatter`], issue #1011: no i32 overflow past 46_340 edges).
-    let mut pairs: Vec<[u32; 2]> = Vec::with_capacity(n_elem * 36);
-    for row in tet_edge_idx {
-        // Per-element hot loop: guard the signed local edge-matrix stack
-        // `[n_elem, 6, 6]` under exponential backoff so the O(n_elem)
-        // iteration pays a full contract check only on the first handful of
-        // elements, not every element.
-        assert_shape_contract_periodically!(
-            NEDELEC_LOCAL_MATRIX_CONTRACT,
-            &k_signed,
-            &[("edges_per_tet", EDGES_PER_TET)],
-        );
-        for i in 0..6 {
-            for j in 0..6 {
-                pairs.push([row[i], row[j]]);
-            }
-        }
-    }
-    let scatter = DenseScatter::<B>::new(&pairs, n_edges, &device);
-
-    // 4. Flatten local values to [n_elem * 36] and scatter-add into
-    //    a zero [n_edges, n_edges] matrix. Autodiff flows
+    // 2. Fold in the per-DOF orientation signs `s_i s_j`, scatter-add both
+    //    signed locals into zero `[n_edges, n_edges]` matrices (row-blocked
+    //    1-D scatter as P1 assembly, issue #1011: no i32 overflow past
+    //    46_340 edges) and attach the sparsity pattern. Autodiff flows
     //    through the values via IndexingUpdateOp::Add.
-    let k_flat = k_signed.reshape([n_elem * 36]);
-    let m_flat = m_signed.reshape([n_elem * 36]);
-
-    let k = scatter.scatter_add(k_flat);
-    let m = scatter.scatter_add(m_flat);
-
-    // 5. Sparsity pattern from host-side tet_edge_idx.
-    let sparsity = sparsity_pattern_from_tet_edges(tet_edge_idx);
-
-    NedelecGlobalSystem { k, m, sparsity }
+    finalize_dense_nedelec_system(
+        tet_edge_idx,
+        tet_edge_sign,
+        local.k_local,
+        local.m_local,
+        n_edges,
+        &device,
+    )
 }
 
 /// Build the Nédélec edge-DOF [`SparsityPattern`] from the host-side
@@ -532,20 +494,97 @@ impl NedelecScatterMap {
     }
 }
 
-/// Per-element orientation-sign outer product `[n_elem, 6, 6]` —
-/// `sign[e, i] * sign[e, j]` — shared by the sparse assemblers. Same
-/// arithmetic (f32 upload, broadcasted multiply) as the inline code of
-/// the dense assemblers, so the two paths agree bitwise.
-fn sign_outer_tensor<B: Backend>(tet_edge_sign: &[[i8; 6]], device: &B::Device) -> Tensor<B, 3> {
+/// Per-element orientation-sign table `[n_elem, 6]` uploaded as `f32`
+/// (`sign[e, i] ∈ {-1, +1}`), for the single-factor vector (RHS) path.
+fn sign_2d_tensor<B: Backend>(tet_edge_sign: &[[i8; 6]], device: &B::Device) -> Tensor<B, 2> {
     let n_elem = tet_edge_sign.len();
     let sign_flat: Vec<f32> = tet_edge_sign
         .iter()
         .flat_map(|row| row.iter().map(|&s| s as f32))
         .collect();
-    let sign_2d = Tensor::<B, 2>::from_data(TensorData::new(sign_flat, [n_elem, 6]), device);
+    Tensor::<B, 2>::from_data(TensorData::new(sign_flat, [n_elem, 6]), device)
+}
+
+/// Per-element orientation-sign outer product `[n_elem, 6, 6]` —
+/// `sign[e, i] * sign[e, j]` — shared by every assembler (dense and
+/// sparse) and by the matrix-free operator
+/// (`crate::assembly::nedelec_matvec`), so all of them fold the same
+/// `s_i s_j` and agree bitwise.
+pub(crate) fn sign_outer_tensor<B: Backend>(
+    tet_edge_sign: &[[i8; 6]],
+    device: &B::Device,
+) -> Tensor<B, 3> {
+    let sign_2d = sign_2d_tensor(tet_edge_sign, device);
     let sign_row = sign_2d.clone().unsqueeze_dim::<3>(2); // [n_elem, 6, 1]
     let sign_col = sign_2d.unsqueeze_dim::<3>(1); // [n_elem, 1, 6]
     sign_row.mul(sign_col)
+}
+
+/// Row-blocked dense scatter plan ([`DenseScatter`]) for the
+/// `n_elem * 36` global `(tet_edge_idx[e, i], tet_edge_idx[e, j])` pairs
+/// of every element — the dense-path counterpart of
+/// [`scatter_to_pattern_vals`], shared by all five dense assemblers. Same
+/// row-blocked 1-D scatter as P1 assembly (issue #1011: no i32 overflow
+/// past 46_340 edges).
+///
+/// `sample_local` is one representative `[n_elem, 6, 6]` local edge-matrix
+/// stack (the signed locals all share this shape). It is guarded under
+/// `NEDELEC_LOCAL_MATRIX_CONTRACT` inside the per-element loop on a
+/// sampled schedule, so the O(n_elem) iteration pays a full contract check
+/// only on the first handful of elements, not every element. The schedule
+/// belongs to this one call site and never restarts, so it is shared by
+/// every dense assembler in the process.
+fn dense_edge_scatter<B: Backend>(
+    tet_edge_idx: &[[u32; 6]],
+    sample_local: &Tensor<B, 3>,
+    n_edges: usize,
+    device: &B::Device,
+) -> DenseScatter<B> {
+    let n_elem = tet_edge_idx.len();
+    let mut pairs: Vec<[u32; 2]> = Vec::with_capacity(n_elem * 36);
+    for row in tet_edge_idx {
+        assert_shape_contract_periodically!(
+            NEDELEC_LOCAL_MATRIX_CONTRACT,
+            sample_local,
+            &[("edges_per_tet", EDGES_PER_TET)],
+        );
+        for i in 0..6 {
+            for j in 0..6 {
+                pairs.push([row[i], row[j]]);
+            }
+        }
+    }
+    DenseScatter::<B>::new(&pairs, n_edges, device)
+}
+
+/// Shared tail of the three real-valued dense assemblers
+/// ([`assemble_global_nedelec`], [`assemble_global_nedelec_with_epsilon`],
+/// [`assemble_global_nedelec_with_nu`]): fold the per-DOF orientation signs
+/// `s_i s_j` into a sign-unaware element-local stiffness / mass pair
+/// (`[n_elem, 6, 6]` each), flatten to `[n_elem * 36]`, scatter-add both
+/// into zero `[n_edges, n_edges]` matrices and attach the host-side
+/// [`SparsityPattern`]. Autodiff flows through the scattered values via
+/// `IndexingUpdateOp::Add`.
+fn finalize_dense_nedelec_system<B: Backend>(
+    tet_edge_idx: &[[u32; 6]],
+    tet_edge_sign: &[[i8; 6]],
+    k_local: Tensor<B, 3>,
+    m_local: Tensor<B, 3>,
+    n_edges: usize,
+    device: &B::Device,
+) -> NedelecGlobalSystem<B> {
+    let n_elem = tet_edge_idx.len();
+    let sign_outer = sign_outer_tensor::<B>(tet_edge_sign, device);
+    let k_signed = k_local.mul(sign_outer.clone());
+    let m_signed = m_local.mul(sign_outer);
+
+    let scatter = dense_edge_scatter(tet_edge_idx, &k_signed, n_edges, device);
+
+    let k = scatter.scatter_add(k_signed.reshape([n_elem * 36]));
+    let m = scatter.scatter_add(m_signed.reshape([n_elem * 36]));
+
+    let sparsity = sparsity_pattern_from_tet_edges(tet_edge_idx);
+    NedelecGlobalSystem { k, m, sparsity }
 }
 
 /// Scatter one signed `[n_elem, 6, 6]` local tensor into a flat `[nnz]`
@@ -1064,50 +1103,16 @@ pub fn assemble_global_nedelec_with_epsilon<B: Backend>(
     let eps_3d = eps_1d.unsqueeze_dim::<2>(1).unsqueeze_dim::<3>(2); // [n_elem, 1, 1]
     let m_local_scaled = local.m_local.mul(eps_3d);
 
-    // 2. Build the per-element sign tensor `[n_elem, 6]` and the
-    //    outer product `[n_elem, 6, 6]` of signs. This multiplies
-    //    `k_local` and `m_local` to account for orientation flips.
-    let sign_flat: Vec<f32> = tet_edge_sign
-        .iter()
-        .flat_map(|row| row.iter().map(|&s| s as f32))
-        .collect();
-    let sign_2d = Tensor::<B, 2>::from_data(TensorData::new(sign_flat, [n_elem, 6]), &device);
-    let sign_row = sign_2d.clone().unsqueeze_dim::<3>(2); // [n_elem, 6, 1]
-    let sign_col = sign_2d.unsqueeze_dim::<3>(1); // [n_elem, 1, 6]
-    let sign_outer = sign_row.mul(sign_col); // [n_elem, 6, 6]
-
-    let k_signed = local.k_local.mul(sign_outer.clone());
-    let m_signed = m_local_scaled.mul(sign_outer);
-
-    // 3. Build flat linear indices.
-    let mut pairs: Vec<[u32; 2]> = Vec::with_capacity(n_elem * 36);
-    for row in tet_edge_idx {
-        // Per-element hot loop: guard the signed local edge-matrix stack
-        // `[n_elem, 6, 6]` under exponential backoff (see
-        // [`assemble_global_nedelec`]).
-        assert_shape_contract_periodically!(
-            NEDELEC_LOCAL_MATRIX_CONTRACT,
-            &k_signed,
-            &[("edges_per_tet", EDGES_PER_TET)],
-        );
-        for i in 0..6 {
-            for j in 0..6 {
-                pairs.push([row[i], row[j]]);
-            }
-        }
-    }
-    let scatter = DenseScatter::<B>::new(&pairs, n_edges, &device);
-
-    // 4. Scatter-add into a flat zero tensor.
-    let k_flat = k_signed.reshape([n_elem * 36]);
-    let m_flat = m_signed.reshape([n_elem * 36]);
-
-    let k = scatter.scatter_add(k_flat);
-    let m = scatter.scatter_add(m_flat);
-
-    let sparsity = sparsity_pattern_from_tet_edges(tet_edge_idx);
-
-    NedelecGlobalSystem { k, m, sparsity }
+    // 2. Orientation signs + 3./4. dense scatter-add of both signed locals
+    //    + 5. sparsity pattern (shared tail).
+    finalize_dense_nedelec_system(
+        tet_edge_idx,
+        tet_edge_sign,
+        local.k_local,
+        m_local_scaled,
+        n_edges,
+        &device,
+    )
 }
 
 /// Variant of [`assemble_global_nedelec`] that takes a per-element real
@@ -1163,43 +1168,16 @@ pub fn assemble_global_nedelec_with_nu<B: Backend>(
     let nu_3d = nu_1d.unsqueeze_dim::<2>(1).unsqueeze_dim::<3>(2); // [n_elem, 1, 1]
     let k_local_scaled = local.k_local.mul(nu_3d);
 
-    // 2. Orientation-sign outer product.
-    let sign_flat: Vec<f32> = tet_edge_sign
-        .iter()
-        .flat_map(|row| row.iter().map(|&s| s as f32))
-        .collect();
-    let sign_2d = Tensor::<B, 2>::from_data(TensorData::new(sign_flat, [n_elem, 6]), &device);
-    let sign_row = sign_2d.clone().unsqueeze_dim::<3>(2);
-    let sign_col = sign_2d.unsqueeze_dim::<3>(1);
-    let sign_outer = sign_row.mul(sign_col);
-
-    let k_signed = k_local_scaled.mul(sign_outer.clone());
-    let m_signed = local.m_local.mul(sign_outer);
-
-    // 3. Flat linear indices.
-    let mut pairs: Vec<[u32; 2]> = Vec::with_capacity(n_elem * 36);
-    for row in tet_edge_idx {
-        assert_shape_contract_periodically!(
-            NEDELEC_LOCAL_MATRIX_CONTRACT,
-            &k_signed,
-            &[("edges_per_tet", EDGES_PER_TET)],
-        );
-        for i in 0..6 {
-            for j in 0..6 {
-                pairs.push([row[i], row[j]]);
-            }
-        }
-    }
-    let scatter = DenseScatter::<B>::new(&pairs, n_edges, &device);
-
-    // 4. Scatter-add into flat zero tensors.
-    let k_flat = k_signed.reshape([n_elem * 36]);
-    let m_flat = m_signed.reshape([n_elem * 36]);
-    let k = scatter.scatter_add(k_flat);
-    let m = scatter.scatter_add(m_flat);
-
-    let sparsity = sparsity_pattern_from_tet_edges(tet_edge_idx);
-    NedelecGlobalSystem { k, m, sparsity }
+    // 2. Orientation signs + 3. flat indices + 4. scatter-add of both signed
+    //    locals + 5. sparsity pattern (shared tail).
+    finalize_dense_nedelec_system(
+        tet_edge_idx,
+        tet_edge_sign,
+        k_local_scaled,
+        local.m_local,
+        n_edges,
+        &device,
+    )
 }
 
 /// Assemble the global Nédélec **conductivity damping matrix**
@@ -1622,6 +1600,38 @@ pub fn tet_centroids(mesh: &TetMesh) -> Vec<[f64; 3]> {
         .collect()
 }
 
+/// Element-local anisotropic-diagonal mass pair `(Re-pass, Im-pass)`,
+/// each `[n_elem, 6, 6]`: the real / imaginary halves of a per-tet
+/// `[n_elem, 3]` complex diagonal permittivity, uploaded at the backend's
+/// float precision (`B::FloatElem`) and pushed through
+/// [`batched_nedelec_local_mass_anisotropic_diag`] as two separate Burn
+/// tensors — the two-pass split of the scalar complex path. Shared by the
+/// dense and sparse anisotropic-ε assemblers, which compute the
+/// permittivity-independent stiffness themselves.
+fn local_anisotropic_diag_blocks<B: Backend>(
+    coords: Tensor<B, 3>,
+    epsilon_tensor_diag: &[[faer::c64; 3]],
+    n_elem: usize,
+    device: &B::Device,
+) -> (Tensor<B, 3>, Tensor<B, 3>) {
+    let eps_re_flat: Vec<B::FloatElem> = epsilon_tensor_diag
+        .iter()
+        .flat_map(|row| row.iter().map(|c| c.re.elem()))
+        .collect();
+    let eps_im_flat: Vec<B::FloatElem> = epsilon_tensor_diag
+        .iter()
+        .flat_map(|row| row.iter().map(|c| c.im.elem()))
+        .collect();
+    let eps_re_tensor =
+        Tensor::<B, 2>::from_data(TensorData::new(eps_re_flat, [n_elem, 3]), device);
+    let eps_im_tensor =
+        Tensor::<B, 2>::from_data(TensorData::new(eps_im_flat, [n_elem, 3]), device);
+
+    let m_local_re = batched_nedelec_local_mass_anisotropic_diag(coords.clone(), eps_re_tensor);
+    let m_local_im = batched_nedelec_local_mass_anisotropic_diag(coords, eps_im_tensor);
+    (m_local_re, m_local_im)
+}
+
 /// Anisotropic-ε variant of [`assemble_global_nedelec_with_complex_epsilon`].
 ///
 /// Accepts a **diagonal** per-tet complex permittivity tensor in the
@@ -1674,55 +1684,17 @@ pub fn assemble_global_nedelec_with_anisotropic_epsilon<B: Backend>(
     //    independent) and the anisotropic mass twice (Re-pass + Im-pass).
     let coords = gather_tet_coords(nodes, tets);
     let local = batched_nedelec_local_matrices(coords.clone());
-
-    let eps_re_flat: Vec<B::FloatElem> = epsilon_tensor_diag
-        .iter()
-        .flat_map(|row| row.iter().map(|c| c.re.elem()))
-        .collect();
-    let eps_im_flat: Vec<B::FloatElem> = epsilon_tensor_diag
-        .iter()
-        .flat_map(|row| row.iter().map(|c| c.im.elem()))
-        .collect();
-    let eps_re_tensor =
-        Tensor::<B, 2>::from_data(TensorData::new(eps_re_flat, [n_elem, 3]), &device);
-    let eps_im_tensor =
-        Tensor::<B, 2>::from_data(TensorData::new(eps_im_flat, [n_elem, 3]), &device);
-
-    let m_local_re = batched_nedelec_local_mass_anisotropic_diag(coords.clone(), eps_re_tensor);
-    let m_local_im = batched_nedelec_local_mass_anisotropic_diag(coords, eps_im_tensor);
+    let (m_local_re, m_local_im) =
+        local_anisotropic_diag_blocks(coords, epsilon_tensor_diag, n_elem, &device);
 
     // 2. Sign outer product.
-    let sign_flat: Vec<f32> = tet_edge_sign
-        .iter()
-        .flat_map(|row| row.iter().map(|&s| s as f32))
-        .collect();
-    let sign_2d = Tensor::<B, 2>::from_data(TensorData::new(sign_flat, [n_elem, 6]), &device);
-    let sign_row = sign_2d.clone().unsqueeze_dim::<3>(2);
-    let sign_col = sign_2d.unsqueeze_dim::<3>(1);
-    let sign_outer = sign_row.mul(sign_col);
-
+    let sign_outer = sign_outer_tensor::<B>(tet_edge_sign, &device);
     let k_signed = local.k_local.mul(sign_outer.clone());
     let m_re_signed = m_local_re.mul(sign_outer.clone());
     let m_im_signed = m_local_im.mul(sign_outer);
 
-    // 3. Flat scatter indices.
-    let mut pairs: Vec<[u32; 2]> = Vec::with_capacity(n_elem * 36);
-    for row in tet_edge_idx {
-        // Per-element hot loop: guard the signed local edge-matrix stack
-        // `[n_elem, 6, 6]` under exponential backoff (see
-        // [`assemble_global_nedelec`]).
-        assert_shape_contract_periodically!(
-            NEDELEC_LOCAL_MATRIX_CONTRACT,
-            &k_signed,
-            &[("edges_per_tet", EDGES_PER_TET)],
-        );
-        for i in 0..6 {
-            for j in 0..6 {
-                pairs.push([row[i], row[j]]);
-            }
-        }
-    }
-    let scatter = DenseScatter::<B>::new(&pairs, n_edges, &device);
+    // 3. Flat scatter plan.
+    let scatter = dense_edge_scatter(tet_edge_idx, &k_signed, n_edges, &device);
 
     // 4. Scatter-add into zero dense matrices.
     let k = scatter.scatter_add(k_signed.reshape([n_elem * 36]));
@@ -1779,22 +1751,8 @@ pub fn assemble_global_nedelec_with_anisotropic_epsilon_sparse<B: Backend>(
     // 1. Element-local stiffness (real) + anisotropic mass (Re/Im pass).
     let coords = gather_tet_coords(nodes, tets);
     let local = batched_nedelec_local_matrices(coords.clone());
-
-    let eps_re_flat: Vec<B::FloatElem> = epsilon_tensor_diag
-        .iter()
-        .flat_map(|row| row.iter().map(|c| c.re.elem()))
-        .collect();
-    let eps_im_flat: Vec<B::FloatElem> = epsilon_tensor_diag
-        .iter()
-        .flat_map(|row| row.iter().map(|c| c.im.elem()))
-        .collect();
-    let eps_re_tensor =
-        Tensor::<B, 2>::from_data(TensorData::new(eps_re_flat, [n_elem, 3]), &device);
-    let eps_im_tensor =
-        Tensor::<B, 2>::from_data(TensorData::new(eps_im_flat, [n_elem, 3]), &device);
-
-    let m_local_re = batched_nedelec_local_mass_anisotropic_diag(coords.clone(), eps_re_tensor);
-    let m_local_im = batched_nedelec_local_mass_anisotropic_diag(coords, eps_im_tensor);
+    let (m_local_re, m_local_im) =
+        local_anisotropic_diag_blocks(coords, epsilon_tensor_diag, n_elem, &device);
 
     // 2. Signs + 3. flat [nnz] scatters.
     let sign_outer = sign_outer_tensor::<B>(tet_edge_sign, &device);
@@ -1827,6 +1785,31 @@ fn upload_tensor33_component<B: Backend>(
         .flat_map(|t| t.iter().flat_map(|row| row.iter().map(|c| pick(c).elem())))
         .collect();
     Tensor::<B, 3>::from_data(TensorData::new(flat, [n_elem, 3, 3]), device)
+}
+
+/// Element-local `(K_re, K_im, M_re, M_im)` of the matched UPML, each
+/// `[n_elem, 6, 6]`: one Re/Im pass each of
+/// [`batched_nedelec_local_stiffness_weighted`] over the per-tet `ν` and
+/// of [`batched_nedelec_local_mass_anisotropic_full`] over the per-tet
+/// `ε` (full 3×3 complex tensors, uploaded at the backend's float
+/// precision). Shared by the dense and sparse full-tensor assemblers —
+/// four kernel invocations total.
+fn local_full_tensor_blocks<B: Backend>(
+    coords: Tensor<B, 3>,
+    epsilon_tensor: &[[[faer::c64; 3]; 3]],
+    nu_tensor: &[[[faer::c64; 3]; 3]],
+    device: &B::Device,
+) -> (Tensor<B, 3>, Tensor<B, 3>, Tensor<B, 3>, Tensor<B, 3>) {
+    let eps_re = upload_tensor33_component::<B>(epsilon_tensor, |c| c.re, device);
+    let eps_im = upload_tensor33_component::<B>(epsilon_tensor, |c| c.im, device);
+    let nu_re = upload_tensor33_component::<B>(nu_tensor, |c| c.re, device);
+    let nu_im = upload_tensor33_component::<B>(nu_tensor, |c| c.im, device);
+
+    let k_local_re = batched_nedelec_local_stiffness_weighted(coords.clone(), nu_re);
+    let k_local_im = batched_nedelec_local_stiffness_weighted(coords.clone(), nu_im);
+    let m_local_re = batched_nedelec_local_mass_anisotropic_full(coords.clone(), eps_re);
+    let m_local_im = batched_nedelec_local_mass_anisotropic_full(coords, eps_im);
+    (k_local_re, k_local_im, m_local_re, m_local_im)
 }
 
 /// Matched-UPML (full Sacks) variant of the global Nédélec assembly
@@ -1893,44 +1876,14 @@ pub fn assemble_global_nedelec_with_full_tensors<B: Backend>(
 
     // 1. Element-local weighted matrices: Re/Im pass per weight.
     let coords = gather_tet_coords(nodes, tets);
-    let eps_re = upload_tensor33_component::<B>(epsilon_tensor, |c| c.re, &device);
-    let eps_im = upload_tensor33_component::<B>(epsilon_tensor, |c| c.im, &device);
-    let nu_re = upload_tensor33_component::<B>(nu_tensor, |c| c.re, &device);
-    let nu_im = upload_tensor33_component::<B>(nu_tensor, |c| c.im, &device);
-
-    let k_local_re = batched_nedelec_local_stiffness_weighted(coords.clone(), nu_re);
-    let k_local_im = batched_nedelec_local_stiffness_weighted(coords.clone(), nu_im);
-    let m_local_re = batched_nedelec_local_mass_anisotropic_full(coords.clone(), eps_re);
-    let m_local_im = batched_nedelec_local_mass_anisotropic_full(coords, eps_im);
+    let (k_local_re, k_local_im, m_local_re, m_local_im) =
+        local_full_tensor_blocks(coords, epsilon_tensor, nu_tensor, &device);
 
     // 2. Sign outer product (orientation flips).
-    let sign_flat: Vec<f32> = tet_edge_sign
-        .iter()
-        .flat_map(|row| row.iter().map(|&s| s as f32))
-        .collect();
-    let sign_2d = Tensor::<B, 2>::from_data(TensorData::new(sign_flat, [n_elem, 6]), &device);
-    let sign_row = sign_2d.clone().unsqueeze_dim::<3>(2);
-    let sign_col = sign_2d.unsqueeze_dim::<3>(1);
-    let sign_outer = sign_row.mul(sign_col);
+    let sign_outer = sign_outer_tensor::<B>(tet_edge_sign, &device);
 
-    // 3. Flat scatter indices (shared by all four matrices).
-    let mut pairs: Vec<[u32; 2]> = Vec::with_capacity(n_elem * 36);
-    for row in tet_edge_idx {
-        // Per-element hot loop: guard one representative local edge-matrix
-        // stack `[n_elem, 6, 6]` (the four weighted locals share this shape)
-        // under exponential backoff (see [`assemble_global_nedelec`]).
-        assert_shape_contract_periodically!(
-            NEDELEC_LOCAL_MATRIX_CONTRACT,
-            &k_local_re,
-            &[("edges_per_tet", EDGES_PER_TET)],
-        );
-        for i in 0..6 {
-            for j in 0..6 {
-                pairs.push([row[i], row[j]]);
-            }
-        }
-    }
-    let scatter = DenseScatter::<B>::new(&pairs, n_edges, &device);
+    // 3. Flat scatter plan (shared by all four matrices).
+    let scatter = dense_edge_scatter(tet_edge_idx, &k_local_re, n_edges, &device);
 
     // 4. Scatter-add each signed local matrix into a zero dense matrix.
     let scatter_one = |local: Tensor<B, 3>| -> Tensor<B, 2> {
@@ -1994,15 +1947,8 @@ pub fn assemble_global_nedelec_with_full_tensors_sparse<B: Backend>(
 
     // 1. Element-local weighted matrices: Re/Im pass per weight.
     let coords = gather_tet_coords(nodes, tets);
-    let eps_re = upload_tensor33_component::<B>(epsilon_tensor, |c| c.re, &device);
-    let eps_im = upload_tensor33_component::<B>(epsilon_tensor, |c| c.im, &device);
-    let nu_re = upload_tensor33_component::<B>(nu_tensor, |c| c.re, &device);
-    let nu_im = upload_tensor33_component::<B>(nu_tensor, |c| c.im, &device);
-
-    let k_local_re = batched_nedelec_local_stiffness_weighted(coords.clone(), nu_re);
-    let k_local_im = batched_nedelec_local_stiffness_weighted(coords.clone(), nu_im);
-    let m_local_re = batched_nedelec_local_mass_anisotropic_full(coords.clone(), eps_re);
-    let m_local_im = batched_nedelec_local_mass_anisotropic_full(coords, eps_im);
+    let (k_local_re, k_local_im, m_local_re, m_local_im) =
+        local_full_tensor_blocks(coords, epsilon_tensor, nu_tensor, &device);
 
     // 2. Signs + 3. flat [nnz] scatters (shared slot indices).
     let sign_outer = sign_outer_tensor::<B>(tet_edge_sign, &device);
@@ -2018,6 +1964,38 @@ pub fn assemble_global_nedelec_with_full_tensors_sparse<B: Backend>(
         m_re_vals: scatter_one(m_local_re),
         m_im_vals: scatter_one(m_local_im),
     }
+}
+
+/// Shared tail of the two current-RHS assemblers
+/// ([`assemble_nedelec_current_rhs`], [`assemble_nedelec_current_rhs_quad4`]):
+/// multiply a sign-unaware `[n_elem, 6]` local RHS by the per-DOF
+/// orientation sign `s_i` (a single factor — the RHS is linear in the
+/// basis, unlike the `s_i s_j` outer product of the matrix path), flatten
+/// to `[n_elem * 6]` and scatter-add into a zero `[n_edges]` vector
+/// through the global edge index of every `(e, i)`. Autodiff flows
+/// through the values via `IndexingUpdateOp::Add`.
+fn scatter_signed_edge_rhs<B: Backend>(
+    local: Tensor<B, 2>,
+    tet_edge_idx: &[[u32; 6]],
+    tet_edge_sign: &[[i8; 6]],
+    n_edges: usize,
+    device: &B::Device,
+) -> Tensor<B, 1> {
+    let n_elem = tet_edge_idx.len();
+    let b_signed = local.mul(sign_2d_tensor(tet_edge_sign, device));
+
+    let mut linear_idx: Vec<i32> = Vec::with_capacity(n_elem * 6);
+    for row in tet_edge_idx {
+        for &edge in row.iter() {
+            linear_idx.push(edge as i32);
+        }
+    }
+    let flat_indices =
+        Tensor::<B, 1, Int>::from_data(TensorData::new(linear_idx, [n_elem * 6]), device);
+
+    let b_flat = b_signed.reshape([n_elem * 6]);
+    let zeros = Tensor::<B, 1>::zeros([n_edges], device);
+    zeros.scatter(0, flat_indices, b_flat, IndexingUpdateOp::Add)
 }
 
 /// Assemble the global Nédélec right-hand-side vector for a
@@ -2075,29 +2053,9 @@ pub fn assemble_nedelec_current_rhs<B: Backend>(
     let j_tensor = Tensor::<B, 2>::from_data(TensorData::new(j_flat, [n_elem, 3]), &device);
     let local = crate::elements::nedelec::batched_nedelec_local_rhs(coords, j_tensor); // [n_elem, 6]
 
-    // 2. Apply per-DOF orientation signs (single factor for a vector).
-    let sign_flat: Vec<f32> = tet_edge_sign
-        .iter()
-        .flat_map(|row| row.iter().map(|&s| s as f32))
-        .collect();
-    let sign_2d = Tensor::<B, 2>::from_data(TensorData::new(sign_flat, [n_elem, 6]), &device);
-    let b_signed = local.mul(sign_2d);
-
-    // 3. Flat scatter indices: global edge index per (e, i).
-    let mut linear_idx: Vec<i32> = Vec::with_capacity(n_elem * 6);
-    for row in tet_edge_idx {
-        for &edge in row.iter() {
-            linear_idx.push(edge as i32);
-        }
-    }
-    let flat_indices =
-        Tensor::<B, 1, Int>::from_data(TensorData::new(linear_idx, [n_elem * 6]), &device);
-
-    // 4. Scatter-add into a [n_edges] zero tensor. Autodiff flows
-    //    through the values via IndexingUpdateOp::Add.
-    let b_flat = b_signed.reshape([n_elem * 6]);
-    let zeros = Tensor::<B, 1>::zeros([n_edges], &device);
-    zeros.scatter(0, flat_indices, b_flat, IndexingUpdateOp::Add)
+    // 2. Apply per-DOF orientation signs (single factor for a vector) and
+    //    scatter-add into a [n_edges] zero tensor.
+    scatter_signed_edge_rhs(local, tet_edge_idx, tet_edge_sign, n_edges, &device)
 }
 
 /// Degree-2 (4-point) quadrature variant of
@@ -2149,28 +2107,9 @@ pub fn assemble_nedelec_current_rhs_quad4<B: Backend>(
     let j_tensor = Tensor::<B, 3>::from_data(TensorData::new(j_flat, [n_elem, 4, 3]), &device);
     let local = crate::elements::nedelec::batched_nedelec_local_rhs_quad4(coords, j_tensor); // [n_elem, 6]
 
-    // 2. Apply per-DOF orientation signs (single factor for a vector).
-    let sign_flat: Vec<f32> = tet_edge_sign
-        .iter()
-        .flat_map(|row| row.iter().map(|&s| s as f32))
-        .collect();
-    let sign_2d = Tensor::<B, 2>::from_data(TensorData::new(sign_flat, [n_elem, 6]), &device);
-    let b_signed = local.mul(sign_2d);
-
-    // 3. Flat scatter indices: global edge index per (e, i).
-    let mut linear_idx: Vec<i32> = Vec::with_capacity(n_elem * 6);
-    for row in tet_edge_idx {
-        for &edge in row.iter() {
-            linear_idx.push(edge as i32);
-        }
-    }
-    let flat_indices =
-        Tensor::<B, 1, Int>::from_data(TensorData::new(linear_idx, [n_elem * 6]), &device);
-
-    // 4. Scatter-add into a [n_edges] zero tensor.
-    let b_flat = b_signed.reshape([n_elem * 6]);
-    let zeros = Tensor::<B, 1>::zeros([n_edges], &device);
-    zeros.scatter(0, flat_indices, b_flat, IndexingUpdateOp::Add)
+    // 2. Apply per-DOF orientation signs (single factor for a vector) and
+    //    scatter-add into a [n_edges] zero tensor.
+    scatter_signed_edge_rhs(local, tet_edge_idx, tet_edge_sign, n_edges, &device)
 }
 
 /// Combine the real and imaginary parts of a Burn-resident complex

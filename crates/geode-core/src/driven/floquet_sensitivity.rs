@@ -103,18 +103,22 @@
 //!
 //! # Scope
 //!
-//! p=1, direct LU, one `(ω, k_t)` per call, scalar per-tet `ε` (complex
-//! allowed) and optional `σ`, as the forward. Moving port or periodic
-//! faces is a later phase.
+//! Both element orders (p=1 and p=2, issue #1683), direct LU, one
+//! `(ω, k_t)` per call, scalar per-tet `ε` (complex allowed) and optional
+//! `σ`, as the forward. Moving port or periodic faces is a later phase.
 
 use faer::c64;
 
+use crate::assembly::hcurl_space::{HcurlSpace, TetOrientation};
 use crate::driven::floquet::{
     FactoredFloquetCell, FloquetCell, FloquetChannel, FloquetError, FloquetIncidence,
     FloquetSolution,
 };
 use crate::driven::s_sensitivity::{MaterialDesign, SParam, ShapeDesign};
-use crate::driven::shape::{Dual, nedelec_local_dual};
+use crate::driven::shape::{nedelec_local_dual, nedelec2_local_dual};
+use crate::dual::Dual;
+use crate::elements::ElementOrder;
+use crate::elements::nedelec_p2::TET_NEDELEC2_DOFS;
 use crate::mesh::TetMesh;
 use crate::mesh::periodic::PeriodicMap;
 
@@ -565,14 +569,19 @@ struct ShapeData<'a> {
     moving: Vec<bool>,
 }
 
+type LocalDualFn<const N: usize> =
+    fn(&[[Dual; 3]; 4]) -> ([[Dual; N]; N], [[Dual; N]; N], [[Dual; 3]; N]);
+
 struct Prepared<'a> {
     cell: &'a FloquetCell,
     geo: &'a FloquetGeometry<'a>,
     material: Option<&'a MaterialDesign>,
     shape: Option<ShapeData<'a>>,
     params: Vec<SParam>,
-    tet_idx: Vec<[u32; 6]>,
-    tet_sign: Vec<[i8; 6]>,
+    /// The H(curl) space of the cell's order, rebuilt from the geometry's
+    /// mesh: the per-tet DOFs and orientations for both orders and the DOF→entity
+    /// map of the pinned-node fence (issue #1683).
+    space: HcurlSpace,
 }
 
 /// The forward and adjoint full-edge fields of the lumped delta-gap feed
@@ -606,12 +615,17 @@ impl<'a> Prepared<'a> {
         let invalid = |m: String| FloquetSensitivityError::InvalidDesign(m);
         let mesh = geo.mesh;
         let n_tets = mesh.n_tets();
-        let edges = mesh.edges();
-        if cell.operator().n_dofs() != edges.len() {
+        // The space of the cell's order on this mesh: the sizing check and
+        // the per-tet DOF layout of the volume terms come from it, at both
+        // orders (issue #1683).
+        let order = cell.operator().order();
+        let space = HcurlSpace::build(mesh, order);
+        if cell.operator().n_dofs() != space.n_dofs() {
             return Err(invalid(format!(
-                "the cell has {} edge DOFs, the mesh {} edges: it was assembled on another mesh",
+                "the cell has {} edge DOFs, the mesh's {order} space has {}: it was assembled \
+                 on another mesh",
                 cell.operator().n_dofs(),
-                edges.len()
+                space.n_dofs()
             )));
         }
         if !geo.map.matches_mesh(mesh) {
@@ -634,15 +648,6 @@ impl<'a> Prepared<'a> {
         if design.material.is_none() && design.shape.is_none() {
             return Err(invalid("the design has no parameters".into()));
         }
-        let tet_edges = mesh.tet_edges();
-        let tet_idx: Vec<[u32; 6]> = tet_edges
-            .iter()
-            .map(|row| std::array::from_fn(|i| row[i].0))
-            .collect();
-        let tet_sign: Vec<[i8; 6]> = tet_edges
-            .iter()
-            .map(|row| std::array::from_fn(|i| row[i].1))
-            .collect();
 
         let mut params = Vec::new();
         if let Some(m) = &design.material {
@@ -652,15 +657,21 @@ impl<'a> Prepared<'a> {
                     m.region_of_tet().len()
                 )));
             }
+            // All of a port-face triangle's DOFs sit on the port:
+            // `3·dofs_per_edge + dofs_per_face` (three edges and the face
+            // itself; 3 at p=1, 8 at p=2). A tet sharing only an edge or a
+            // vertex with the port holds strictly fewer (issue #1683).
+            let dofs_on_port_face = 3 * order.dofs_per_edge() + order.dofs_per_face();
             for port in 0..cell.n_ports() {
                 let dofs = cell.port_dofs(port);
                 for (t, r) in m.region_of_tet().iter().enumerate() {
                     let Some(region) = *r else { continue };
-                    let on_face = tet_idx[t]
+                    let on_face = space
+                        .tet_dofs(t)
                         .iter()
-                        .filter(|&&e| dofs.binary_search(&(e as usize)).is_ok())
+                        .filter(|&&d| dofs.binary_search(&(d as usize)).is_ok())
                         .count();
-                    if on_face >= 3 {
+                    if on_face >= dofs_on_port_face {
                         return Err(FloquetSensitivityError::MaterialTouchesPort {
                             region,
                             tet: t,
@@ -678,7 +689,21 @@ impl<'a> Prepared<'a> {
         }
         let shape = match &design.shape {
             Some(sh) => {
-                let moving = check_shape(cell, geo, sh, &edges)?;
+                // The nodes of the mesh entity carrying each DOF (the
+                // pinned-node fence): an edge DOF moves with its two
+                // endpoints, a face DOF with its three (issue #1683).
+                let mut dof_nodes: Vec<([u32; 3], usize)> = vec![([0; 3], 0); space.n_dofs()];
+                for (e, ed) in space.edges().iter().enumerate() {
+                    for &d in space.edge_dofs(e) {
+                        dof_nodes[d as usize] = ([ed[0], ed[1], u32::MAX], 2);
+                    }
+                }
+                for (f, fd) in space.faces().iter().enumerate() {
+                    for &d in space.face_dofs(f) {
+                        dof_nodes[d as usize] = (*fd, 3);
+                    }
+                }
+                let moving = check_shape(cell, geo, sh, &dof_nodes)?;
                 params.extend((0..sh.n_columns()).map(|column| SParam::Shape { column }));
                 Some(ShapeData { design: sh, moving })
             }
@@ -693,8 +718,7 @@ impl<'a> Prepared<'a> {
             material: design.material.as_ref(),
             shape,
             params,
-            tet_idx,
-            tet_sign,
+            space,
         })
     }
 
@@ -755,10 +779,13 @@ impl<'a> Prepared<'a> {
         opts: &FloquetSensitivityOptions,
     ) -> Result<EdgeAt, FloquetSensitivityError> {
         let invalid = |m: String| FloquetSensitivityError::InvalidDesign(m);
-        let n_dofs = self.cell.operator().n_dofs();
-        if edge >= n_dofs {
+        // A feed edge is a **mesh edge**, not a DOF id: at p=2 the space has
+        // more DOFs than edges (issue #1683), and an index past the edge
+        // table would silently alias a face DOF.
+        let n_edges = self.geo.mesh.edges().len();
+        if edge >= n_edges {
             return Err(invalid(format!(
-                "feed edge {edge} is out of range; the cell has {n_dofs} edge DOFs"
+                "feed edge {edge} is out of range; the mesh has {n_edges} edges"
             )));
         }
         if !(omega > 0.0 && omega.is_finite()) {
@@ -774,13 +801,13 @@ impl<'a> Prepared<'a> {
         let k_t = self.cell.k_t_of(omega, &inc)?;
         let fac: FactoredFloquetCell<'_> = self.cell.factor(omega, k_t, phi)?;
         let b = fac
-            .edge_current_rhs(edge)
+            .edge_current_rhs(edge)?
             .ok_or_else(|| invalid(format!("feed edge {edge} is PEC-eliminated")))?;
         let n = fac.n_reduced();
         let zero = c64::new(0.0, 0.0);
         let mut x = vec![zero; n];
         fac.back_solve(&b, &mut x)?;
-        let z = -fac.edge_voltage(&x, edge);
+        let z = -fac.edge_voltage(&x, edge)?;
         // A_rᵀ μ = Pᵀ e_feed, and b = −iω Pᴴ e_feed gives
         // Pᵀ e_feed = conj(b)/(iω) = conj(b) · (−i/ω) with no new assembly.
         let w = c64::new(0.0, -1.0 / omega);
@@ -805,30 +832,57 @@ impl<'a> Prepared<'a> {
         })
     }
 
-    /// `t[param][pair] = l_pairᵀ (∂A/∂θ_param) r_pair` on full edge vectors.
+    /// `t[param][pair] = l_pairᵀ (∂A/∂θ_param) r_pair` on full edge vectors,
+    /// at the cell's element order (issue #1683).
     fn volume_terms(&self, omega: f64, lefts: &[&[c64]], rights: &[&[c64]]) -> Vec<Vec<c64>> {
+        match self.cell.operator().order() {
+            ElementOrder::P1 => {
+                self.volume_terms_order::<6>(omega, lefts, rights, nedelec_local_dual)
+            }
+            ElementOrder::P2 => self.volume_terms_order::<TET_NEDELEC2_DOFS>(
+                omega,
+                lefts,
+                rights,
+                nedelec2_local_dual,
+            ),
+        }
+    }
+
+    fn volume_terms_order<const N: usize>(
+        &self,
+        omega: f64,
+        lefts: &[&[c64]],
+        rights: &[&[c64]],
+        local_dual: LocalDualFn<N>,
+    ) -> Vec<Vec<c64>> {
         let zero = c64::new(0.0, 0.0);
         let n_pairs = lefts.len();
         let omega2 = omega * omega;
         let mesh = self.geo.mesh;
+        let space = &self.space;
         let mut out = vec![vec![zero; n_pairs]; self.params.len()];
-        let gather = |v: &[c64], t: usize| -> [c64; 6] {
-            std::array::from_fn(|i| v[self.tet_idx[t][i] as usize] * f64::from(self.tet_sign[t][i]))
+        let gather = |v: &[c64], t: usize| -> [c64; N] {
+            let dofs = space.tet_dofs(t);
+            match space.tet_orientation(t) {
+                TetOrientation::EdgeSigns(signs) => {
+                    std::array::from_fn(|i| v[dofs[i] as usize] * f64::from(signs[i]))
+                }
+                TetOrientation::AscendingPerm(_) => std::array::from_fn(|i| v[dofs[i] as usize]),
+            }
         };
+        let coords = |t: usize| -> [[f64; 3]; 4] { space.tet_local_coords(mesh, t) };
 
-        // Material: z_R = Σ_{t ∈ R} lᵀ M_t r.
+        // Material: z_R = Σ_{t ∈ R} lᵀ M_t r (the local mass, ε = 1).
         if let Some(m) = self.material {
             let mut z = vec![vec![zero; n_pairs]; m.n_regions()];
             for (t, r) in m.region_of_tet().iter().enumerate() {
                 let Some(region) = *r else { continue };
-                let tet = &mesh.tets[t];
-                let base: [[f64; 3]; 4] = std::array::from_fn(|v| mesh.nodes[tet[v] as usize]);
-                let (_, mm, _) = nedelec_local_dual(&base.map(|v| v.map(Dual::cst)));
+                let (_, mm, _) = local_dual(&coords(t).map(|v| v.map(Dual::cst)));
                 for q in 0..n_pairs {
                     let (l, r) = (gather(lefts[q], t), gather(rights[q], t));
                     let mut acc = zero;
-                    for i in 0..6 {
-                        for j in 0..6 {
+                    for i in 0..N {
+                        for j in 0..N {
                             acc += l[i] * r[j] * mm[i][j].re;
                         }
                     }
@@ -874,13 +928,17 @@ impl<'a> Prepared<'a> {
                 if !tet.iter().any(|&nd| sh.moving[nd as usize]) {
                     continue;
                 }
-                let l_loc: Vec<[c64; 6]> = lefts.iter().map(|l| gather(l, t)).collect();
-                let r_loc: Vec<[c64; 6]> = rights.iter().map(|r| gather(r, t)).collect();
-                let base: [[f64; 3]; 4] = std::array::from_fn(|v| mesh.nodes[tet[v] as usize]);
+                let l_loc: Vec<[c64; N]> = lefts.iter().map(|l| gather(l, t)).collect();
+                let r_loc: Vec<[c64; N]> = rights.iter().map(|r| gather(r, t)).collect();
+                let base = coords(t);
                 let sig_t = self.geo.sigma.map_or(0.0, |s| s[t]);
                 let mass_coeff = self.geo.eps_r[t] * (-omega2) + iomega * sig_t;
+                let perm = match space.tet_orientation(t) {
+                    TetOrientation::EdgeSigns(_) => [0, 1, 2, 3],
+                    TetOrientation::AscendingPerm(perm) => perm,
+                };
                 for a in 0..4 {
-                    let node = tet[a] as usize;
+                    let node = tet[perm[a]] as usize;
                     if !sh.moving[node] {
                         continue;
                     }
@@ -892,8 +950,8 @@ impl<'a> Prepared<'a> {
                         }
                         let mut dc = base.map(|v| v.map(Dual::cst));
                         dc[a][axis] = Dual::var(base[a][axis]);
-                        let (dk, dm, _) = nedelec_local_dual(&dc);
-                        let da: [[c64; 6]; 6] = std::array::from_fn(|i| {
+                        let (dk, dm, _) = local_dual(&dc);
+                        let da: [[c64; N]; N] = std::array::from_fn(|i| {
                             std::array::from_fn(|j| {
                                 c64::new(dk[i][j].du, 0.0) + mass_coeff * dm[i][j].du
                             })
@@ -902,9 +960,9 @@ impl<'a> Prepared<'a> {
                             .map(|q| {
                                 let (l, r) = (&l_loc[q], &r_loc[q]);
                                 let mut acc = zero;
-                                for i in 0..6 {
+                                for i in 0..N {
                                     let mut row = zero;
-                                    for j in 0..6 {
+                                    for j in 0..N {
                                         row += da[i][j] * r[j];
                                     }
                                     acc += l[i] * row;
@@ -930,12 +988,14 @@ impl<'a> Prepared<'a> {
 }
 
 /// Validate the shape columns against the pinned faces and the periodic
-/// pairing. Returns the per-node "moves in some column" flags.
+/// pairing. Returns the per-node "moves in some column" flags. `dof_nodes`
+/// maps every H(curl) DOF to the nodes of the mesh entity carrying it
+/// (`n` = 2 for an edge DOF, 3 for a face DOF).
 fn check_shape(
     cell: &FloquetCell,
     geo: &FloquetGeometry<'_>,
     sh: &ShapeDesign,
-    edges: &[[u32; 2]],
+    dof_nodes: &[([u32; 3], usize)],
 ) -> Result<Vec<bool>, FloquetSensitivityError> {
     let n_nodes = geo.mesh.n_nodes();
     for c in 0..sh.n_columns() {
@@ -949,7 +1009,8 @@ fn check_shape(
     let mut on_port = vec![false; n_nodes];
     for p in 0..cell.n_ports() {
         for &d in cell.port_dofs(p) {
-            for &nd in &edges[d] {
+            let (nds, n) = dof_nodes[d];
+            for &nd in &nds[..n] {
                 on_port[nd as usize] = true;
             }
         }

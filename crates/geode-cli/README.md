@@ -47,6 +47,8 @@ one worked example per analysis, with the output to expect.
 | `capacitance` | live (#705) — static **Maxwell capacitance matrix** (farads) between named conductor surfaces, from one electrostatic solve per terminal (P1 scalar, direct LU); non-driven conductors are **grounded**, never floating (see [Capacitance](#static-capacitance-geode-capacitance-issue-705)); optional SPICE `.subckt` (#715) |
 | `inductance` | live (#714) — static **Maxwell inductance matrix** (henries) between named open current paths (conductor volume + source / sink faces returning through one connected PEC conductor), from a P1 conduction solve per path for the current density and one tree-cotree-gauged magnetostatic solve per path (Nédélec edges, direct LU); **not** `extract`'s RF `l0_h` (see [Inductance](#static-inductance-geode-inductance-issue-714)); optional SPICE `.subckt` (#719) |
 | `eqs` | live (#1494) — **electro-quasi-static** solve `∇·(σ∇φ + ∂ₜ(ε∇φ)) = 0` between named terminals with optional floating conductors: a θ-method transient under per-terminal step / pulse / piecewise-linear waveforms (conduction and displacement currents, floating potentials, region-mean `E`, delivered energy) or the small-signal admittance `Y = G + jωC` per frequency (see [EQS](#electro-quasi-static-geode-eqs-issue-1494)) |
+| `thermal` | live (#1804) — **steady heat conduction** `∇·(k∇T) = −q` with fixed-temperature surfaces: nodal temperatures, generated power and heat through the fixed surfaces (see [thermal](#steady-heat-and-joule-self-heating-geode-thermal-geode-self-heating-issue-1804)) |
+| `self-heating` | live (#1804) — **Joule self-heating**: Picard iteration of the DC conduction and heat solves with `σ(T) = σ_ref/(1+α(T−T_ref))`; `termination` is `converged` / `not_converged` / `runaway` |
 | `mesh`    | live (#704) — layout (2-D rectilinear polygons + layer stack, JSON/TOML) → tagged Gmsh MSH 4.1 mesh with automatically named physical groups + a starter problem spec (`--analysis driven`, `capacitance`, `inductance` (#720) or `eigen` (periodic Bloch cells, #837)), via the external `gmsh` binary (see [Layout → mesh](#layout--mesh-geode-mesh-issue-704)) |
 | `schema`  | live (#709) — print the JSON Schema (draft 2020-12) of the problem spec, the report or the layout (`geode schema spec\|report\|layout [-o PATH]`), derived from the same serde types the binary parses and emits; committed under [`schemas/`](schemas/) (see [JSON Schema](#json-schema-geode-schema-issue-709)) |
 
@@ -264,7 +266,7 @@ Driven example (the spiral-inductor golden input,
 | `solver.tol` / `solver.max_iters` | iterative only; default `1e-10` / `5000` | relative-residual tolerance / per-RHS budget; exceeding the budget is a hard error (`solve_failed`, non-zero exit). Jacobi-preconditioned COCG can stall on ill-conditioned low-frequency conductor problems (e.g. the spiral fixture); the default `auto` preconditioner uses AMS there, or use `direct` |
 | `solver.preconditioner` | iterative only; `"auto"` (default) \| `"jacobi"` \| `"ilu0"` \| `"ams"` | `auto` (issue #930) = `ams` wherever it is supported, else `jacobi` with a `"preconditioner_fallback"` warning (report `warnings[]` and stderr) that says why: a material with `Re ε_r ≤ 0` at a solved frequency, matched-UPML `absorbing_regions`, or floating PEC conductors, the three cases below where `ams` is rejected or measured to fail. The warning is printed by `check`, `driven` and `extract`, and is in the `warnings[]` of all three reports. With matched UPML the fallback is the lesser failure, not a fix: on the radiating UPML patch AMS stalls far above where Jacobi gets (with only the outer boundary PEC, after 5 000 iterations at tol 1e-8, residual 4.3e-2 vs Jacobi's 1.6e-6), but Jacobi does not converge that fixture at the default budget either (≈ 1.9e-4 at tol 1e-10, PR #752); use `direct` there. No mesh-size threshold. The evidence for the switch is the at-scale run of PR #967 ([`benchmarks/gpu_driven_scaling/README.md`](../../benchmarks/gpu_driven_scaling/README.md)); `ams` holds more memory than `jacobi` (`geode check` models it). An explicit value is always used as given, with no warning; set `"jacobi"` for the pre-#930 default. The report's `solver.preconditioner` names the preconditioner actually used. Jacobi = diagonal scaling. `ilu0` = incomplete LU with zero fill on `A(ω)`'s own pattern (+32 B per nonzero of factor storage; ≈ 3.4× the per-iteration time of Jacobi on the spiral smoke mesh). Neither is uniformly better (issue #708, measured 2026-09-30): on the lossy spiral smoke mesh `ilu0` converges at 10 / 20 GHz (17 278 / 12 669 iterations, Z matches direct LU to 1e-10) where Jacobi stalls at every frequency, but it still stalls at 1 / 5 GHz; on the radiating UPML patch `ilu0` stalls far above where Jacobi gets, and neither converges (PR #973 review, 5 000 iterations at tol 1e-8: `ilu0` residual 0.20 vs Jacobi 1.6e-6 with only the outer boundary PEC; with full PEC `ilu0` reaches 0.64, against Jacobi's 1.9e-4 recorded by PR #752 at tol 1e-10). Pick per problem; `direct` remains the robust choice below the LU memory wall. `"ams"` (issue #744) = Hiptmair–Xu auxiliary-space Maxwell V-cycle on a real SPD proxy of `A(ω)`, built from the mesh's discrete gradient: exact sparse LU of the nodal `GᵀPG` at every mesh size (an approximate AMG nodal solve is measured to drift; `geode check` reports the LU's modelled memory) plus 4 Gauss–Seidel sweeps on the vector-nodal block. It converges the lossy spiral where `jacobi` / `ilu0` stall — smoke 1 / 5 / 10 / 20 GHz in 112 / 131 / 145 / 159 iterations, 54k-edge benchmark at 1 GHz in 114 iterations (3.9 s, 0.34 GB peak RSS vs direct LU 5.0 s, 2.03 GB; Z matches LU to 1e-12). On meshes above ~200k edges set `solver.tol = 1e-9`: the default `1e-10` sits below the explicit-residual floor there (measured 1.6–2.5e-10 on a 228k-edge spiral), so the solve drifts and reports `solve_failed`. Known negatives: it does **not** converge the radiating UPML patch (and stalls far above Jacobi there), nor layouts whose conductors are floating PEC shells — a spec whose `pec` surfaces form more than one connected component is rejected up front as `invalid_spec`, naming the floating groups (use Leontovich conductors, or `direct`) |
 | `sweep` | driven / extract only; optional section (additive in v1, #708) | sweep strategy; omitted = the dense sweep (one full-order solve per frequency) |
-| `sweep.adaptive` | optional section | opt-in **adaptive sweep**: a reduced-order model from a few greedy full-order snapshot solves, every other frequency interpolated (see [Adaptive sweep](#adaptive-sweep-parallel-frequencies-and-progress-issue-708)). Needs `solver.mode = "direct"`; rejected (`invalid_spec`) with `absorbing_regions`, a dispersive material (`materials[].dispersion`) or a hybrid wave port (#807: its port operator is not affine in ω). Lumped `ports`, geometric `wave_ports` and mixed port sets (#774), Leontovich and Silver-Müller walls are supported |
+| `sweep.adaptive` | optional section | opt-in **adaptive sweep**: a reduced-order model from a few greedy full-order snapshot solves, every other frequency interpolated (see [Adaptive sweep](#adaptive-sweep-parallel-frequencies-and-progress-issue-708)). Needs `solver.mode = "direct"`; rejected (`invalid_spec`) with `absorbing_regions`, a dispersive material (`materials[].dispersion`) or a hybrid wave port (#807: its port operator is not affine in ω). Lumped `ports`, geometric `wave_ports` and mixed port sets (#774), Leontovich and Silver-Müller walls are supported. With a `sensitivity` section the combination is rejected on wave / hybrid ports and runs the Phase 4 bypass on lumped ports (ROM sweep rows, full-order gradients — see [Material sensitivities](#material-sensitivities-sensitivity-issue-707)) |
 | `sweep.adaptive.tolerance` | float in `(0, 1)`, default `1e-6` | residual-indicator target `η = ‖A(ω)x_rom − b‖/‖b‖` (worst over the port excitations) — a bound on the relative **residual**, not directly on `Z` / `S` |
 | `sweep.adaptive.max_snapshots` | int ≥ 1, default `20` | budget of greedy snapshot frequencies (full-order factorizations, seeds included); frequencies still above `tolerance` when it runs out are solved full-order |
 | `solver.mode` (eigen) | `"direct"` only | the eigen path always factors `K − σM` once with sparse LU; `"iterative"` is rejected |
@@ -1239,6 +1241,128 @@ and `C` carry the mesh length unit; `E` is in V/m. Not supported:
 conductivity. Worked example:
 [`examples/eqs/`](examples/eqs/README.md).
 
+## Steady heat and Joule self-heating (`geode thermal`, `geode self-heating`, issue #1804)
+
+```text
+geode thermal      <spec.json|spec.toml> [-o report.json] [--threads N]
+geode self-heating <spec.json|spec.toml> [-o report.json] [--threads N]
+```
+
+Both wrap `geode_core::assembly::thermal` (P1 tets, direct sparse LU). Each
+takes the usual spec envelope (`schema_version`, `mesh`) plus **one** analysis
+section: `thermal` or `self_heating`. `materials` must be empty (the regions
+are listed in the section), and ports, frequencies, `boundary_conditions` and
+the iterative solver are rejected. **Everything is SI**: mesh coordinates are
+converted to metres with `mesh.length_unit_m` before the solve, so no result
+carries a mesh-unit factor. Every volume region of the mesh must be listed in
+`regions` (an unlisted region is an `invalid_spec` error, never a default
+conductivity). Every boundary that is not a fixed-temperature surface is
+adiabatic. A fixed-temperature surface naming a physical group that is not in
+the mesh fails with the structured `unresolved_groups` error.
+
+### `geode thermal`
+
+Solves `∇·(k∇T) = −q`.
+
+```json
+{
+  "schema_version": 1,
+  "mesh": {"path": "bar.msh", "length_unit_m": 1e-3},
+  "thermal": {
+    "regions": [
+      {"physical_group": "bar", "conductivity_w_m_k": 40.0, "source_w_m3": 4.0e11}
+    ],
+    "fixed_temperatures": [
+      {"surface": "left",  "temperature_k": 300.0},
+      {"surface": "right", "temperature_k": 300.0}
+    ]
+  }
+}
+```
+
+| Input | Unit | Notes |
+|---|---|---|
+| `regions[].conductivity_w_m_k` | W/(m·K) | finite, `> 0` |
+| `regions[].source_w_m3` | W/m³ | finite, default `0` |
+| `fixed_temperatures[].temperature_k` | K | finite, `> 0`; one dimension-2 group each |
+
+Report (`kind = "thermal"`): `temperature_k` (K; one entry per mesh node, in
+the mesh file's node order, `temperature_k[i]` ↔ 0-based node `i`),
+`min_temperature_k`, `max_temperature_k`, `source_power_w` (`Σ q V`, W),
+`boundary_power_w` (heat leaving through the fixed-temperature surfaces, W,
+outward positive) and `energy_rel_mismatch`
+(`|boundary − source| / |source|`). Exit status `0`.
+
+### `geode self-heating`
+
+Couples the DC conduction solve (Joule heat `σ|∇φ|²`) with the heat solve
+through the core's relaxed Picard iteration, with the per-region law
+
+```text
+σ(T) = sigma_ref_s_m / (1 + alpha_per_k · (T − t_ref_k))
+```
+
+evaluated on each tet's mean temperature, and constant `k`.
+
+```json
+{
+  "schema_version": 1,
+  "mesh": {"path": "bar.msh", "length_unit_m": 1e-3},
+  "self_heating": {
+    "terminals": [
+      {"surface": "left",  "voltage_v": 0.01},
+      {"surface": "right", "voltage_v": 0.0}
+    ],
+    "fixed_temperatures": [
+      {"surface": "left",  "temperature_k": 300.0},
+      {"surface": "right", "temperature_k": 300.0}
+    ],
+    "initial_temperature_k": 300.0,
+    "regions": [
+      {"physical_group": "bar", "sigma_ref_s_m": 5.8e7, "alpha_per_k": 4.0e-3,
+       "t_ref_k": 300.0, "conductivity_w_m_k": 400.0}
+    ],
+    "picard": {"max_iter": 50}
+  }
+}
+```
+
+A terminal surface may also be a fixed-temperature surface. `sigma_ref_s_m`
+is `≥ 0` (S/m; `0` makes the region insulating), `alpha_per_k` defaults to
+`0`, `t_ref_k` to `300`. A law whose denominator `1 + α(T − T_ref)` reaches
+`≤ 0` is non-physical and ends the loop as `runaway`. The optional `picard`
+object overrides the core defaults (`relaxation` 1, `tol_k` 1e-8,
+`max_iter` 50, `runaway_growth_iters` 4, `t_max_k` 1e5); the values used are
+echoed in `self_heating`.
+
+Report (`kind = "self_heating"`). **Read `termination` first** — the exit
+status is `0` and `status` is `"ok"` for all three outcomes:
+
+| `termination` | Meaning | `temperature_k` |
+|---|---|---|
+| `converged` | `max|ΔT|` fell below `tol_k` | the fixed point; usable |
+| `not_converged` | `max_iter` reached | last iterate, **not** a fixed point |
+| `runaway` | update grew `runaway_growth_iters` times in a row, or `T` / `σ` / `k` left the finite range, or `T > t_max_k` | last finite iterate, **not** a solution |
+
+A caller that maps the two unsuccessful outcomes to errors (klayout-tools)
+tests `termination != "converged"`; there is no non-zero exit for them
+because the report still carries the last iterate, `iterations` and
+`update_history_k` (`max|ΔT|` per iteration, K) for diagnosis. `temperature_k`
+is always present (one entry per node, mesh node order); when the very first
+iteration ends before a heat solve completes (e.g. runaway on iteration 1),
+`has_thermal_solution` is `false`, `temperature_k` is the initial field and
+`source_power_w`, `boundary_power_w`, `energy_rel_mismatch` and
+`terminal_current_a` are `null`. Otherwise they describe the last completed
+iteration (`terminal_current_a` in A, in terminal order).
+
+Input errors (invalid spec, unresolved group, unlisted region, a singular or
+unconverged linear solve) exit non-zero with the usual `kind = "error"`
+report.
+
+Golden test: `tests/thermal_golden.rs` (uniformly heated bar against
+`T0 + q x(L−x)/(2k)` and the energy balance; converged, iteration-limit and
+runaway self-heating).
+
 ## Static inductance (`geode inductance`, issue #714)
 
 ```sh
@@ -1442,12 +1566,26 @@ consumed by that subcommand.
   specs (no `Z` / `L₀` / SRF / `Q` gradient); driven specs with
   `absorbing_regions` (the UPML stretched tensors are not
   differentiated, Epic #841 Phase 2a), dispersive or anisotropic
-  materials (Phase 2a), `sweep.adaptive` (its rows are reduced-order
-  interpolations, Phase 4) or `solver.mode = "iterative"` (the adjoint is
-  a sparse LU, an Epic #841 non-goal); N-terminal capacitance matrices
+  materials (Phase 2a), `sweep.adaptive` **with wave or hybrid ports**
+  (their PROM is non-affine, #804, and its rows are reduced-order
+  interpolations with no gradient, Phase 4) or `solver.mode =
+  "iterative"` (the adjoint is a sparse LU, an Epic #841 non-goal);
+  N-terminal capacitance matrices
   (the library adjoint is two-terminal); lossy / open eigen specs (no
   complex-eigenvalue `Q` / frequency gradient); the loss and shape kinds
   on any analysis but `driven`.
+- **`sweep.adaptive` on lumped ports runs** (Epic #841 Phase 4,
+  issue #1627): the sweep keeps its reduced-order rows, and the gradients
+  are full-order solves at `sensitivity.frequencies` (every swept
+  frequency when the section omits it, with a cost warning). The report
+  says which rows carry gradients (`sensitivities.warnings`, kinds
+  `sensitivity_full_order_gradients` / `sensitivity_full_order_cost`), and
+  on the N-port path `forward_parity` reports the ROM-vs-full-order delta
+  at the differentiated frequencies as a non-fatal diagnostic (warning
+  `sensitivity_forward_parity`) instead of the round-off-level
+  full-order parity — whose hard `1e-8` bound is unchanged on a dense
+  run. `--check-gradient` under `sweep.adaptive` re-solves the perturbed
+  forwards dense, so the FD estimate is never polluted by ROM error.
 
 The report block (`kind = "capacitance" | "inductance" | "eigen" |
 "driven"`):
@@ -1641,7 +1779,12 @@ lumped-port spec whose parameters are all `eps_r` and that has no
   report's `ε_eff` / `z_line_ohm` to `1e-6`, so a gradient always belongs
   to the reported forward. A hybrid spec differentiates over the whole
   sweep internally (its mode tracking is a sweep-wide assignment) and
-  reports the selected `frequencies`.
+  reports the selected `frequencies`. Under the `sweep.adaptive` bypass
+  on lumped ports (Phase 4, issue #1627) the report's rows are ROM
+  interpolations, so the `1e-8` parity runs against a freshly solved
+  dense reference at the differentiated frequencies instead, and
+  `forward_parity` carries the ROM-vs-full-order delta as a non-fatal
+  diagnostic (warning `sensitivity_forward_parity`).
 - **`--check-gradient` / `fd_check`.** Each parameter is re-run through
   the **shipped** `geode driven` forward at `p ± h` — a material
   parameter with its region's `ε_r` changed; a shape parameter with every
@@ -1675,7 +1818,9 @@ The report block (`observable = "driven_observables"`, `method =
 "adjoint_s_matrix"`) adds `observables[]` (`quantity`, `form`, `label`,
 `unit`, `entries` or `wave_port` / `mode` / `impedance_definition`),
 `forward_parity` and `warnings[]` (a near-degenerate face mode of a hybrid
-port the design touches; a rigid or wall-moving shape parameter), and each entry gains `observable` (index into
+port the design touches; a rigid or wall-moving shape parameter; under
+the `sweep.adaptive` bypass, which rows carry full-order gradients and
+the ROM-vs-full-order parity diagnostic), and each entry gains `observable` (index into
 `observables[]`) and `frequency_hz`; `index = [i]` into `results[]`.
 Parameters gain `unit` (`"1"` / `"m"`) and, for shape, `name`, `motion`,
 `axis`, `pinned` and `moved_groups`. Entries are ordered parameter-major,

@@ -84,14 +84,14 @@
 
 #[path = "../tests/common/example_io.rs"]
 mod example_io;
+#[path = "../tests/common/peak_rss.rs"]
+mod peak_rss;
 use example_io::sha256_hex;
+use peak_rss::with_peak_rss;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use faer::c64;
@@ -173,34 +173,6 @@ fn env_list(key: &str, default: &[f64]) -> Vec<f64> {
             .collect(),
         Err(_) => default.to_vec(),
     }
-}
-
-/// Max of `ps -o rss=` samples (GiB) while `f` runs.
-fn with_peak_rss<T>(f: impl FnOnce() -> T) -> (T, f64) {
-    let pid = std::process::id().to_string();
-    let stop = Arc::new(AtomicBool::new(false));
-    let peak_kib = Arc::new(AtomicU64::new(0));
-    let sampler = {
-        let stop = Arc::clone(&stop);
-        let peak_kib = Arc::clone(&peak_kib);
-        std::thread::spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
-                if let Ok(out) = Command::new("ps").args(["-o", "rss=", "-p", &pid]).output()
-                    && let Ok(kib) = String::from_utf8_lossy(&out.stdout).trim().parse::<u64>()
-                {
-                    peak_kib.fetch_max(kib, Ordering::Relaxed);
-                }
-                std::thread::sleep(RSS_SAMPLE);
-            }
-        })
-    };
-    let out = f();
-    stop.store(true, Ordering::Relaxed);
-    sampler.join().expect("rss sampler");
-    (
-        out,
-        peak_kib.load(Ordering::Relaxed) as f64 / (1024.0 * 1024.0),
-    )
 }
 
 // ---------------------------------------------------------------------------
@@ -443,7 +415,7 @@ impl<'a> Solver<'a> {
         let r_nat = R_PORT_OHM / ETA_0;
         let lp = self.port.lumped_port(r_nat, c64::new(1.0, 0.0));
         let t0 = Instant::now();
-        let ((v, residual_rel), peak_rss_gib) = with_peak_rss(|| {
+        let ((v, residual_rel), peak_rss_gib) = with_peak_rss(RSS_SAMPLE, || {
             let (eps_t, nu_t) = self.fixture.matched_upml_materials(
                 &FR4_MATERIALS,
                 self.air_lo,
@@ -1338,7 +1310,7 @@ fn run_fd(bent_path: &Path, out: Option<PathBuf>) {
 
     eprintln!("forward at X = 0");
     let t0 = Instant::now();
-    let ((g0, mags0, res_fwd), rss_fwd) = with_peak_rss(|| model.band_forward(&x0));
+    let ((g0, mags0, res_fwd), rss_fwd) = with_peak_rss(RSS_SAMPLE, || model.band_forward(&x0));
     let forward_s = t0.elapsed().as_secs_f64();
     eprintln!(
         "  G = {g0:.6e}, |S11| = {:?}, {forward_s:.1} s ({:.1} s / solve), {rss_fwd:.2} GiB",
@@ -1347,7 +1319,7 @@ fn run_fd(bent_path: &Path, out: Option<PathBuf>) {
     );
     eprintln!("gradient at X = 0");
     let t0 = Instant::now();
-    let ((g0_adj, grad0, res_adj), rss_grad) = with_peak_rss(|| model.band_grad(&x0));
+    let ((g0_adj, grad0, res_adj), rss_grad) = with_peak_rss(RSS_SAMPLE, || model.band_grad(&x0));
     let gradient_s = t0.elapsed().as_secs_f64();
     let gnorm = grad0.iter().map(|g| g * g).sum::<f64>().sqrt();
     eprintln!(

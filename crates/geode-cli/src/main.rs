@@ -11,6 +11,8 @@
 //! geode capacitance <spec.json|spec.toml> [-o report.json] [--threads N] [--spice PATH [--spice-ret-pin]]
 //! geode conduction <spec.json|spec.toml> [-o report.json] [--threads N] [--outdir DIR]
 //! geode eqs <spec.json|spec.toml> [-o report.json] [--threads N]
+//! geode thermal <spec.json|spec.toml> [-o report.json] [--threads N]
+//! geode self-heating <spec.json|spec.toml> [-o report.json] [--threads N]
 //! geode inductance <spec.json|spec.toml> [-o report.json] [--threads N]
 //!                   [--spice PATH [--spice-ret-pin] [--spice-positive-k]]
 //! geode optimize <spec.json|spec.toml> [-o report.json] [--outdir DIR] [--resume CHECKPOINT]
@@ -59,6 +61,7 @@ mod schema;
 mod sensitivity;
 mod spec;
 mod spice;
+mod thermal;
 mod touchstone;
 
 /// The integration tests' Gmsh writer, for the in-process tests (#952).
@@ -129,6 +132,21 @@ enum Command {
     /// the rest at 0 V. Needs a spec with a `conduction` section and no
     /// ports or frequencies.
     Conduction(ConductionArgs),
+    /// Steady heat conduction `div(k grad T) = -q` (P1, per-region
+    /// `thermal.regions[].conductivity_w_m_k` / `source_w_m3`) with
+    /// fixed-temperature surfaces and adiabatic elsewhere. Reports nodal
+    /// temperatures (K), the generated power and the heat leaving through
+    /// the fixed surfaces (W). Needs a spec with a `thermal` section and no
+    /// `materials`, ports or frequencies.
+    Thermal(StaticArgs),
+    /// Electro-thermal Joule self-heating: a relaxed Picard iteration
+    /// between the DC conduction solve and the steady heat solve with
+    /// `sigma(T) = sigma_ref / (1 + alpha (T - T_ref))`. The report's
+    /// `termination` is `converged`, `not_converged` or `runaway`; the exit
+    /// status is 0 for all three. Needs a spec with a `self_heating` section
+    /// and no `materials`, ports or frequencies.
+    #[command(name = "self-heating")]
+    SelfHeating(StaticArgs),
     /// Electro-quasi-static solve (`div(sigma grad phi + d/dt(eps grad phi))
     /// = 0`) between named terminals with optional floating conductors:
     /// either a transient under per-terminal waveforms (step / pulse /
@@ -208,7 +226,8 @@ struct StaticArgs {
 }
 
 /// `geode conduction` arguments: the shared static-solve arguments plus
-/// `--outdir` for the per-element field export.
+/// `--outdir` for the per-element field export and the optional
+/// `--window-edge-m` group for the windowed peak averages.
 #[derive(Args)]
 struct ConductionArgs {
     #[command(flatten)]
@@ -219,6 +238,56 @@ struct ConductionArgs {
     /// references it. Default: nothing is written.
     #[arg(long, value_name = "DIR")]
     outdir: Option<PathBuf>,
+    /// Edge (m) of the cubic averaging window for the windowed peak
+    /// observable (issue #1496): the report adds `windowed_peaks` — the
+    /// box averages `|<J>|`, `<|J|>`, `sqrt(<|J|²>)` and `<σ|∇φ|²>` over
+    /// candidate windows centred on the conducting tets, each with its
+    /// location, conducting volume fraction and ratio to the two
+    /// `--*-ref` densities. The window is physical and stays fixed across
+    /// mesh refinements. Requires `--j-ref-a-m2` and `--joule-ref-w-m3`.
+    #[arg(
+        long,
+        value_name = "M",
+        requires = "j_ref_a_m2",
+        requires = "joule_ref_w_m3",
+        value_parser = positive_f64
+    )]
+    window_edge_m: Option<f64>,
+    /// Reference current density (A/m²) the windowed current-density
+    /// peaks are reported against (dimensionless `reference_ratio`).
+    /// Requires `--window-edge-m` and `--joule-ref-w-m3`.
+    #[arg(
+        long,
+        value_name = "A/M2",
+        requires = "window_edge_m",
+        requires = "joule_ref_w_m3",
+        value_parser = positive_f64
+    )]
+    j_ref_a_m2: Option<f64>,
+    /// Reference Joule density (W/m³) the windowed Joule peak is reported
+    /// against (dimensionless `reference_ratio`). Requires
+    /// `--window-edge-m` and `--j-ref-a-m2`.
+    #[arg(
+        long,
+        value_name = "W/M3",
+        requires = "window_edge_m",
+        requires = "j_ref_a_m2",
+        value_parser = positive_f64
+    )]
+    joule_ref_w_m3: Option<f64>,
+}
+
+/// Positive, finite `f64` value parser (shared by the windowed-peak
+/// arguments).
+fn positive_f64(s: &str) -> Result<f64, String> {
+    let v: f64 = s
+        .parse()
+        .map_err(|e| format!("`{s}` is not a number: {e}"))?;
+    if v.is_finite() && v > 0.0 {
+        Ok(v)
+    } else {
+        Err(format!("must be finite and > 0, got {v}"))
+    }
 }
 
 /// `geode capacitance` arguments: the shared static-solve arguments plus
@@ -519,12 +588,42 @@ impl App for Cli {
                 let result = capacitance::run(&a.spec, prov.clone(), spice.as_deref(), opts);
                 finish("capacitance", prov, a.output.as_deref(), result)
             }
-            Command::Conduction(ConductionArgs { base: a, outdir }) => {
+            Command::Conduction(ConductionArgs {
+                base: a,
+                outdir,
+                window_edge_m,
+                j_ref_a_m2,
+                joule_ref_w_m3,
+            }) => {
                 let threads = a.threads.map(NonZeroUsize::get);
                 let prov = Self::provenance(&a.spec, threads);
                 let _par = threads.map(apply_thread_cap);
-                let result = conduction::run(&a.spec, prov.clone(), outdir.as_deref());
+                let window = match (window_edge_m, j_ref_a_m2, joule_ref_w_m3) {
+                    (Some(edge_m), Some(j_ref_a_m2), Some(joule_ref_w_m3)) => {
+                        Some(conduction::WindowOpts {
+                            edge_m,
+                            j_ref_a_m2,
+                            joule_ref_w_m3,
+                        })
+                    }
+                    _ => None,
+                };
+                let result = conduction::run(&a.spec, prov.clone(), outdir.as_deref(), window);
                 finish("conduction", prov, a.output.as_deref(), result)
+            }
+            Command::Thermal(a) => {
+                let threads = a.threads.map(NonZeroUsize::get);
+                let prov = Self::provenance(&a.spec, threads);
+                let _par = threads.map(apply_thread_cap);
+                let result = thermal::run(&a.spec, prov.clone());
+                finish("thermal", prov, a.output.as_deref(), result)
+            }
+            Command::SelfHeating(a) => {
+                let threads = a.threads.map(NonZeroUsize::get);
+                let prov = Self::provenance(&a.spec, threads);
+                let _par = threads.map(apply_thread_cap);
+                let result = thermal::run_self_heating(&a.spec, prov.clone());
+                finish("self-heating", prov, a.output.as_deref(), result)
             }
             Command::Eqs(a) => {
                 let threads = a.threads.map(NonZeroUsize::get);

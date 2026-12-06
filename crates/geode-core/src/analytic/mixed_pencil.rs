@@ -93,8 +93,8 @@ use crate::eigen::lanczos::negligible;
 use crate::sparse_ops::lu_solve;
 
 use super::waveguide::{
-    TRI_NEDELEC2_DOF_FLIPS, TRI_QUAD_DEG4, TriMesh, n_dof_2d_nedelec2, tri_nedelec2_local,
-    tri_p1_local,
+    TRI_QUAD_DEG4, TriMesh, n_dof_2d_nedelec2, real_mode_field_shape, tri_bary_grads,
+    tri_nedelec2_basis, tri_nedelec2_dofs, tri_nedelec2_local, tri_p1_local,
 };
 
 /// Global DOF layout of the mixed pencil: the transverse (Nédélec p=2) block
@@ -132,134 +132,6 @@ impl MixedDofLayout {
     }
 }
 
-/// The dense mixed-pencil operators `A = diag(K − k₀²M_ε, 0)` and
-/// `B = [[M₁, G],[Gᵀ, L]]`, on the full (un-restricted) mixed DOF ordering.
-///
-/// Boundary conditions (PEC on E_t edges, Dirichlet `ẽ_z = 0` on boundary
-/// nodes) are applied *after* assembly by [`restrict_mixed`], mirroring the
-/// dense `apply_pec_2d` / `apply_dirichlet_bc` reduction pattern used elsewhere
-/// in the crate.
-#[derive(Debug, Clone)]
-pub struct MixedOperators {
-    /// LHS `A = diag(K − k₀²M_ε, 0)` (the z-block is exactly zero).
-    pub a: Mat<f64>,
-    /// RHS `B = [[M₁, G],[Gᵀ, L]]`.
-    pub b: Mat<f64>,
-    /// DOF layout.
-    pub layout: MixedDofLayout,
-}
-
-/// Assemble the dense mixed E_t–E_z pencil operators `(A, B)` for a triangle
-/// mesh at free-space wavenumber `k0`, with per-triangle relative permittivity
-/// `eps_r`.
-///
-/// `couple` gates the grad–div / E_z coupling block `G`: with `couple = false`
-/// the `G` (and `Gᵀ`) block is left at zero, which decouples `ẽ_z` and reduces
-/// the transverse rows to the reduced pencil — this is the **inverse tripwire**
-/// (see the module docs). With `couple = true` (the physical mixed pencil) the
-/// coupling is included.
-///
-/// The transverse blocks (`K`, `M_ε`, `M₁`) reuse [`tri_nedelec2_local`] and
-/// the exact p=2 DOF numbering / orientation signs of
-/// [`super::waveguide::assemble_2d_nedelec2_with_epsilon`]; the longitudinal
-/// blocks reuse [`tri_p1_local`] (P1 stiffness + mass); the coupling block uses
-/// the same degree-4 quadrature ([`TRI_QUAD_DEG4`]).
-///
-/// # Panics
-///
-/// Panics if `eps_r.len() != mesh.n_tris()`.
-pub fn assemble_mixed_pencil(
-    mesh: &TriMesh,
-    eps_r: &[f64],
-    k0: f64,
-    couple: bool,
-) -> MixedOperators {
-    assert_eq!(
-        eps_r.len(),
-        mesh.n_tris(),
-        "eps_r length ({}) must equal the triangle count ({})",
-        eps_r.len(),
-        mesh.n_tris()
-    );
-    assert!(k0 > 0.0, "k0 must be positive; got {k0}");
-
-    let layout = MixedDofLayout::new(mesh);
-    let n = layout.total();
-    let n_edges = mesh.edges().len();
-    let tri_edges = mesh.tri_edges();
-    let k0_sq = k0 * k0;
-
-    let mut a = Mat::<f64>::zeros(n, n);
-    let mut b = Mat::<f64>::zeros(n, n);
-
-    for (tri_index, ((tri, row), &eps)) in mesh
-        .tris
-        .iter()
-        .zip(tri_edges.iter())
-        .zip(eps_r.iter())
-        .enumerate()
-    {
-        let coords = [
-            mesh.nodes[tri[0] as usize],
-            mesh.nodes[tri[1] as usize],
-            mesh.nodes[tri[2] as usize],
-        ];
-
-        // Transverse p=2 Nédélec local blocks (curl-curl K, unit mass M).
-        let (k_local, m_local, signed_area) = tri_nedelec2_local(&coords);
-        assert!(
-            signed_area > 0.0,
-            "TriMesh must produce CCW triangles; got signed area {signed_area}"
-        );
-
-        // Longitudinal P1 local blocks (stiffness Kz, mass Mz).
-        let (kz_local, mz_local, _signed_area_p1) = tri_p1_local(&coords);
-
-        // Coupling local block G_ik = ∫ N_i·∇φ_k dA (8×3), and the local
-        // integral ∫ N_i dA used to build it.
-        let (g_local, _) = tri_nedelec2_p1_coupling_local(&coords);
-
-        let dofs = nedelec2_local_dofs(row, tri_index, n_edges);
-
-        // --- Transverse tt blocks ---
-        for i in 0..8 {
-            let (gi, si) = dofs[i];
-            for j in 0..8 {
-                let (gj, sj) = dofs[j];
-                let s = si * sj;
-                // A_tt = K − k₀² M_ε.
-                a[(gi, gj)] += s * (k_local[i][j] - k0_sq * eps * m_local[i][j]);
-                // B_tt = M₁ (unit mass, ε ≡ 1).
-                b[(gi, gj)] += s * m_local[i][j];
-            }
-        }
-
-        // --- Longitudinal zz block: L = Kz − k₀² ε Mz (P1 nodes) ---
-        for p in 0..3 {
-            let gp = layout.z_index(tri[p] as usize);
-            for q in 0..3 {
-                let gq = layout.z_index(tri[q] as usize);
-                b[(gp, gq)] += kz_local[p][q] - k0_sq * eps * mz_local[p][q];
-            }
-        }
-
-        // --- Coupling tz / zt blocks: G and Gᵀ ---
-        if couple {
-            for i in 0..8 {
-                let (gi, si) = dofs[i];
-                for k in 0..3 {
-                    let gz = layout.z_index(tri[k] as usize);
-                    let val = si * g_local[i][k];
-                    b[(gi, gz)] += val; // G
-                    b[(gz, gi)] += val; // Gᵀ (symmetric placement)
-                }
-            }
-        }
-    }
-
-    MixedOperators { a, b, layout }
-}
-
 /// Local coupling block `G_ik = ∫ N_i·∇φ_k dA` for one affine triangle, on the
 /// same hierarchical p=2 Nédélec basis and quadrature as
 /// [`tri_nedelec2_local`], paired with the P1 nodal gradients `∇φ_k = ∇λ_k`.
@@ -268,56 +140,19 @@ pub fn assemble_mixed_pencil(
 /// dA`. Returns `(G_local[8][3], signed_area)`.
 ///
 /// The per-basis vector values are the same closed forms `tri_nedelec2_local`
-/// evaluates; we integrate `N_i` over the degree-4 rule (exact for the ≤ degree
-/// 2 basis functions) and dot with each constant `g_k`.
+/// evaluates (the shared `tri_nedelec2_basis` evaluator); we integrate `N_i`
+/// over the degree-4 rule (exact for the ≤ degree 2 basis functions) and dot
+/// with each constant `g_k`.
 fn tri_nedelec2_p1_coupling_local(coords: &[[f64; 2]; 3]) -> ([[f64; 3]; 8], f64) {
-    let e1 = [coords[1][0] - coords[0][0], coords[1][1] - coords[0][1]];
-    let e2 = [coords[2][0] - coords[0][0], coords[2][1] - coords[0][1]];
-    let det = e1[0] * e2[1] - e1[1] * e2[0];
-    let area = 0.5 * det;
-    let area_abs = 0.5 * det.abs();
-
     // Constant barycentric gradients g_p = ∇λ_p (identical to
     // tri_nedelec2_local and tri_p1_local via tri_bary_grads).
-    let g = [
-        [
-            (coords[1][1] - coords[2][1]) / det,
-            (coords[2][0] - coords[1][0]) / det,
-        ],
-        [
-            (coords[2][1] - coords[0][1]) / det,
-            (coords[0][0] - coords[2][0]) / det,
-        ],
-        [
-            (coords[0][1] - coords[1][1]) / det,
-            (coords[1][0] - coords[0][0]) / det,
-        ],
-    ];
-
-    // Whitney value W_(a,b) = λ_a g_b − λ_b g_a at a barycentric point.
-    let whitney = |a: usize, b: usize, la: f64, lb: f64| -> [f64; 2] {
-        [la * g[b][0] - lb * g[a][0], la * g[b][1] - lb * g[a][1]]
-    };
-    // Gradient value Q_(a,b) = λ_a g_b + λ_b g_a = ∇(λ_a λ_b).
-    let qgrad = |a: usize, b: usize, la: f64, lb: f64| -> [f64; 2] {
-        [la * g[b][0] + lb * g[a][0], la * g[b][1] + lb * g[a][1]]
-    };
+    let (g, _gram, area, area_abs) = tri_bary_grads(coords);
 
     // ∫ N_i dA per basis function, accumulated over the degree-4 rule.
     let mut integral = [[0.0_f64; 2]; 8];
     for r in TRI_QUAD_DEG4.iter() {
-        let (l0, l1, l2) = (r[0], r[1], r[2]);
         let w = r[3] * area_abs;
-        let w0 = whitney(0, 1, l0, l1);
-        let w1 = whitney(0, 2, l0, l2);
-        let w2 = whitney(1, 2, l1, l2);
-        let q0 = qgrad(0, 1, l0, l1);
-        let q1 = qgrad(0, 2, l0, l2);
-        let q2 = qgrad(1, 2, l1, l2);
-        // Interior bubbles I₀ = λ₂ W₀, I₁ = λ₀ W₂.
-        let i0 = [l2 * w0[0], l2 * w0[1]];
-        let i1 = [l0 * w2[0], l0 * w2[1]];
-        let vals = [w0, q0, w1, q1, w2, q2, i0, i1];
+        let vals = tri_nedelec2_basis(&g, [r[0], r[1], r[2]]).0;
         for (acc, v) in integral.iter_mut().zip(vals.iter()) {
             acc[0] += w * v[0];
             acc[1] += w * v[1];
@@ -332,41 +167,6 @@ fn tri_nedelec2_p1_coupling_local(coords: &[[f64; 2]; 3]) -> ([[f64; 3]; 8], f64
     }
 
     (g_local, area)
-}
-
-/// Map a triangle's 8 local p=2 Nédélec DOFs to `(global_index, sign)` pairs,
-/// matching [`super::waveguide`]'s private `tri_nedelec2_dofs` exactly (the same
-/// numbering the reduced solver uses), so the mixed pencil's transverse block is
-/// numbered identically to the reduced pencil.
-///
-/// Global numbering: edge `e` owns DOFs `2e` (Whitney) and `2e+1` (gradient);
-/// triangle `t` owns interior DOFs `2·n_edges + 2t` and `+1`. Signs come from
-/// [`TRI_NEDELEC2_DOF_FLIPS`].
-fn nedelec2_local_dofs(
-    tri_edges_row: &[(u32, i8); 3],
-    tri_index: usize,
-    n_edges: usize,
-) -> [(usize, f64); 8] {
-    let mut out = [(0usize, 1.0f64); 8];
-    for (k, &(gedge, esign)) in tri_edges_row.iter().enumerate() {
-        let base = 2 * gedge as usize;
-        let w_sign = if TRI_NEDELEC2_DOF_FLIPS[2 * k] {
-            esign as f64
-        } else {
-            1.0
-        };
-        out[2 * k] = (base, w_sign);
-        let q_sign = if TRI_NEDELEC2_DOF_FLIPS[2 * k + 1] {
-            esign as f64
-        } else {
-            1.0
-        };
-        out[2 * k + 1] = (base + 1, q_sign);
-    }
-    let interior_base = 2 * n_edges + 2 * tri_index;
-    out[6] = (interior_base, 1.0);
-    out[7] = (interior_base + 1, 1.0);
-    out
 }
 
 /// Build the mixed-pencil interior/free-DOF mask from a transverse (Nédélec
@@ -400,41 +200,6 @@ pub fn mixed_free_mask(
     mask.extend_from_slice(interior_dof_mask_t);
     mask.extend_from_slice(free_node_mask_z);
     mask
-}
-
-/// Restrict the dense mixed operators `(A, B)` to their free DOFs, dropping
-/// boundary rows/columns (PEC on E_t, Dirichlet `ẽ_z = 0` on boundary nodes).
-///
-/// Returns the reduced `(A_free, B_free)` and the free-DOF index list (mapping
-/// each reduced index back to its full mixed-DOF index), used to scatter a
-/// reduced eigenvector back to full length.
-pub fn restrict_mixed(
-    ops: &MixedOperators,
-    free_mask: &[bool],
-) -> (Mat<f64>, Mat<f64>, Vec<usize>) {
-    let n = ops.a.nrows();
-    assert_eq!(
-        free_mask.len(),
-        n,
-        "free_mask length ({}) must equal operator size ({})",
-        free_mask.len(),
-        n
-    );
-    let free: Vec<usize> = free_mask
-        .iter()
-        .enumerate()
-        .filter_map(|(i, &keep)| if keep { Some(i) } else { None })
-        .collect();
-    let dim = free.len();
-    let mut a = Mat::<f64>::zeros(dim, dim);
-    let mut b = Mat::<f64>::zeros(dim, dim);
-    for (ri, &fi) in free.iter().enumerate() {
-        for (rj, &fj) in free.iter().enumerate() {
-            a[(ri, rj)] = ops.a[(fi, fj)];
-            b[(ri, rj)] = ops.b[(fi, fj)];
-        }
-    }
-    (a, b, free)
 }
 
 /// One recovered guided mode of the mixed E_t–E_z pencil.
@@ -578,7 +343,8 @@ pub fn solve_mixed_modes(
 
         let beta = beta_sq.max(0.0).sqrt();
         let n_eff = beta / k0;
-        let core_energy_fraction = transverse_core_energy_fraction(mesh, region_tags, &e_t);
+        let core_energy_fraction =
+            real_mode_field_shape(mesh, region_tags, &e_t).core_energy_fraction;
         modes.push(MixedMode {
             n_eff,
             beta,
@@ -669,7 +435,7 @@ fn assemble_mixed_pencil_sparse(
         );
         let (kz_local, mz_local, _) = tri_p1_local(&coords);
         let (g_local, _) = tri_nedelec2_p1_coupling_local(&coords);
-        let dofs = nedelec2_local_dofs(row, tri_index, n_edges);
+        let dofs = tri_nedelec2_dofs(row, tri_index, n_edges);
 
         // Transverse tt blocks.
         for i in 0..8 {
@@ -975,104 +741,6 @@ pub(crate) struct RitzTriple {
     pub(crate) vector_im: Vec<f64>,
 }
 
-/// Core-energy fraction `∫_core |E_t|² / ∫ |E_t|²` of a transverse field, using
-/// the same p=2 Nédélec basis-value evaluation and degree-4 quadrature as
-/// [`super::waveguide::dielectric_mode_field_shape`]. `region_tags == REGION_CORE`
-/// (`1`) marks core triangles.
-fn transverse_core_energy_fraction(mesh: &TriMesh, region_tags: &[i32], e_t: &[f64]) -> f64 {
-    let n_edges = mesh.edges().len();
-    let tri_edges = mesh.tri_edges();
-    let mut core_energy = 0.0_f64;
-    let mut total_energy = 0.0_f64;
-
-    for (tri_index, ((tri, row), &tag)) in mesh
-        .tris
-        .iter()
-        .zip(tri_edges.iter())
-        .zip(region_tags.iter())
-        .enumerate()
-    {
-        let coords = [
-            mesh.nodes[tri[0] as usize],
-            mesh.nodes[tri[1] as usize],
-            mesh.nodes[tri[2] as usize],
-        ];
-        let e1 = [coords[1][0] - coords[0][0], coords[1][1] - coords[0][1]];
-        let e2 = [coords[2][0] - coords[0][0], coords[2][1] - coords[0][1]];
-        let area_abs = 0.5 * (e1[0] * e2[1] - e1[1] * e2[0]).abs();
-
-        let dofs = nedelec2_local_dofs(row, tri_index, n_edges);
-        let mut coef = [0.0_f64; 8];
-        for (i, item) in coef.iter_mut().enumerate() {
-            let (gi, si) = dofs[i];
-            *item = si * e_t[gi];
-        }
-
-        let mut tri_energy = 0.0_f64;
-        for q in TRI_QUAD_DEG4.iter() {
-            let lam = [q[0], q[1], q[2]];
-            let w = q[3] * area_abs;
-            let vals = nedelec2_basis_values(&coords, lam);
-            let mut ex = 0.0_f64;
-            let mut ey = 0.0_f64;
-            for k in 0..8 {
-                ex += coef[k] * vals[k][0];
-                ey += coef[k] * vals[k][1];
-            }
-            tri_energy += w * (ex * ex + ey * ey);
-        }
-        total_energy += tri_energy;
-        if tag == 1 {
-            core_energy += tri_energy;
-        }
-    }
-
-    if total_energy > 0.0 {
-        core_energy / total_energy
-    } else {
-        0.0
-    }
-}
-
-/// The 8 p=2 Nédélec basis vector values at a barycentric point (local, no
-/// orientation signs — the caller folds those into the coefficients). Same
-/// closed forms as [`tri_nedelec2_local`]'s `eval`.
-fn nedelec2_basis_values(coords: &[[f64; 2]; 3], lam: [f64; 3]) -> [[f64; 2]; 8] {
-    let e1 = [coords[1][0] - coords[0][0], coords[1][1] - coords[0][1]];
-    let e2 = [coords[2][0] - coords[0][0], coords[2][1] - coords[0][1]];
-    let det = e1[0] * e2[1] - e1[1] * e2[0];
-    let g = [
-        [
-            (coords[1][1] - coords[2][1]) / det,
-            (coords[2][0] - coords[1][0]) / det,
-        ],
-        [
-            (coords[2][1] - coords[0][1]) / det,
-            (coords[0][0] - coords[2][0]) / det,
-        ],
-        [
-            (coords[0][1] - coords[1][1]) / det,
-            (coords[1][0] - coords[0][0]) / det,
-        ],
-    ];
-    let (l0, l1, l2) = (lam[0], lam[1], lam[2]);
-    let whitney = |a: usize, b: usize, la: f64, lb: f64| -> [f64; 2] {
-        [la * g[b][0] - lb * g[a][0], la * g[b][1] - lb * g[a][1]]
-    };
-    let qgrad = |a: usize, b: usize, la: f64, lb: f64| -> [f64; 2] {
-        [la * g[b][0] + lb * g[a][0], la * g[b][1] + lb * g[a][1]]
-    };
-    let w0 = whitney(0, 1, l0, l1);
-    let w1 = whitney(0, 2, l0, l2);
-    let w2 = whitney(1, 2, l1, l2);
-    let q0 = qgrad(0, 1, l0, l1);
-    let q1 = qgrad(0, 2, l0, l2);
-    let q2 = qgrad(1, 2, l1, l2);
-    let i0 = [l2 * w0[0], l2 * w0[1]];
-    let i1 = [l0 * w2[0], l0 * w2[1]];
-    [w0, q0, w1, q1, w2, q2, i0, i1]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1122,21 +790,50 @@ mod tests {
     }
     use crate::analytic::waveguide::rect_tri_mesh;
 
+    /// Assemble the *unrestricted* (all-DOFs-free) mixed pencil with the
+    /// production sparse assembler and densify it, so structural invariants are
+    /// checked on the code `solve_mixed_modes` actually runs. Returns
+    /// `(n_t, A, B)` with `A`, `B` as row-major `n × n` dense matrices.
+    fn sparse_pencil_dense(
+        mesh: &TriMesh,
+        eps: &[f64],
+        k0: f64,
+        couple: bool,
+    ) -> (usize, usize, Vec<f64>, Vec<f64>) {
+        let layout = MixedDofLayout::new(mesh);
+        let n = layout.total();
+        let free_mask = vec![true; n];
+        let free: Vec<usize> = (0..n).collect();
+        let (a_sp, b_sp) =
+            assemble_mixed_pencil_sparse(mesh, eps, k0, couple, &layout, &free_mask, &free)
+                .expect("sparse mixed assembly");
+        let densify = |m: &SparseColMat<usize, f64>| {
+            let mut d = vec![0.0_f64; n * n];
+            let r = m.as_ref();
+            for j in 0..n {
+                for (i, &v) in r.row_idx_of_col(j).zip(r.val_of_col(j)) {
+                    d[i * n + j] += v;
+                }
+            }
+            d
+        };
+        (layout.n_t, n, densify(&a_sp), densify(&b_sp))
+    }
+
     /// The `B` block must be symmetric (`M₁`, `L` symmetric; `G`/`Gᵀ` placed
     /// symmetrically), a structural invariant of the mixed pencil.
     #[test]
     fn mixed_b_block_is_symmetric() {
         let mesh = rect_tri_mesh(3, 3, 1.0, 1.0);
         let eps = vec![2.25_f64; mesh.n_tris()];
-        let ops = assemble_mixed_pencil(&mesh, &eps, 1.0, true);
-        let n = ops.b.nrows();
+        let (_, n, _, b) = sparse_pencil_dense(&mesh, &eps, 1.0, true);
         for i in 0..n {
             for j in 0..n {
                 assert!(
-                    (ops.b[(i, j)] - ops.b[(j, i)]).abs() < 1e-9,
+                    (b[i * n + j] - b[j * n + i]).abs() < 1e-9,
                     "B must be symmetric at ({i},{j}): {} vs {}",
-                    ops.b[(i, j)],
-                    ops.b[(j, i)]
+                    b[i * n + j],
+                    b[j * n + i]
                 );
             }
         }
@@ -1149,43 +846,38 @@ mod tests {
     fn mixed_a_z_block_is_zero() {
         let mesh = rect_tri_mesh(3, 3, 1.0, 1.0);
         let eps = vec![2.25_f64; mesh.n_tris()];
-        let ops = assemble_mixed_pencil(&mesh, &eps, 1.3, true);
-        let n_t = ops.layout.n_t;
-        let n = ops.a.nrows();
+        let (n_t, n, a, _) = sparse_pencil_dense(&mesh, &eps, 1.3, true);
         for i in n_t..n {
             for j in 0..n {
-                assert_eq!(ops.a[(i, j)], 0.0, "A z-row must be zero at ({i},{j})");
-                assert_eq!(ops.a[(j, i)], 0.0, "A z-col must be zero at ({j},{i})");
+                assert_eq!(a[i * n + j], 0.0, "A z-row must be zero at ({i},{j})");
+                assert_eq!(a[j * n + i], 0.0, "A z-col must be zero at ({j},{i})");
             }
         }
     }
 
     /// With `couple = false` the coupling block `G` must be exactly zero, and
-    /// the transverse tt sub-block of `A` must equal `K − k₀²M_ε` while the
-    /// tt sub-block of `B` equals `M₁` — the reduced pencil. We check the
-    /// coupling entries vanish and the coupled/decoupled tt blocks agree.
+    /// the transverse tt sub-blocks of `A` and `B` (the reduced pencil
+    /// `K − k₀²M_ε`, `M₁`) must be unchanged relative to the coupled assembly.
     #[test]
     fn decoupled_matches_reduced_tt_blocks() {
         let mesh = rect_tri_mesh(3, 3, 1.0, 1.0);
         let eps = vec![2.25_f64; mesh.n_tris()];
         let k0 = 1.7;
-        let coupled = assemble_mixed_pencil(&mesh, &eps, k0, true);
-        let decoupled = assemble_mixed_pencil(&mesh, &eps, k0, false);
-        let n_t = coupled.layout.n_t;
-        let n = coupled.a.nrows();
+        let (n_t, n, ca, cb) = sparse_pencil_dense(&mesh, &eps, k0, true);
+        let (_, _, da, db) = sparse_pencil_dense(&mesh, &eps, k0, false);
 
         // tt blocks identical regardless of coupling.
         for i in 0..n_t {
             for j in 0..n_t {
-                assert!((coupled.a[(i, j)] - decoupled.a[(i, j)]).abs() < 1e-12);
-                assert!((coupled.b[(i, j)] - decoupled.b[(i, j)]).abs() < 1e-12);
+                assert!((ca[i * n + j] - da[i * n + j]).abs() < 1e-12);
+                assert!((cb[i * n + j] - db[i * n + j]).abs() < 1e-12);
             }
         }
         // Decoupled coupling block is zero.
         for i in 0..n_t {
             for j in n_t..n {
-                assert_eq!(decoupled.b[(i, j)], 0.0);
-                assert_eq!(decoupled.b[(j, i)], 0.0);
+                assert_eq!(db[i * n + j], 0.0);
+                assert_eq!(db[j * n + i], 0.0);
             }
         }
     }
@@ -1199,13 +891,11 @@ mod tests {
     fn coupling_block_is_nontrivial_on_gradient_dofs() {
         let mesh = rect_tri_mesh(2, 2, 1.0, 1.0);
         let eps = vec![1.0_f64; mesh.n_tris()];
-        let ops = assemble_mixed_pencil(&mesh, &eps, 1.0, true);
-        let n_t = ops.layout.n_t;
-        let n = ops.b.nrows();
+        let (n_t, n, _, b) = sparse_pencil_dense(&mesh, &eps, 1.0, true);
         let mut max_abs = 0.0_f64;
         for i in 0..n_t {
             for j in n_t..n {
-                max_abs = max_abs.max(ops.b[(i, j)].abs());
+                max_abs = max_abs.max(b[i * n + j].abs());
             }
         }
         assert!(
