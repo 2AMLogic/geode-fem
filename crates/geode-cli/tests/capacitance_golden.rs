@@ -73,7 +73,10 @@ fn fixtures() -> PathBuf {
 
 #[path = "support/cli.rs"]
 mod cli_support;
+#[path = "support/scratch.rs"]
+mod scratch_support;
 use cli_support::geode;
+use scratch_support::Scratch;
 
 fn run_ok(sub: &str, spec: &Path) -> serde_json::Value {
     let out = geode(&[sub, spec.to_str().unwrap()]);
@@ -300,7 +303,7 @@ fn triax_smoke_matches_analytic_2x2_and_library() {
 fn eps_r_scales_capacitance_linearly() {
     // Same coax with eps_r = 2.25 on both annuli: C must scale by exactly
     // 2.25 (the operator is linear in ε) — a units / binding tripwire.
-    let dir = scratch("eps-linear");
+    let dir = Scratch::new("geode-capacitance-", "eps-linear");
     let spec = dir.join("coax_eps.json");
     let mut v: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(fixtures().join("capacitance_coax_smoke.json")).unwrap(),
@@ -380,16 +383,10 @@ fn benchmark_tier_holds_oracle_and_converges() {
 
 // ---- validation ----------------------------------------------------------
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("capacitance-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 /// [`cli_support::run_err_in`] bound to this file's scratch directory.
 fn run_err(sub: &str, name: &str, spec: serde_json::Value) -> (String, String) {
-    cli_support::run_err_in(&scratch(name), sub, name, spec)
+    let dir = Scratch::new("geode-capacitance-", name);
+    cli_support::run_err_in(&dir, sub, name, spec)
 }
 
 fn smoke_mesh() -> String {
