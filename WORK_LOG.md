@@ -5,8 +5,15 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ## Entries
 
+### 2026-12-06
+
+- **Issue #1741** (closed): CI: m-z integration default-tier step (core-tests-b) has no in-script bound or log-retention step — a hang there burns the 45-min job bound and discards the log
+- **Issue #1266** (closed): [#835 P4] Goal-oriented DWR for S-parameters and eigenfrequency — GoalFunctional shared with the adjoint gradients
+
 ### 2026-12-05
 
+- **PR #1886**: feat: per-triangle port-face error indicator from the h/2 solve
+- **Issue #1884** (closed): [#835 P5a] Per-triangle port-face error indicator from the existing h/2 mode solve (no extra solve)
 - **PR #1885**: feat: add dielectric_loss_power helper and closed-cavity balance test
 - **Issue #1883** (closed): Add driven::scattering::dielectric_loss_power with lossless-zero and closed-cavity power-balance tests
 - **PR #1881**: Bump Repo Skills 0.27.4 -> 0.27.8
