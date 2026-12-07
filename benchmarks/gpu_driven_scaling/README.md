@@ -231,12 +231,13 @@ docker build --cpuset-cpus 9,10 --memory 20g -t palace:cpu -f Dockerfile .
   Every run repeats the version in its banner
   (`Git changeset ID: v0.17.0-99-gfba6a5b9d`) and in the `GitTag` field of
   its `postpro/` output.
-- **Launch.** One config per invocation, with `Model.Mesh` an absolute path
-  under the mounted tree:
+- **Launch.** Run this command from the directory containing `config.json` and
+  the mesh. Set `Model.Mesh` in `config.json` to the mesh path inside the
+  container (for example, `/work/mesh.msh`).
 
   ```sh
   docker run --rm --cpuset-cpus 9,10 -e OMP_NUM_THREADS=1 \
-    -v "$PWD:/work" -w /work palace:cpu -np 2 /work/<config>.json
+    -v "$PWD:/work" -w /work palace:cpu -np 2 /work/config.json
   ```
 
   `box_palace_cpu.sh` needs only its defaults (`MESHES` holding the harness's
