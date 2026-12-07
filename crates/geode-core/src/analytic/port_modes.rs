@@ -719,6 +719,66 @@ pub(super) fn visit_free_block(
     }
 }
 
+/// The triplets of a restricted hybrid pencil on its free DOFs, before
+/// sparse materialization: `A` and `B` as values of type `T`, and the real
+/// energy metric `diag(M₁, k₀²ε_max T)`.
+pub(super) struct HybridTriplets<T> {
+    pub(super) a: Vec<Triplet<usize, usize, T>>,
+    pub(super) b: Vec<Triplet<usize, usize, T>>,
+    pub(super) energy: Vec<Triplet<usize, usize, f64>>,
+}
+
+/// Emit the triplets of the restricted pencil in one pass over the blocks,
+/// visiting `K`, `M_ε`, `M₁`, `G` (both triangles, only when `couple`), `S`,
+/// `T_ε` and `T` in that order: `A = diag(K − k₀²M_ε, 0)`,
+/// `B = [[M₁, G],[Gᵀ, S − k₀²T_ε]]` and the energy metric. `to_value`
+/// converts each `A` / `B` entry, so the real and the lossy assembler share
+/// this sequence and differ only in the value type.
+pub(super) fn hybrid_pencil_triplets<T>(
+    blocks: &HybridBlocks,
+    renum_t: &[Option<usize>],
+    renum_z: &[Option<usize>],
+    k0: f64,
+    eps_max: f64,
+    couple: bool,
+    mut to_value: impl FnMut(f64) -> T,
+) -> HybridTriplets<T> {
+    let k0_sq = k0 * k0;
+    let mut a_tr = Vec::new();
+    let mut b_tr = Vec::new();
+    let mut e_tr = Vec::new();
+    visit_free_block(blocks.k.as_ref(), renum_t, renum_t, |r, c, v| {
+        a_tr.push(Triplet::new(r, c, to_value(v)));
+    });
+    visit_free_block(blocks.m_eps.as_ref(), renum_t, renum_t, |r, c, v| {
+        a_tr.push(Triplet::new(r, c, to_value(-k0_sq * v)));
+    });
+    visit_free_block(blocks.m1.as_ref(), renum_t, renum_t, |r, c, v| {
+        b_tr.push(Triplet::new(r, c, to_value(v)));
+        e_tr.push(Triplet::new(r, c, v));
+    });
+    if couple {
+        visit_free_block(blocks.g.as_ref(), renum_t, renum_z, |r, c, v| {
+            b_tr.push(Triplet::new(r, c, to_value(v)));
+            b_tr.push(Triplet::new(c, r, to_value(v)));
+        });
+    }
+    visit_free_block(blocks.s.as_ref(), renum_z, renum_z, |r, c, v| {
+        b_tr.push(Triplet::new(r, c, to_value(v)));
+    });
+    visit_free_block(blocks.t_eps.as_ref(), renum_z, renum_z, |r, c, v| {
+        b_tr.push(Triplet::new(r, c, to_value(-k0_sq * v)));
+    });
+    visit_free_block(blocks.t1.as_ref(), renum_z, renum_z, |r, c, v| {
+        e_tr.push(Triplet::new(r, c, k0_sq * eps_max * v));
+    });
+    HybridTriplets {
+        a: a_tr,
+        b: b_tr,
+        energy: e_tr,
+    }
+}
+
 /// Assemble the restricted hybrid pencil from [`HybridBlocks`].
 ///
 /// `interior_edge_mask` (length `n_t`) is `true` for free (non-PEC) Whitney
@@ -741,41 +801,13 @@ pub fn assemble_hybrid_pencil(
         free,
         n_free_t,
     } = free_hybrid_dofs(blocks.layout, interior_edge_mask, free_node_mask)?;
-    let k0_sq = k0 * k0;
     let dim = free.len();
-
-    let mut a_tr = Vec::new();
-    let mut b_tr = Vec::new();
-    let mut e_tr = Vec::new();
-    visit_free_block(blocks.k.as_ref(), &renum_t, &renum_t, |r, c, v| {
-        a_tr.push(Triplet::new(r, c, v));
-    });
-    visit_free_block(blocks.m_eps.as_ref(), &renum_t, &renum_t, |r, c, v| {
-        a_tr.push(Triplet::new(r, c, -k0_sq * v));
-    });
-    visit_free_block(blocks.m1.as_ref(), &renum_t, &renum_t, |r, c, v| {
-        b_tr.push(Triplet::new(r, c, v));
-        e_tr.push(Triplet::new(r, c, v));
-    });
-    if couple {
-        visit_free_block(blocks.g.as_ref(), &renum_t, &renum_z, |r, c, v| {
-            b_tr.push(Triplet::new(r, c, v));
-            b_tr.push(Triplet::new(c, r, v));
-        });
-    }
-    visit_free_block(blocks.s.as_ref(), &renum_z, &renum_z, |r, c, v| {
-        b_tr.push(Triplet::new(r, c, v));
-    });
-    visit_free_block(blocks.t_eps.as_ref(), &renum_z, &renum_z, |r, c, v| {
-        b_tr.push(Triplet::new(r, c, -k0_sq * v));
-    });
-    visit_free_block(blocks.t1.as_ref(), &renum_z, &renum_z, |r, c, v| {
-        e_tr.push(Triplet::new(r, c, k0_sq * eps_max * v));
-    });
+    let HybridTriplets { a, b, energy } =
+        hybrid_pencil_triplets(blocks, &renum_t, &renum_z, k0, eps_max, couple, |v| v);
     Ok(HybridPencil {
-        a: sparse_from(dim, dim, &a_tr, "A")?,
-        b: sparse_from(dim, dim, &b_tr, "B")?,
-        energy: sparse_from(dim, dim, &e_tr, "energy")?,
+        a: sparse_from(dim, dim, &a, "A")?,
+        b: sparse_from(dim, dim, &b, "B")?,
+        energy: sparse_from(dim, dim, &energy, "energy")?,
         free,
         n_free_t,
         layout: blocks.layout,
