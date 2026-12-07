@@ -141,16 +141,11 @@
 
 #[path = "../tests/common/transmon_util.rs"]
 mod transmon_util;
-use transmon_util::vals_to_host;
+use transmon_util::assemble_real_pencil;
 
 use std::time::Instant;
 
-use faer::c64;
-
-use geode_core::assembly::nedelec::{
-    NedelecScatterMap, assemble_global_nedelec_with_full_tensors_sparse,
-};
-use geode_core::assembly::p1::upload_mesh;
+use geode_core::assembly::nedelec::NedelecScatterMap;
 use geode_core::eigen::lanczos::{InnerPreconditioner, InnerSolver};
 use geode_core::eigen::projection::{
     ProjectionDiagnostics, solve_transmon_eigenmodes_port_aware,
@@ -163,11 +158,8 @@ use geode_core::eigen::transmon::{
 };
 use geode_core::mesh::spiral::pec_interior_mask_from_triangles;
 use geode_core::mesh::{
-    TetMesh, TransmonFixture, read_transmon_fixture_from_bytes, read_transmon_smoke_fixture,
+    TransmonFixture, read_transmon_fixture_from_bytes, read_transmon_smoke_fixture,
 };
-use geode_core::testing::{TestBackend, test_device as device};
-
-type B = TestBackend;
 
 /// The DeviceLayout junction values (issue #492 / mesh::transmon), identical to
 /// the release test's constants.
@@ -177,55 +169,6 @@ const JUNCTION_C_F: f64 = 5.5e-15;
 /// The DeviceLayout transmon mesh is in **micrometres** (substrate 4 mm ≈ 4000
 /// mesh units; see the provenance file).
 const M_PER_UNIT: f64 = 1e-6;
-
-/// Assemble the REAL transmon pencil value vectors `(k_vals, m_vals)` via the
-/// sparse full-tensor path, asserting the imaginary parts vanish (the pencil is
-/// real: PEC + real rotated-sapphire ε + real K_port/M_port). Mirrors the
-/// release test's `assemble_real_pencil` exactly.
-fn assemble_real_pencil(
-    mesh: &TetMesh,
-    tet_sign: &[[i8; 6]],
-    scatter: &NedelecScatterMap,
-    epsilon_tensor: &[[[c64; 3]; 3]],
-) -> (Vec<f64>, Vec<f64>) {
-    let (nodes_t, tets_t) = upload_mesh::<B>(mesh, &device());
-    let identity: [[c64; 3]; 3] = std::array::from_fn(|i| {
-        std::array::from_fn(|j| c64::new(if i == j { 1.0 } else { 0.0 }, 0.0))
-    });
-    let nu_tensor = vec![identity; mesh.n_tets()];
-
-    let sys = assemble_global_nedelec_with_full_tensors_sparse::<B>(
-        nodes_t,
-        tets_t,
-        tet_sign,
-        scatter,
-        epsilon_tensor,
-        &nu_tensor,
-    );
-
-    let k_re = vals_to_host(sys.k_re_vals);
-    let k_im = vals_to_host(sys.k_im_vals);
-    let m_re = vals_to_host(sys.m_re_vals);
-    let m_im = vals_to_host(sys.m_im_vals);
-
-    let max_k_im = k_im.iter().fold(0.0_f64, |a, &b| a.max(b.abs()));
-    let max_m_im = m_im.iter().fold(0.0_f64, |a, &b| a.max(b.abs()));
-    let scale = k_re
-        .iter()
-        .chain(m_re.iter())
-        .fold(0.0_f64, |a, &b| a.max(b.abs()))
-        .max(1.0);
-    assert!(
-        max_k_im <= 1e-9 * scale,
-        "K imaginary part not negligible: {max_k_im} (scale {scale}) — pencil not real"
-    );
-    assert!(
-        max_m_im <= 1e-9 * scale,
-        "M imaginary part not negligible: {max_m_im} (scale {scale}) — pencil not real"
-    );
-
-    (k_re, m_re)
-}
 
 /// Map the `GEODE_INNER` string to an [`InnerSolver`] variant.
 fn parse_inner(name: &str) -> Result<InnerSolver, String> {
