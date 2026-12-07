@@ -7,6 +7,36 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ### 2026-12-07
 
+- **PR #1951**: Bump jsonschema from 0.61.2 to 0.63.1
+- **PR #1952**: bench: record the L3 many-mode harmonic-coupling benchmark vs dense C
+- **PR #1941**: refactor(tests,examples): share locate_triangle and transmon helpers
+- **PR #1950**: Bump the cargo-minor-patch group across 1 directory with 3 updates
+- **PR #1949**: refactor: share triplet emission between real and lossy port pencils
+- **PR #1920**: feat: add p=2 line impedances to the hybrid port-mode solver
+- **PR #1942**: test: share the full-wave rejection rows across static analyses
+- **PR #1946**: refactor(mesh): consolidate tag selectors and lumped-port geometry onto shared helpers
+- **PR #1947**: test: share the slab-loaded port fixture across hybrid port suites
+- **PR #1937**: feat: mark port faces from the localised line-impedance error
+- **PR #1939**: refactor: move dense d⁰ restriction and rank counter into derham
+- **PR #1936**: refactor(eigen): make SgsCoarseSolver a thin wrapper over CsrOp
+- **Issue #1187** (closed): Harmonic coupling: sparse constraint matrix for many modes / large meshes
+- **Issue #1954** (closed): many-modes driver.py: guard the recursive delete of --out
+- **Issue #1940** (closed): Consolidate verbatim helper copies: locate onto locate_triangle, assemble_real_pencil and vals_to_host onto transmon_util
+- **Issue #1948** (closed): Share real triplet assembly between lossless and lossy hybrid port pencils
+- **Issue #1906** (closed): p=2 epic Phase 3b (child): line impedances Z_PI/Z_PV/Z_VI at p=2 and microstrip Z_PI vs Hammerstad–Jensen
+- **Issue #1934** (closed): Dedupe the static-solve rejection test rows into one shared table (conduction, eqs, thermal, self-heating have none)
+- **Issue #1945** (closed): Consolidate the mesh-fixture tag selectors (4 copies) and lumped-port geometry recovery (3 copies) onto shared helpers
+- **Issue #1943** (closed): Share the slab-loaded fixture across hybrid port tests
+- **Issue #1933** (closed): Consolidate the duplicated CSR + symmetric Gauss–Seidel kernel: ams.rs SgsCoarseSolver duplicates amg.rs CsrOp
+- **Issue #1932** (closed): Consolidate analytic::waveguide's copies of restrict_gradient_dense and rank_via_svd onto the assembly::nedelec originals
+- **Issue #1922** (closed): Replace six hand-rolled scratch() helpers in geode-cli tests with shared Scratch
+- **Issue #1916** (closed): TM-guard tables are pinned to Gmsh 4.15.2-git: on the Gmsh 4.15.2 release the interim guards sit above the box's TM-like mode on three measurement rows and both tables' pins move
+- **Issue #1911** (closed): test flake: geode-core --ignored tiers job hits 45m timeout (cancelled, no failing test)
+- **Issue #1910** (closed): Dedupe postproc/sample.rs vector helpers onto vec3.rs
+- **Issue #1907** (closed): p=2 epic Phase 3b (child): h/2 estimator at p=2 — Richardson exponent from the observed rate clamped to [0.5, 4]
+- **Issue #1904** (closed): p=2 epic Phase 3b (child): hybrid pencil capability tests at p=2 — deflation, coverage certificate, zᵀBz = β², carried complex pairs (#804), degenerate clusters
+- **Issue #1897** (closed): [#835 P4] CLI half: adaptive_mesh goal {s_param: [i, j]} on the merged DWR goal marking
+- **Issue #1488** (closed): Honest GEODE-vs-Palace comparison (manuscript section)
 - **Issue #1935** (closed): Replace four private per-tet volume-ratio guards in the patch examples with geode_core::shape::min_tet_volume_ratio
 - **PR #1938**: refactor: use shared min_tet_volume_ratio guard in patch examples
 - **PR #1931**: docs: record the palace:cpu fleet-host image and launch command

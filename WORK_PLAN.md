@@ -4,7 +4,7 @@ Roadmap generated from the current GitHub label state by the Loom Guide role.
 Everything between the markers below is regenerated; do not edit it by hand.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-07T04:52:10Z (snapshot; compare against live labels)_
+_Generated: 2026-12-07T17:52:14Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -27,8 +27,7 @@ _None._
 - **#1892**: Verify adaptive meshing acceptance before closing epic #835 *(held)*
 - **#1898**: [#835 P5b] Port-face consistency: port-accuracy estimates drive refinement near ports (marking, loop hook, z0 goal, warnings)
 - **#1905**: p=2 epic Phase 3b (child): lossy hybrid face pencil (#819) at p=2 and the lossy-slab golden
-- **#1906**: p=2 epic Phase 3b (child): line impedances Z_PI/Z_PV/Z_VI at p=2 and microstrip Z_PI vs Hammerstad–Jensen
-- **#1908**: p=2 epic Phase 3b (child): hybrid wave ports in the driven path at p=2 — strip-line S-matrix golden and degenerate-cluster tracking (#817) *(held)*
+- **#1908**: p=2 epic Phase 3b (child): hybrid wave ports in the driven path at p=2 — strip-line S-matrix golden and degenerate-cluster tracking (#817)
 - **#1928**: [#1537 P4c-5] Design A: re-centre at p=2, the #1581 forward run misses the -4.50 dB gate *(held)*
 - **#1929**: capability: Palace at the vendored pin on a fleet host, blocks the #1581 cross-check *(held)*
 
@@ -36,7 +35,7 @@ _None._
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#1187**: Harmonic coupling: sparse constraint matrix for many modes / large meshes
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -52,11 +51,8 @@ Issues currently being built (`loom:building`).
 - **#1626**: Bring CHANGELOG [Unreleased] up to date with features merged since v0.9.0
 - **#1898**: [#835 P5b] Port-face consistency: port-accuracy estimates drive refinement near ports (marking, loop hook, z0 goal, warnings)
 - **#1905**: p=2 epic Phase 3b (child): lossy hybrid face pencil (#819) at p=2 and the lossy-slab golden
-- **#1906**: p=2 epic Phase 3b (child): line impedances Z_PI/Z_PV/Z_VI at p=2 and microstrip Z_PI vs Hammerstad–Jensen
-- **#1932**: Consolidate analytic::waveguide's copies of restrict_gradient_dense and rank_via_svd onto the assembly::nedelec originals
-- **#1933**: Consolidate the duplicated CSR + symmetric Gauss–Seidel kernel: ams.rs SgsCoarseSolver duplicates amg.rs CsrOp
-- **#1934**: Dedupe the static-solve rejection test rows into one shared table (conduction, eqs, thermal, self-heating have none)
-- **#1940**: Consolidate verbatim helper copies: locate onto locate_triangle, assemble_real_pencil and vals_to_host onto transmon_util
+- **#1908**: p=2 epic Phase 3b (child): hybrid wave ports in the driven path at p=2 — strip-line S-matrix golden and degenerate-cluster tracking (#817)
+- **#1953**: Share the quadratic port triangle DOF map between assembly and prolongation
 
 ## PRs Awaiting Review
 
@@ -64,15 +60,13 @@ PRs waiting on Judge (`loom:review-requested`).
 
 - **#1313**: fix: cap hex dump in mshio parse error Display *(held)*
 - **#1648**: docs: cover every feature merged since v0.9.0 in CHANGELOG [Unreleased] *(held)*
-- **#1939**: refactor: move dense d⁰ restriction and rank counter into derham
-- **#1941**: refactor(tests,examples): share locate_triangle and transmon helpers
-- **#1942**: test: share the full-wave rejection rows across static analyses
+- **#1955**: feat: join a level's port-accuracy marks to the adaptive loop's volume marks
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#1936**: refactor(eigen): make SgsCoarseSolver a thin wrapper over CsrOp — closes #1933
+_None._
 
 ## Proposed
 
@@ -91,25 +85,19 @@ Issues carrying `loom:curated`.
 - **#1299**: mshio: error Display dumps unbounded hex of remaining input *(curated)*
 - **#1416**: Prune superseded papers version snapshots (~440 MB tracked) *(curated)* *(held)*
 - **#1428**: Meep R2.5/R5 Spot runs on the optimized E4 geometry with harness v3 (split from #1427) *(curated)* *(held)*
-- **#1488**: Honest GEODE-vs-Palace comparison (manuscript section) *(curated)* *(held)*
 - **#1581**: [#1537 P4c-4] Design A: p=2 re-centre and Palace Floquet cross-check *(curated)* *(held)*
 - **#1626**: Bring CHANGELOG [Unreleased] up to date with features merged since v0.9.0 *(curated)*
 - **#1890**: p=2 epic Phase 3b: hybrid ports at p=2 (Nédélec-2 transverse + P2-Lagrange E_z face pencil) *(curated)* *(held)*
 - **#1892**: Verify adaptive meshing acceptance before closing epic #835 *(curated)* *(held)*
 - **#1895**: Harness v3 grid audit false alarm on the optimized outline: the per-column Ey check ignores the neighbouring column's sheet (blocks all stepping) *(curated)* *(held)*
-- **#1897**: [#835 P4] CLI half: adaptive_mesh goal {s_param: [i, j]} on the merged DWR goal marking *(curated)* *(held)*
 - **#1898**: [#835 P5b] Port-face consistency: port-accuracy estimates drive refinement near ports (marking, loop hook, z0 goal, warnings) *(curated)*
-- **#1904**: p=2 epic Phase 3b (child): hybrid pencil capability tests at p=2 — deflation, coverage certificate, zᵀBz = β², carried complex pairs (#804), degenerate clusters *(curated)* *(held)*
 - **#1905**: p=2 epic Phase 3b (child): lossy hybrid face pencil (#819) at p=2 and the lossy-slab golden *(curated)*
-- **#1906**: p=2 epic Phase 3b (child): line impedances Z_PI/Z_PV/Z_VI at p=2 and microstrip Z_PI vs Hammerstad–Jensen *(curated)*
-- **#1907**: p=2 epic Phase 3b (child): h/2 estimator at p=2 — Richardson exponent from the observed rate clamped to [0.5, 4] *(curated)* *(held)*
-- **#1911**: test flake: geode-core --ignored tiers job hits 45m timeout (cancelled, no failing test) *(curated)* *(held)*
-- **#1916**: TM-guard tables are pinned to Gmsh 4.15.2-git: on the Gmsh 4.15.2 release the interim guards sit above the box's TM-like mode on three measurement rows and both tables' pins move *(curated)* *(held)*
+- **#1908**: p=2 epic Phase 3b (child): hybrid wave ports in the driven path at p=2 — strip-line S-matrix golden and degenerate-cluster tracking (#817) *(curated)*
 - **#1929**: capability: Palace at the vendored pin on a fleet host, blocks the #1581 cross-check *(curated)* *(held)*
 
 ## Proposed (Architect / Hermit)
 
-- **#1943**: Share the slab-loaded fixture across hybrid port tests *(hermit)*
+_None._
 
 ## Epics
 
@@ -126,13 +114,13 @@ Issues carrying `loom:curated`.
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
-| Important | 10 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 9 |
-| Held, no other bucket | 15 |
-| PRs awaiting review | 5 |
-| Approved PRs awaiting merge | 1 |
-| Curated | 28 |
-| Architect / Hermit proposals | 1 |
+| Important | 9 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| In Progress (`loom:building`) | 6 |
+| Held, no other bucket | 13 |
+| PRs awaiting review | 3 |
+| Approved PRs awaiting merge | 0 |
+| Curated | 22 |
+| Architect / Hermit proposals | 0 |
 | Active epics | 6 |
 <!-- guide:plan-body:end -->
