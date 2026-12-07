@@ -314,8 +314,8 @@ use super::mixed_pencil::{
 };
 use super::waveguide::{
     TRI_LOCAL_EDGES, TRI_QUAD_DEG4, TriMesh, interior_dofs2_from_edge_mask, n_dof_2d_nedelec2,
-    tri_bary_grads, tri_nedelec_local, tri_nedelec2_basis, tri_nedelec2_local, tri_p1_local,
-    tri_p2_basis, tri_p2_local,
+    sorted_tri_nedelec2_dofs, tri_bary_grads, tri_nedelec_local, tri_nedelec2_basis,
+    tri_nedelec2_local, tri_p1_local, tri_p2_basis, tri_p2_local,
 };
 use crate::eigen::dense::EigenError;
 use crate::sparse_ops::norm2;
@@ -533,7 +533,6 @@ pub fn assemble_hybrid_blocks_p2(
         mesh.n_tris()
     );
     let edges = mesh.edges();
-    let n_edges = edges.len();
     let n_nodes = mesh.n_nodes();
     let n_t = n_dof_2d_nedelec2(mesh);
     let n_z = n_dof_2d_p2_lagrange(mesh);
@@ -555,21 +554,14 @@ pub fn assemble_hybrid_blocks_p2(
         let g_loc = tri_nedelec2_p2_coupling_local(&coords);
         let eps = eps_r[t];
 
-        let mut dofs_t = [0usize; 8];
+        let (tri_edges, dofs_t) = sorted_tri_nedelec2_dofs(s, &edges, t);
         let mut dofs_z = [0usize; 6];
         for (p, &node) in s.iter().enumerate() {
             dofs_z[p] = node as usize;
         }
-        for (k, (a, b)) in [(0usize, 1usize), (0, 2), (1, 2)].into_iter().enumerate() {
-            let e = edges
-                .binary_search(&[s[a], s[b]])
-                .expect("an edge of a triangle is in the mesh edge table");
-            dofs_t[2 * k] = 2 * e;
-            dofs_t[2 * k + 1] = 2 * e + 1;
+        for (k, &e) in tri_edges.iter().enumerate() {
             dofs_z[3 + k] = n_nodes + e;
         }
-        dofs_t[6] = 2 * n_edges + 2 * t;
-        dofs_t[7] = 2 * n_edges + 2 * t + 1;
 
         for i in 0..8 {
             for j in 0..8 {
