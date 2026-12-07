@@ -17,6 +17,7 @@ use geode_core::analytic::waveguide::{RadialGrading, disk_boundary_nodes, disk_t
 use geode_core::assembly::magnetostatic::{
     assemble_magnetostatic_pm, build_nu_r, radial_magnetization_source, recover_b_field,
 };
+use geode_core::assembly::torque::locate_triangle;
 
 const TAG_MAGNET: i32 = 1;
 
@@ -57,7 +58,7 @@ fn main() {
     for i in 0..n_contour {
         let theta = std::f64::consts::TAU * i as f64 / n_contour as f64;
         let (px, py) = (r_gap * theta.cos(), r_gap * theta.sin());
-        let t = locate(&mesh, px, py).expect("contour point inside mesh");
+        let t = locate_triangle(&mesh, px, py).expect("contour point inside mesh");
         let (br_o, bth_o) = oracle.exterior_field(r_gap, theta);
         let (c, s) = (theta.cos(), theta.sin());
         let br = b[t][0] * c + b[t][1] * s;
@@ -82,21 +83,4 @@ fn main() {
             "(P1 piecewise-constant B: first-order convergent; ≤1% is the P2-Lagrange target)"
         );
     }
-}
-
-/// Locate the triangle containing `(px, py)` by barycentric test.
-fn locate(mesh: &geode_core::analytic::waveguide::TriMesh, px: f64, py: f64) -> Option<usize> {
-    for (t, tri) in mesh.tris.iter().enumerate() {
-        let [x1, y1] = mesh.nodes[tri[0] as usize];
-        let [x2, y2] = mesh.nodes[tri[1] as usize];
-        let [x3, y3] = mesh.nodes[tri[2] as usize];
-        let d = (y2 - y3) * (x1 - x3) + (x3 - x2) * (y1 - y3);
-        let a = ((y2 - y3) * (px - x3) + (x3 - x2) * (py - y3)) / d;
-        let bb = ((y3 - y1) * (px - x3) + (x1 - x3) * (py - y3)) / d;
-        let c = 1.0 - a - bb;
-        if a >= -1e-9 && bb >= -1e-9 && c >= -1e-9 {
-            return Some(t);
-        }
-    }
-    None
 }

@@ -19,7 +19,8 @@
 //! The pencil is REAL (PEC + real rotated-sapphire ε tensor + real
 //! K_port/M_port). We assemble via the **sparse** full-tensor Nédélec
 //! path
-//! ([`assemble_global_nedelec_with_full_tensors_sparse`]) with
+//! ([`geode_core::assembly::nedelec::assemble_global_nedelec_with_full_tensors_sparse`])
+//! with
 //! `nu_tensor = I` and `epsilon_tensor = TransmonFixture::epsilon_tensor_r()`
 //! (imaginary part exactly zero — sapphire lossless here). We then take
 //! the **real parts** of the `[nnz]` value vectors (asserting the
@@ -43,15 +44,11 @@ mod common;
 
 #[path = "common/transmon_util.rs"]
 mod transmon_util;
-use transmon_util::{tarr, tf, tstr};
+use transmon_util::{assemble_real_pencil, tarr, tf, tstr};
 
-use burn::tensor::Tensor;
 use faer::c64;
 
-use geode_core::assembly::nedelec::{
-    NedelecScatterMap, assemble_global_nedelec_with_full_tensors_sparse,
-};
-use geode_core::assembly::p1::upload_mesh;
+use geode_core::assembly::nedelec::NedelecScatterMap;
 use geode_core::eigen::lanczos::InnerSolver;
 use geode_core::eigen::transmon::{
     LumpedReactiveShunt, ModeReport, ReactiveElementNatural, TransmonPencil,
@@ -59,70 +56,10 @@ use geode_core::eigen::transmon::{
 };
 use geode_core::mesh::spiral::pec_interior_mask_from_triangles;
 use geode_core::mesh::{TetMesh, TransmonFixture, cube_tet_mesh, read_transmon_smoke_fixture};
-use geode_core::testing::{TestBackend, test_device as device};
-
-type B = TestBackend;
 
 /// The DeviceLayout transmon mesh is in **micrometres** (substrate
 /// 4 mm ≈ 4000 mesh units; see the provenance file).
 const M_PER_UNIT: f64 = 1e-6;
-
-/// Read a `[nnz]` Burn value tensor to a host Vec<f64>.
-fn vals_to_host(t: Tensor<B, 1>) -> Vec<f64> {
-    t.into_data().iter::<f64>().collect()
-}
-
-/// Assemble the REAL transmon pencil value vectors `(k_vals, m_vals)` via
-/// the sparse full-tensor path, asserting the imaginary parts vanish.
-///
-/// `epsilon_tensor` is the per-tet real rotated-sapphire (or identity)
-/// tensor; `nu_tensor` is the identity (μ_r = 1, lossless). Returns the
-/// scatter map (owning the pattern) and the two real `[nnz]` value
-/// vectors.
-fn assemble_real_pencil(
-    mesh: &TetMesh,
-    tet_sign: &[[i8; 6]],
-    scatter: &NedelecScatterMap,
-    epsilon_tensor: &[[[c64; 3]; 3]],
-) -> (Vec<f64>, Vec<f64>) {
-    let (nodes_t, tets_t) = upload_mesh::<B>(mesh, &device());
-    let identity: [[c64; 3]; 3] = std::array::from_fn(|i| {
-        std::array::from_fn(|j| c64::new(if i == j { 1.0 } else { 0.0 }, 0.0))
-    });
-    let nu_tensor = vec![identity; mesh.n_tets()];
-
-    let sys = assemble_global_nedelec_with_full_tensors_sparse::<B>(
-        nodes_t,
-        tets_t,
-        tet_sign,
-        scatter,
-        epsilon_tensor,
-        &nu_tensor,
-    );
-
-    let k_re = vals_to_host(sys.k_re_vals);
-    let k_im = vals_to_host(sys.k_im_vals);
-    let m_re = vals_to_host(sys.m_re_vals);
-    let m_im = vals_to_host(sys.m_im_vals);
-
-    let max_k_im = k_im.iter().fold(0.0_f64, |a, &b| a.max(b.abs()));
-    let max_m_im = m_im.iter().fold(0.0_f64, |a, &b| a.max(b.abs()));
-    let scale = k_re
-        .iter()
-        .chain(m_re.iter())
-        .fold(0.0_f64, |a, &b| a.max(b.abs()))
-        .max(1.0);
-    assert!(
-        max_k_im <= 1e-9 * scale,
-        "K imaginary part not negligible: {max_k_im} (scale {scale}) — pencil not real"
-    );
-    assert!(
-        max_m_im <= 1e-9 * scale,
-        "M imaginary part not negligible: {max_m_im} (scale {scale}) — pencil not real"
-    );
-
-    (k_re, m_re)
-}
 
 // -------------------------------------------------------------------------
 // CI-fast: small synthetic fixture end-to-end + tripwires.
