@@ -1,0 +1,28 @@
+[harness 2026-12-06T10:16:05Z] watchdog armed: unconditional poweroff in 90m
+[harness 2026-12-06T10:16:05Z] instance=i-0c149c3f27dd77e3a type=m6i.4xlarge az=us-east-1a ami=ami-08688417b66e0c74d lifecycle=spot
+[harness 2026-12-06T10:16:05Z] job=rs-20261206T101513Z-5b484c21-s00 bucket=2am-batch-jobs-221082181346 prefix=jobs
+[harness 2026-12-06T10:16:05Z] watchdog armed: unconditional poweroff in 126m
+[harness 2026-12-06T10:16:05Z] aws CLI already on the image
+[harness 2026-12-06T10:16:05Z] cpu: vcpus=16 physical_cores=8
+[harness 2026-12-06T10:16:15Z] concurrency: 8 (cores_per_job=1, physical_cores=8, vcpus=16)
+[harness 2026-12-06T10:16:15Z] status=running (fetching inputs)
+[harness 2026-12-06T10:16:16Z] WARNING: PDK_ROOT unresolved (see eda-runner-env.sh's four layers)
+[harness 2026-12-06T10:16:17Z] status=running (executing)
+[harness 2026-12-06T10:16:17Z] running (timeout 7200s): RS_SRC_SHA256=f6bb4a4cf9711af5cb7714602bd5f387f5ca43739fca8c7c0b66183412d432a0 bash "$EDA_INPUT_DIR/repo-script-run.sh"
+[repo-script-run 2026-12-06T10:16:19Z] running benchmarks/motor_reference/forward_harmonic/many_modes/driver.py (0 args)
+[many-modes 2026-12-06T10:16:19Z] builds ['main', 'pre'], cases ['smoke', 'h45', 'h381', 'hall'] on m6i.4xlarge Ubuntu 24.04.5 LTS, 16 vCPU / 8 cores
+[many-modes 2026-12-06T10:16:20Z] selftest: wait4 peak 317396 KiB, the process reported 317396; ok
+[many-modes 2026-12-06T10:16:58Z] build main: main: C stored as sparse columns (#1292 and later) (5b484c215477, C sparse)
+[many-modes 2026-12-06T10:19:14Z] main: build ok in 136 s
+[many-modes 2026-12-06T10:19:14Z] RESULT build=main case=smoke constraints=120 wall_s=0.3 peak_rss_mib=20.7 newton=9 status=tolerance
+[many-modes 2026-12-06T10:19:36Z] RESULT build=main case=h45 constraints=16 wall_s=21.6 peak_rss_mib=557.2 newton=12 status=tolerance
+[many-modes 2026-12-06T10:20:27Z] RESULT build=main case=h381 constraints=128 wall_s=50.9 peak_rss_mib=778.7 newton=12 status=tolerance
+[many-modes 2026-12-06T10:23:07Z] RESULT build=main case=hall constraints=960 wall_s=160.4 peak_rss_mib=2606.9 newton=12 status=tolerance
+[many-modes 2026-12-06T10:23:07Z] build pre: main before #1292 merged: C dense (135b57e75cc1, C dense)
+[many-modes 2026-12-06T10:25:11Z] pre: build ok in 124 s
+[many-modes 2026-12-06T10:25:12Z] RESULT build=pre case=smoke constraints=120 wall_s=0.8 peak_rss_mib=23.7 newton=9 status=tolerance
+[many-modes 2026-12-06T10:25:52Z] RESULT build=pre case=h45 constraints=16 wall_s=39.7 peak_rss_mib=593.7 newton=12 status=tolerance
+[many-modes 2026-12-06T10:27:44Z] RESULT build=pre case=h381 constraints=128 wall_s=112.1 peak_rss_mib=918.3 newton=12 status=tolerance
+[many-modes 2026-12-06T11:25:39Z] RESULT build=pre case=hall constraints=960 wall_s=3474.9 peak_rss_mib=3598.6 newton=12 status=tolerance
+[many-modes 2026-12-06T11:25:39Z] done
+[repo-script-run 2026-12-06T11:25:39Z] complete: all 1 declared output(s) present

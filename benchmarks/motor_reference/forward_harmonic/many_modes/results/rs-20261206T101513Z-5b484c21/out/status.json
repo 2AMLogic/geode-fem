@@ -1,0 +1,92 @@
+{
+ "pid": 1434,
+ "started_at": "2026-12-06T10:16:19Z",
+ "stage": null,
+ "stages": {
+  "c-toolchain": {
+   "started_at": "2026-12-06T10:16:20Z",
+   "ended_at": "2026-12-06T10:16:49Z",
+   "cc": "/usr/bin/cc",
+   "installed": true
+  },
+  "rust-toolchain": {
+   "started_at": "2026-12-06T10:16:49Z",
+   "ended_at": "2026-12-06T10:16:58Z",
+   "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+   "installed": true,
+   "install_s": 8.7
+  },
+  "main:tree": {
+   "started_at": "2026-12-06T10:16:58Z",
+   "ended_at": "2026-12-06T10:16:58Z",
+   "path": "/var/tmp/eda-job-rs-20261206T101513Z-5b484c21-s00/src",
+   "mesh_sha256": "b8643d42703a5a4378e9e6e2fb2f9d23f7ae73e51a9ea9ce63119b8995f60590"
+  },
+  "main:build": {
+   "started_at": "2026-12-06T10:16:58Z",
+   "ended_at": "2026-12-06T10:19:14Z",
+   "wall_s": 135.6
+  },
+  "main:smoke": {
+   "started_at": "2026-12-06T10:19:14Z",
+   "ended_at": "2026-12-06T10:19:14Z",
+   "wall_s": 0.34,
+   "peak_rss_mib": 20.7
+  },
+  "main:h45": {
+   "started_at": "2026-12-06T10:19:14Z",
+   "ended_at": "2026-12-06T10:19:36Z",
+   "wall_s": 21.572,
+   "peak_rss_mib": 557.2
+  },
+  "main:h381": {
+   "started_at": "2026-12-06T10:19:36Z",
+   "ended_at": "2026-12-06T10:20:27Z",
+   "wall_s": 50.949,
+   "peak_rss_mib": 778.7
+  },
+  "main:hall": {
+   "started_at": "2026-12-06T10:20:27Z",
+   "ended_at": "2026-12-06T10:23:07Z",
+   "wall_s": 160.351,
+   "peak_rss_mib": 2606.9
+  },
+  "pre:tree": {
+   "started_at": "2026-12-06T10:23:07Z",
+   "ended_at": "2026-12-06T10:23:07Z",
+   "path": "/var/tmp/geode-many-modes/pre",
+   "mesh_sha256": "b8643d42703a5a4378e9e6e2fb2f9d23f7ae73e51a9ea9ce63119b8995f60590"
+  },
+  "pre:build": {
+   "started_at": "2026-12-06T10:23:07Z",
+   "ended_at": "2026-12-06T10:25:11Z",
+   "wall_s": 123.7
+  },
+  "pre:smoke": {
+   "started_at": "2026-12-06T10:25:11Z",
+   "ended_at": "2026-12-06T10:25:12Z",
+   "wall_s": 0.803,
+   "peak_rss_mib": 23.7
+  },
+  "pre:h45": {
+   "started_at": "2026-12-06T10:25:12Z",
+   "ended_at": "2026-12-06T10:25:52Z",
+   "wall_s": 39.742,
+   "peak_rss_mib": 593.7
+  },
+  "pre:h381": {
+   "started_at": "2026-12-06T10:25:52Z",
+   "ended_at": "2026-12-06T10:27:44Z",
+   "wall_s": 112.116,
+   "peak_rss_mib": 918.3
+  },
+  "pre:hall": {
+   "started_at": "2026-12-06T10:27:44Z",
+   "ended_at": "2026-12-06T11:25:39Z",
+   "wall_s": 3474.863,
+   "peak_rss_mib": 3598.6
+  }
+ },
+ "errors": [],
+ "updated_at": "2026-12-06T11:25:39Z"
+}
