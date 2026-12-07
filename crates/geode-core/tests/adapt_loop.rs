@@ -24,7 +24,9 @@
 //!    its threshold keeps the loop refining after the volume target is met,
 //!    and an estimated port face is no longer uncovered (#1898); 5g: the
 //!    graded port marks join the volume marks before the budget cap and
-//!    lead them.
+//!    lead them; 5h: the built-in driven loop rebuilds a hybrid port on
+//!    every level, marks it from its own `β` / `Z₀` estimates and refines
+//!    the tets behind the port face (#1898).
 //! 6. **Determinism.** Two runs give bit-identical mesh sequences.
 //! 7. **Periodic.** A periodic driven problem adapts through the mirrored
 //!    refinement; the seam stays matched and the true error falls.
@@ -45,21 +47,27 @@ use faer::c64;
 
 use geode_core::adapt::driver::AdaptError;
 use geode_core::adapt::driver::{
-    AdaptIteration, AdaptOptions, AdaptReport, AdaptWarning, DrivenAdaptSpec, EigenAdaptSpec,
-    FaceBc, FaceCtx, LevelContext, LevelOutcome, LevelQuantities, LevelSolver, LumpedPortSpec,
-    Marking, PeriodicSpec, PortLevel, StopReason, TetCtx, adapt_driven, adapt_eigen, adapt_with,
-    bisection_mesh, dorfler_mark, space_dofs,
+    AdaptIteration, AdaptOptions, AdaptReport, AdaptWarning, DrivenAdaptSpec, DrivenObserver,
+    EigenAdaptSpec, FaceBc, FaceCtx, LevelContext, LevelOutcome, LevelQuantities, LevelSolver,
+    LumpedPortSpec, Marking, PeriodicSpec, PortLevel, StopReason, TetCtx, adapt_driven,
+    adapt_eigen, adapt_with, bisection_mesh, dorfler_mark, space_dofs,
 };
 use geode_core::adapt::estimator::{
     BoundaryFaceKind, BoundaryKinds, ErrorEstimate, EstimateComponents, EstimatorCoverage,
     EstimatorInput, RobinBoundary, VolumeSource, estimate_hcurl,
 };
-use geode_core::adapt::port_marking::{ModeMarkInput, PortFaceOwners, PortMarks, TetAdjacency};
+use geode_core::adapt::port_marking::{
+    ImpedanceMarking, ModeMarkInput, ModeMarking, PortFaceOwners, PortMarks, TetAdjacency,
+};
 use geode_core::adapt::refine::Refined;
+use geode_core::analytic::microstrip::{ShieldedStripFace, StripMeshOpts};
 use geode_core::analytic::port_mode_accuracy::{
     DEFAULT_ACCURACY_THRESHOLD, ModeAccuracy, NOMINAL_RATE,
 };
 use geode_core::assembly::hcurl_space::HcurlSpace;
+use geode_core::driven::ports::{
+    DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD, HybridWavePortOpts, PortAccuracyOpts, strip_line_section,
+};
 use geode_core::driven::solve::{
     DrivenSolution, IterativeSettings, SolverMode, SurfaceImpedanceModel,
 };
@@ -2395,6 +2403,471 @@ fn golden5g_port_marks_join_the_volume_marks_and_lead_them_under_the_cap() {
         })
         .collect();
     assert_eq!(capped, vec![(expected.len(), step.n_marked)]);
+}
+
+// ---------------------------------------------------------------------------
+// Golden 5h: the driven level solver reports port marks (Epic #835 Phase 5,
+// issue #1898): a hybrid port rebuilt on every level drives the refinement
+// ---------------------------------------------------------------------------
+
+/// 2-D physical tag of the microstrip section's `z = 0` hybrid port.
+const HYBRID_IN_TAG: i32 = 21;
+/// 2-D physical tag of the microstrip section's `z = L` hybrid port.
+const HYBRID_OUT_TAG: i32 = 22;
+/// The two hybrid ports' tags, in `FaceBc::HybridPort` order.
+const HYBRID_TAGS: [i32; 2] = [HYBRID_IN_TAG, HYBRID_OUT_TAG];
+
+/// The coarse `8h × 5h` microstrip of the line-impedance golden
+/// (`tests/hybrid_port_phase5.rs`: `w/h = 1.91`, `ε_r = 4.4`, `h = 1`), with
+/// its strip `h/4` thick and **carved out** of the mesh, extruded through two
+/// slabs of total length `h` into a section whose two end faces carry the
+/// port tags. Every other boundary face (the shield and the strip tunnel) is
+/// PEC. The strip is a tunnel because the loop classifies boundary faces
+/// only: a zero-thickness PEC sheet inside the volume is not eliminated.
+/// `k₀` is the golden's: only the quasi-TEM mode propagates.
+fn microstrip_section() -> TaggedTetMesh {
+    let mut geometry = ShieldedStripFace::microstrip(8.0, 5.0, 1.0, 1.91, 4.4);
+    geometry.thickness = 0.25;
+    let face = geometry.build(&StripMeshOpts {
+        h_min: 0.4,
+        h_max: 1.0,
+        ratio: 1.5,
+        mirror_symmetric: true,
+    });
+    let section = strip_line_section(&face, 2, 1.0);
+    let ex = &section.extruded;
+    let mut boundary_triangles = Vec::new();
+    let mut triangle_physical_tags = Vec::new();
+    for (tris, tag) in [
+        (&ex.port1_faces, HYBRID_IN_TAG),
+        (&ex.port2_faces, HYBRID_OUT_TAG),
+    ] {
+        for t in tris {
+            boundary_triangles.push(*t);
+            triangle_physical_tags.push(tag);
+        }
+    }
+    TaggedTetMesh {
+        mesh: ex.mesh.clone(),
+        tet_physical_tags: vec![1; ex.mesh.n_tets()],
+        boundary_triangles,
+        triangle_physical_tags,
+    }
+}
+
+fn microstrip_bc(f: &FaceCtx) -> FaceBc {
+    match f.tag {
+        Some(HYBRID_IN_TAG) => FaceBc::HybridPort(0),
+        Some(HYBRID_OUT_TAG) => FaceBc::HybridPort(1),
+        _ => FaceBc::Pec,
+    }
+}
+
+/// The substrate (`ε_r = 4.4` below the interface `y = h`) of the microstrip
+/// section, by the tet centroid: refinement keeps a tet inside its parent,
+/// and the mesh is aligned with the interface.
+fn microstrip_eps(t: &TetCtx) -> c64 {
+    c(if t.centroid[1] < 1.0 { 4.4 } else { 1.0 })
+}
+
+fn no_current(_: &TetCtx, _: [f64; 3]) -> [c64; 3] {
+    [ZERO; 3]
+}
+
+fn no_div(_: &TetCtx, _: [f64; 3]) -> c64 {
+    ZERO
+}
+
+/// A driven spec on the microstrip section with hybrid ports `ports` (one
+/// per tag, in order) and **no volume source**: the volume solution is zero,
+/// so the volume indicator is identically zero and every tet the loop
+/// refines is a port-accuracy mark.
+fn microstrip_spec<'a>(
+    mesh: TaggedTetMesh,
+    ports: Vec<HybridWavePortOpts>,
+    observer: &'a DrivenObserver<'a>,
+) -> DrivenAdaptSpec<'a> {
+    let mut spec = DrivenAdaptSpec::new(
+        mesh,
+        0.005,
+        &microstrip_eps,
+        &microstrip_bc,
+        &no_current,
+        &no_div,
+    );
+    spec.hybrid_ports = ports;
+    spec.observer = Some(observer);
+    spec
+}
+
+/// Per level and port, the tets behind the port face (their nodes), as the
+/// observer records them: `levels[level][port]`.
+type OwnerRows = Vec<Vec<Vec<[[f64; 3]; 4]>>>;
+
+/// Record the tets behind every hybrid port face of the level.
+fn record_owners<'a>(
+    rows: &'a Mutex<OwnerRows>,
+) -> impl Fn(&LevelContext<'_>, &[DrivenSolution]) + Sync + 'a {
+    move |ctx: &LevelContext<'_>, _: &[DrivenSolution]| {
+        let mesh = &ctx.mesh.mesh;
+        let level: Vec<Vec<[[f64; 3]; 4]>> = HYBRID_TAGS
+            .iter()
+            .map(|&tag| {
+                let owners = PortFaceOwners::new(mesh, &ctx.mesh.triangles_with_tag(tag))
+                    .expect("tagged port face");
+                let mut tets: Vec<usize> = owners.tet_of_tri().to_vec();
+                tets.sort_unstable();
+                tets.dedup();
+                tets.iter()
+                    .map(|&t| std::array::from_fn(|k| mesh.nodes[mesh.tets[t][k] as usize]))
+                    .collect()
+            })
+            .collect();
+        rows.lock().unwrap().push(level);
+    }
+}
+
+/// The port-face owners of `coarse` (one level) that the finer mesh `fine`
+/// bisected: a node of `fine` lies at the midpoint of one of their edges.
+fn bisected_owners(coarse: &[[[f64; 3]; 4]], fine: &[[f64; 3]]) -> usize {
+    coarse
+        .iter()
+        .filter(|tet| {
+            (0..4).any(|a| {
+                (a + 1..4).any(|b| {
+                    let mid = std::array::from_fn::<f64, 3, _>(|d| 0.5 * (tet[a][d] + tet[b][d]));
+                    fine.iter().any(|p| {
+                        (0..3).all(|d| (p[d] - mid[d]).abs() <= 1e-9 * mid[d].abs().max(1.0))
+                    })
+                })
+            })
+        })
+        .count()
+}
+
+/// Port options whose `β` threshold `beta` leaves the quasi-TEM mode's
+/// estimate (0.8 % on this face) within it; `impedance` is the `Z₀`
+/// threshold (`None`: the impedance is not marked).
+fn port_opts(beta: f64, impedance: Option<f64>) -> HybridWavePortOpts {
+    HybridWavePortOpts {
+        accuracy: Some(PortAccuracyOpts {
+            threshold: beta,
+            impedance_threshold: impedance,
+            ..PortAccuracyOpts::default()
+        }),
+        ..HybridWavePortOpts::default()
+    }
+}
+
+fn quiet() -> HybridWavePortOpts {
+    HybridWavePortOpts {
+        accuracy: None,
+        ..HybridWavePortOpts::default()
+    }
+}
+
+/// Golden 5h: the built-in driven loop marks a hybrid port from its own
+/// estimates. On the coarse microstrip face the quasi-TEM mode's `β`
+/// estimate (0.8 %) is over its 0.5 % threshold and its `Z_PI` estimate
+/// (9.7 %) over 1 %, while the volume indicator is zero (no source): the
+/// volume target is met on every level, so without port marks the loop
+/// would stop on `TargetMet` at level 0. With the ports estimated:
+///
+/// - every level is COMPLETE (both port faces are covered by their
+///   estimates) and carries `TargetMetPortAccuracy`; the level-0 step refines
+///   the port marks alone (`n_requested == n_port`, nothing capped), and on
+///   level 1 the tets behind both port faces are bisected — the refinement
+///   went to the port — and over the next levels the faces themselves grow
+///   (a port face's edge is cut only when it is the refinement edge of a
+///   marked owner);
+/// - the final level's marks record the mode over its threshold and the
+///   impedance over its own; with the `β` threshold at 2 % the mode is
+///   within it and `Z_PI` alone marks the face;
+/// - with both thresholds met (`Z₀` off, `β` at 2 %) nothing is marked and
+///   the loop stops on `TargetMet` at level 0, the faces still covered;
+/// - a port without an estimate (`accuracy` off) covers nothing: its faces
+///   stay uncovered (`CoverageIncomplete` names `hybrid_port` with exactly
+///   that port's face count), no mark lies behind it and its face is not
+///   refined, while the other port still marks and the loop runs on to the
+///   budget of levels.
+#[test]
+fn golden5h_driven_hybrid_ports_report_marks_and_refine_near_the_port() {
+    let base = AdaptOptions {
+        target_rel_error: 0.1,
+        max_iterations: 2,
+        max_dofs: 10_000_000,
+        ..AdaptOptions::default()
+    };
+    let n0 = microstrip_section();
+    let faces0: Vec<usize> = HYBRID_TAGS
+        .iter()
+        .map(|&t| n0.triangles_with_tag(t).len())
+        .collect();
+    assert!(
+        faces0.iter().all(|&n| n > 0),
+        "the fixture has no port faces"
+    );
+    let default = port_opts(
+        DEFAULT_ACCURACY_THRESHOLD,
+        Some(DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD),
+    );
+
+    let rows: Mutex<OwnerRows> = Mutex::new(Vec::new());
+    let record = record_owners(&rows);
+    let spec = microstrip_spec(microstrip_section(), vec![default; 2], &record);
+    let r = adapt_driven::<B>(&spec, &base, &device()).expect("adapt");
+    let report = &r.report;
+    eprintln!("golden5h over threshold: {}", report.summary());
+    assert_eq!(report.stop_reason, StopReason::MaxIterations);
+    assert_eq!(report.history.len(), 2);
+    assert!(!report.target_met());
+    assert!(
+        report.history.iter().all(|h| h.coverage_complete),
+        "{:?}",
+        report.warnings
+    );
+    assert!(
+        !report
+            .warnings
+            .iter()
+            .any(|w| matches!(w, AdaptWarning::CoverageIncomplete { .. })),
+        "an estimated port face is covered"
+    );
+    let not_accepted: Vec<usize> = report
+        .warnings
+        .iter()
+        .filter_map(|w| match w {
+            AdaptWarning::TargetMetPortAccuracy { level, .. } => Some(*level),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(not_accepted, vec![0, 1], "why the target was not accepted");
+    let step = report.history[0].refinement.expect("level 0 was refined");
+    assert!(step.n_port > 0, "the driven solver reported no port marks");
+    assert_eq!(
+        step.n_requested, step.n_port,
+        "the volume indicator is zero"
+    );
+    assert!(!step.capped);
+    assert_eq!(step.n_marked, step.n_requested);
+    let rows = std::mem::take(&mut *rows.lock().unwrap());
+    assert_eq!(rows.len(), 2, "an observer row per level");
+    let fine_nodes = &r.mesh.mesh.nodes;
+    let cut: Vec<usize> = rows[0]
+        .iter()
+        .map(|o| bisected_owners(o, fine_nodes))
+        .collect();
+    eprintln!(
+        "golden5h: level 0: {} port marks of {} + {} face owners; bisected at level 1: {cut:?}",
+        step.n_port,
+        rows[0][0].len(),
+        rows[0][1].len()
+    );
+    assert!(
+        cut[0] > 0 && cut[1] > 0,
+        "the tets behind both ports were refined"
+    );
+    let port = r.port.as_ref().expect("the final level's port marks");
+    assert_eq!(
+        port.covered.get("hybrid_port"),
+        Some(
+            &(HYBRID_TAGS
+                .iter()
+                .map(|&t| r.mesh.triangles_with_tag(t).len())
+                .sum())
+        ),
+        "both port faces are covered on the final mesh"
+    );
+    assert!(!port.marks.tets.is_empty());
+    assert!(
+        port.marks
+            .modes
+            .iter()
+            .any(|m| matches!(m, ModeMarking::AboveThreshold { .. })),
+        "{:?}",
+        port.marks.modes
+    );
+    assert!(
+        port.marks
+            .impedances
+            .iter()
+            .any(|m| matches!(m, ImpedanceMarking::AboveThreshold { .. })),
+        "{:?}",
+        port.marks.impedances
+    );
+
+    // `β` within its threshold: `Z_PI` alone marks the face.
+    let rows: Mutex<OwnerRows> = Mutex::new(Vec::new());
+    let record = record_owners(&rows);
+    let spec = microstrip_spec(
+        microstrip_section(),
+        vec![port_opts(0.02, Some(0.01)); 2],
+        &record,
+    );
+    let r = adapt_driven::<B>(&spec, &base, &device()).expect("adapt");
+    eprintln!("golden5h Z_PI alone: {}", r.report.summary());
+    assert_eq!(r.report.stop_reason, StopReason::MaxIterations);
+    assert!(
+        r.report.history.iter().all(|h| h.coverage_complete),
+        "{:?}",
+        r.report.warnings
+    );
+    let step = r.report.history[0].refinement.expect("level 0 was refined");
+    assert!(step.n_port > 0, "Z_PI over its threshold marks the face");
+    assert_eq!(step.n_requested, step.n_port);
+    let rows = std::mem::take(&mut *rows.lock().unwrap());
+    let cut: Vec<usize> = rows[0]
+        .iter()
+        .map(|o| bisected_owners(o, &r.mesh.mesh.nodes))
+        .collect();
+    assert!(cut.iter().all(|&c| c > 0), "refined at both ports: {cut:?}");
+    let port = r.port.as_ref().expect("the final level's port marks");
+    assert!(
+        port.marks
+            .modes
+            .iter()
+            .all(|m| !matches!(m, ModeMarking::AboveThreshold { .. })),
+        "β is within 2 %: {:?}",
+        port.marks.modes
+    );
+    assert!(
+        port.marks
+            .impedances
+            .iter()
+            .any(|m| matches!(m, ImpedanceMarking::AboveThreshold { .. })),
+        "{:?}",
+        port.marks.impedances
+    );
+
+    // Both within: nothing is marked, the target is met, the faces covered.
+    let rows: Mutex<OwnerRows> = Mutex::new(Vec::new());
+    let record = record_owners(&rows);
+    let spec = microstrip_spec(
+        microstrip_section(),
+        vec![port_opts(0.02, None); 2],
+        &record,
+    );
+    let r = adapt_driven::<B>(&spec, &base, &device()).expect("adapt");
+    eprintln!("golden5h within: {}", r.report.summary());
+    assert_eq!(r.report.stop_reason, StopReason::TargetMet);
+    assert_eq!(r.report.history.len(), 1);
+    assert!(r.report.target_met());
+    assert!(r.report.last().refinement.is_none());
+    let port = r.port.as_ref().expect("the final level's port marks");
+    assert!(port.marks.is_empty());
+    assert!(port.marks.impedances.is_empty(), "Z₀ is off");
+    assert_eq!(
+        port.covered.get("hybrid_port"),
+        Some(&faces0.iter().sum::<usize>())
+    );
+
+    // A port without an estimate covers nothing and is not refined; the
+    // other port still marks, so the loop refines and ends on the budget
+    // of levels with the incomplete coverage on record.
+    let rows: Mutex<OwnerRows> = Mutex::new(Vec::new());
+    let record = record_owners(&rows);
+    let spec = microstrip_spec(microstrip_section(), vec![quiet(), default], &record);
+    let r = adapt_driven::<B>(&spec, &base, &device()).expect("adapt");
+    eprintln!("golden5h one quiet port: {}", r.report.summary());
+    assert_eq!(r.report.stop_reason, StopReason::MaxIterations);
+    assert!(r.report.history.iter().all(|h| !h.coverage_complete));
+    let uncovered: Vec<_> = r
+        .report
+        .warnings
+        .iter()
+        .filter_map(|w| match w {
+            AdaptWarning::CoverageIncomplete { uncovered, .. } => Some(uncovered),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        uncovered.len(),
+        1,
+        "one coverage warning, on the final level"
+    );
+    assert_eq!(
+        uncovered[0].get("hybrid_port"),
+        Some(&r.mesh.triangles_with_tag(HYBRID_IN_TAG).len()),
+        "the quiet port's faces, and only those"
+    );
+    let port = r.port.as_ref().expect("the final level's port marks");
+    assert_eq!(
+        port.covered.get("hybrid_port"),
+        Some(&r.mesh.triangles_with_tag(HYBRID_OUT_TAG).len())
+    );
+    // The marks are the estimated port's alone and its owners are bisected;
+    // the quiet port's face is the coarse one. Conformity may bisect a tet
+    // touching that face across the mid-plane it shares with the marked
+    // slab, but no edge of the face is cut.
+    let rows = std::mem::take(&mut *rows.lock().unwrap());
+    let cut = bisected_owners(&rows[0][1], &r.mesh.mesh.nodes);
+    eprintln!("golden5h: quiet port: {cut} owner tets bisected at the estimated port");
+    assert!(cut > 0, "the estimated port's owners were not bisected");
+    let mesh = &r.mesh.mesh;
+    let quiet_owners = PortFaceOwners::new(mesh, &r.mesh.triangles_with_tag(HYBRID_IN_TAG))
+        .expect("the quiet port's face");
+    assert!(
+        port.marks
+            .tets
+            .iter()
+            .all(|t| !quiet_owners.tet_of_tri().contains(t)),
+        "a mark behind the quiet port: {:?}",
+        port.marks.tets
+    );
+    assert_eq!(
+        r.mesh.triangles_with_tag(HYBRID_IN_TAG).len(),
+        faces0[0],
+        "the quiet port's face was refined"
+    );
+
+    // The refinement reaches the faces. Bisection cuts a port face's edge
+    // only when it is the refinement edge of a marked owner, so the first
+    // step bisects the owners (above) and the faces grow over the next
+    // levels.
+    let face_counts: Mutex<Vec<[usize; 2]>> = Mutex::new(Vec::new());
+    let record = {
+        let face_counts = &face_counts;
+        move |ctx: &LevelContext<'_>, _: &[DrivenSolution]| {
+            let counts = HYBRID_TAGS.map(|t| ctx.mesh.triangles_with_tag(t).len());
+            face_counts.lock().unwrap().push(counts);
+        }
+    };
+    let deep = AdaptOptions {
+        target_rel_error: 0.1,
+        max_iterations: 4,
+        max_dofs: 10_000_000,
+        ..AdaptOptions::default()
+    };
+    let spec = microstrip_spec(microstrip_section(), vec![default; 2], &record);
+    let r = adapt_driven::<B>(&spec, &deep, &device()).expect("adapt");
+    eprintln!("golden5h deep: {}", r.report.summary());
+    assert_eq!(r.report.stop_reason, StopReason::MaxIterations);
+    let steps: Vec<_> = r
+        .report
+        .history
+        .iter()
+        .filter_map(|h| h.refinement.as_ref())
+        .collect();
+    assert_eq!(steps.len(), 3, "one step per level but the last");
+    assert!(
+        steps
+            .iter()
+            .all(|s| s.n_port > 0 && s.n_requested == s.n_port),
+        "every step refines the port marks alone: {:?}",
+        steps
+    );
+    let face_counts = face_counts.lock().unwrap().clone();
+    eprintln!("golden5h: port faces per level: {face_counts:?}");
+    assert_eq!(
+        face_counts.first(),
+        Some(&[faces0[0], faces0[1]]),
+        "level 0 is the coarse face"
+    );
+    let last = face_counts.last().copied().expect("a solved level");
+    assert!(
+        last[0] > faces0[0] && last[1] > faces0[1],
+        "the port faces did not grow: {face_counts:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
