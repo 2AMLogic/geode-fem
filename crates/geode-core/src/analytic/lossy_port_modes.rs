@@ -119,8 +119,9 @@ use super::mixed_pencil::{ARNOLDI_BREAKDOWN_REL, ARNOLDI_NULL_NU_REL};
 use super::port_mode_accuracy::{MATCH_MIN_OVERLAP, ModeAccuracy, NOMINAL_RATE, UniformRefinement};
 use super::port_modes::{
     DEGENERATE_REL_TOL, FreeHybridDofs, HybridDofLayout, HybridPortError, HybridPortOpts,
-    NULL_BETA_SQ_TOL, NULL_TRANSVERSE_TOL, PAIR_DEGENERATE_TOL, ROUNDOFF_FLOOR_FACTOR,
-    assemble_hybrid_blocks, discrete_gradient, free_hybrid_dofs, visit_free_block,
+    HybridTriplets, NULL_BETA_SQ_TOL, NULL_TRANSVERSE_TOL, PAIR_DEGENERATE_TOL,
+    ROUNDOFF_FLOOR_FACTOR, assemble_hybrid_blocks, discrete_gradient, free_hybrid_dofs,
+    hybrid_pencil_triplets,
 };
 use super::waveguide::{TriMesh, tri_nedelec_local, tri_p1_local};
 use crate::eigen::dense::EigenError;
@@ -203,35 +204,12 @@ pub fn assemble_lossy_hybrid_pencil(
     let dim = free.len();
 
     let re = |v: f64| c64::new(v, 0.0);
-    let mut a_tr = Vec::new();
-    let mut b_tr = Vec::new();
-    let mut e_tr = Vec::new();
     // Real parts in the same order as the real pencil.
-    visit_free_block(blocks.k.as_ref(), &renum_t, &renum_t, |r, c, v| {
-        a_tr.push(Triplet::new(r, c, re(v)));
-    });
-    visit_free_block(blocks.m_eps.as_ref(), &renum_t, &renum_t, |r, c, v| {
-        a_tr.push(Triplet::new(r, c, re(-k0_sq * v)));
-    });
-    visit_free_block(blocks.m1.as_ref(), &renum_t, &renum_t, |r, c, v| {
-        b_tr.push(Triplet::new(r, c, re(v)));
-        e_tr.push(Triplet::new(r, c, v));
-    });
-    if couple {
-        visit_free_block(blocks.g.as_ref(), &renum_t, &renum_z, |r, c, v| {
-            b_tr.push(Triplet::new(r, c, re(v)));
-            b_tr.push(Triplet::new(c, r, re(v)));
-        });
-    }
-    visit_free_block(blocks.s.as_ref(), &renum_z, &renum_z, |r, c, v| {
-        b_tr.push(Triplet::new(r, c, re(v)));
-    });
-    visit_free_block(blocks.t_eps.as_ref(), &renum_z, &renum_z, |r, c, v| {
-        b_tr.push(Triplet::new(r, c, re(-k0_sq * v)));
-    });
-    visit_free_block(blocks.t1.as_ref(), &renum_z, &renum_z, |r, c, v| {
-        e_tr.push(Triplet::new(r, c, k0_sq * eps_max * v));
-    });
+    let HybridTriplets {
+        a: mut a_tr,
+        b: mut b_tr,
+        energy: e_tr,
+    } = hybrid_pencil_triplets(&blocks, &renum_t, &renum_z, k0, eps_max, couple, re);
     // Imaginary parts: −j k₀² (M_ε″, T_ε″), element by element.
     let tri_edges = mesh.tri_edges();
     for ((tri, row), eps) in mesh.tris.iter().zip(tri_edges.iter()).zip(eps_r) {
