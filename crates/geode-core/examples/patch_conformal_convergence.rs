@@ -111,7 +111,7 @@ use geode_core::mesh::patch::{
     read_patch_fixture_path,
 };
 use geode_core::mesh::{PatchFixture, pec_interior_mask_from_triangles};
-use geode_core::shape::{BoundaryMotionDof, FreeformBoundaryMorph};
+use geode_core::shape::{BoundaryMotionDof, FreeformBoundaryMorph, min_tet_volume_ratio};
 use geode_core::testing::{TestBackend, test_device as device};
 use geode_util::fixture::BackendInfo;
 use geode_util::units::ghz_to_omega_mm;
@@ -1060,14 +1060,6 @@ struct Model {
     r_nat: f64,
     port: PatchPort,
     dir_scale_mm: f64,
-    base_det6: Vec<f64>,
-}
-
-fn signed_det6(v: &[[f64; 3]; 4]) -> f64 {
-    let e = |a: usize| [v[a][0] - v[0][0], v[a][1] - v[0][1], v[a][2] - v[0][2]];
-    let (e1, e2, e3) = (e(1), e(2), e(3));
-    e1[0] * (e2[1] * e3[2] - e2[2] * e3[1]) - e1[1] * (e2[0] * e3[2] - e2[2] * e3[0])
-        + e1[2] * (e2[0] * e3[1] - e2[1] * e3[0])
 }
 
 impl Model {
@@ -1158,15 +1150,6 @@ impl Model {
             .collect();
         let r_nat = R_PORT_OHM / ETA_0;
         let flux = assemble_port_flux(&base.mesh, &port.faces, port.e_hat, &edges);
-        let base_det6 = base
-            .mesh
-            .tets
-            .iter()
-            .map(|tet| {
-                let v: [[f64; 3]; 4] = std::array::from_fn(|k| base.mesh.nodes[tet[k] as usize]);
-                signed_det6(&v)
-            })
-            .collect();
         Model {
             mesh: base.mesh.clone(),
             morph,
@@ -1181,19 +1164,11 @@ impl Model {
             r_nat,
             port,
             dir_scale_mm,
-            base_det6,
         }
     }
 
     fn min_vol_ratio(&self, x: &[f64]) -> f64 {
-        let mesh = self.morph.apply(&self.mesh, x);
-        let mut worst = f64::INFINITY;
-        for (t, tet) in mesh.tets.iter().enumerate() {
-            let v: [[f64; 3]; 4] = std::array::from_fn(|k| mesh.nodes[tet[k] as usize]);
-            let d0 = self.base_det6[t];
-            worst = worst.min(if d0 != 0.0 { signed_det6(&v) / d0 } else { 1.0 });
-        }
-        worst
+        min_tet_volume_ratio(&self.mesh, &self.morph.apply(&self.mesh, x))
     }
 
     /// Fresh forward-only band objective `G(x) = Σ w |S₁₁|²` and per-frequency
