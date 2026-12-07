@@ -1,0 +1,20 @@
+{
+ "group": "rs-20261206T101513Z-5b484c21",
+ "shards": [
+  {
+   "job": "rs-20261206T101513Z-5b484c21-s00",
+   "state": "done",
+   "ok": true,
+   "retry_count": 0,
+   "failure_reason": null,
+   "found_outputs": [
+    "benchmarks/motor_reference/forward_harmonic/many_modes/out"
+   ],
+   "exit_code": 0,
+   "wall_seconds": 4160,
+   "instance_type": "m6i.4xlarge",
+   "image_id": "ami-08688417b66e0c74d",
+   "missing_outputs": []
+  }
+ ]
+}

@@ -1,0 +1,65 @@
+{
+ "kernel": "7.0.0-1014-aws",
+ "machine": "x86_64",
+ "cpu": "Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz",
+ "python": "3.12.3",
+ "nproc": 16,
+ "physical_cores": 8,
+ "image": {
+  "schema": "eda-batch-image/1",
+  "profile": "heavy",
+  "issue": "2am-3632",
+  "built_at": "2026-11-11T19:14:18Z",
+  "pin_digest": "82dfbbbf638f934eb74099e1faff5eeca4de66352daf4cf2f89229e9f18d829f",
+  "base_ami": "ami-08b275ac6cc5dbefb",
+  "source_commit": "1329fd0b9",
+  "security": {
+   "ca_certificates": "20260816ubuntu0.24.04.2",
+   "libnss3": "2:3.98-1ubuntu0.3",
+   "distrusted_root": "emSign ECC Root CA - G3|AAA Certificate Services",
+   "eda_certifi": "2026.10.19",
+   "awscli_certifi": "2026.10.19",
+   "awscli_botocore": "1.43.62 /opt/aws-cli/lib/python3.12/site-packages/awscli/botocore/__init__.py",
+   "awscli_pyvenv_cfg": "include-system-site-packages=false",
+   "bundles": {
+    "system": {
+     "path": "/etc/ssl/certs/ca-certificates.crt",
+     "certs": 120,
+     "sha256": "e05a523d99de77c6b1f2c7b7c3af502c8378f29e6e8484358ec55f96b0972ad6"
+    },
+    "system_python": {
+     "path": "/etc/ssl/certs/ca-certificates.crt",
+     "certs": 120,
+     "sha256": "e05a523d99de77c6b1f2c7b7c3af502c8378f29e6e8484358ec55f96b0972ad6"
+    },
+    "eda_venv": {
+     "path": "/opt/eda/venv/lib/python3.12/site-packages/certifi/cacert.pem",
+     "certs": 120,
+     "sha256": "50f79f98dac192b20dbf73f35c56f0b0c557ab267ff5199d1117cc1180b70785"
+    },
+    "awscli_botocore": {
+     "path": "/opt/aws-cli/lib/python3.12/site-packages/certifi/cacert.pem",
+     "certs": 120,
+     "sha256": "50f79f98dac192b20dbf73f35c56f0b0c557ab267ff5199d1117cc1180b70785"
+    }
+   }
+  },
+  "tools": {
+   "awscli": "1.46.3",
+   "klt": "0.9.0",
+   "klt_build": "0.9.0",
+   "yosys": "0.68",
+   "openroad": "26Q4-1310-g98c6045c72",
+   "sby": "v0.70",
+   "z3": "4.8.12-3.1build1",
+   "orfs_commit": "7bf5a814e47c54ec6c64692b464d398184d99891",
+   "tool_bytes": "4209819730"
+  }
+ },
+ "thread_env": {
+  "EDA_JOB_CONCURRENCY": "8"
+ },
+ "os": "Ubuntu 24.04.5 LTS",
+ "mem_total_gib": 63253.42,
+ "instance_type": "m6i.4xlarge"
+}
