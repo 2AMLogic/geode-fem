@@ -40,6 +40,7 @@ and [AMS on the matrix-free path](#ams-on-the-matrix-free-path-966-local).
 | `results_ams_cpu_r6i.toml` | The #930 at-scale record on one AWS host. Generated, not hand-edited |
 | `summarize_ams_r6i.py` | Writes `results_ams_cpu_r6i.toml` (or, with `--markdown`, the table below) from the run tree |
 | `box_palace_cpu.sh` | Runs the CPU Palace image (`reference/palace/docker/Dockerfile`) on an exported cube mesh, pinned with `--cpuset-cpus` and `mpirun -bind-to core`; `PALACE_LINEAR_TYPE` picks Palace's linear solver |
+| `palace:cpu` on `loom-crew-6` | The image as it exists on a fleet worker since 2026-12-06 (#1929): built on the worker at the Dockerfile's default pin and kept in that host's Docker image store only, not in the fleet registry. Build, launch command and pin check: [The CPU image on a fleet worker](#the-cpu-image-on-a-fleet-worker-1929) |
 | `runs/2026-10-08_r6i_ams_scale/` | The evidence tree behind `results_ams_cpu_r6i.toml`: `t<T>_rep<K>/` (one `ams_cpu_sweep.sh` tree per thread count and repeat), `t1_rep3_n50/`, `direct_large/`, `omega/`, `palace/` (Palace with its `Default` linear solver), `palace_ams/` (Palace with `AMS`), the `chain930*.sh` scripts that ran them with their `chain*.out` exit codes, `palace_build.sh` / `export_meshes.sh`, `mesh_sha256.txt`, `host_extra.txt`, `session.txt` and `NOTE.txt` |
 | `results_mf_ams_cpu_local.toml` | The #966 record: the matrix-free path's AMS (harness config 6, `matrix_free_ams`) against the assembled AMS (config 5), assembled Jacobi (config 2) and matrix-free Jacobi (config 3). Generated, not hand-edited |
 | `summarize_mf_ams_local.py` | Writes `results_mf_ams_cpu_local.toml` to stdout from the #966 run tree |
@@ -192,6 +193,69 @@ matrix-free Jacobi legs. Then:
 python3 -I benchmarks/gpu_driven_scaling/summarize_mf_ams_local.py \
   benchmarks/gpu_driven_scaling/runs/2026-10-09_local_mf_ams | cmp - benchmarks/gpu_driven_scaling/results_mf_ams_cpu_local.toml
 ```
+
+## The CPU image on a fleet worker (#1929)
+
+`box_palace_cpu.sh` runs `IMAGE=palace:cpu` unless `IMAGE` is set. As of
+2026-12-06 one fleet host is confirmed to hold that image, the worker
+`loom-crew-6` (16 vCPU Intel Xeon Platinum 8488C, no GPU), where it was built
+for #1929 from `reference/palace/docker/Dockerfile` unmodified at the
+Dockerfile's default pin, `fba6a5b9d17ef09db2907e9c4c6f92d123d131c0`:
+
+```sh
+cd reference/palace/docker
+docker build --cpuset-cpus 9,10 --memory 20g -t palace:cpu -f Dockerfile .
+```
+
+- **Two cores.** `--cpuset-cpus` keeps the build inside the worker rule that
+  caps one job at two cores: the Dockerfile's `make -j$(nproc)` sees the mask
+  and builds with two jobs. On that host, under unrelated load (1-minute load
+  average 12 to 36 in the samples taken), the build took 65 min 52 s. Its base
+  was `rockylinux:9` of 2026-11-13; the runtime stage reports Rocky Linux 9.9,
+  MPICH 4.1.1 and OpenBLAS 0.3.29. `/` had 539 GB of 968 GB free afterwards.
+- **Local to that host.** The image is in `loom-crew-6`'s Docker image store.
+  It is not in the fleet registry, so no other worker gets it by pulling: the
+  worker's instance role is pull-only on `2am/loom-worker-session` (it
+  answered `AccessDenied` to `ecr:DescribeRepositories` for `2am/palace`), and
+  the worker spec's push policy is scoped to that same repository on its
+  builder lane (`infra/aws/session-image-pull.policy.json` and
+  `session-image-builder.policy.json` in 2AMLogic/2am). #1929 tracks the
+  publish. A Builder dispatched to another worker runs the build above first.
+- **The pin.** Check it on whatever host runs the image:
+
+  ```sh
+  docker run --rm --entrypoint cat palace:cpu /opt/palace/palace-build-info.txt
+  ```
+
+  The first line begins `palace_commit=fba6a5b9d17ef09db2907e9c4c6f92d123d131c0`.
+  Every run repeats the version in its banner
+  (`Git changeset ID: v0.17.0-99-gfba6a5b9d`) and in the `GitTag` field of
+  its `postpro/` output.
+- **Launch.** Run this command from the directory containing `config.json` and
+  the mesh. Set `Model.Mesh` in `config.json` to the mesh path inside the
+  container (for example, `/work/mesh.msh`).
+
+  ```sh
+  docker run --rm --cpuset-cpus 9,10 -e OMP_NUM_THREADS=1 \
+    -v "$PWD:/work" -w /work palace:cpu -np 2 /work/config.json
+  ```
+
+  `box_palace_cpu.sh` needs only its defaults (`MESHES` holding the harness's
+  `cube_n6.msh` export). On `loom-crew-6`, `box_palace_cpu.sh 6 2 9,10 1` and
+  the command above both gave `|S[1][1]| = -9.523169323623e+00 dB,
+  arg = +1.787393739658e+02 deg` for n = 6: every printed digit of the value in
+  `runs/2026-10-07_lambda_a100/palace_validate/`, which the `palace:cuda` image
+  produced on one rank, on a mesh with the same sha256 as that tree's
+  `mesh_sha256.txt`.
+- **The #1581 path.** The same image ran the three ingredients of the #1581
+  cross-check in one config: a driven five-frequency sweep, a periodic pair
+  under `Boundaries.Periodic` (`BoundaryPairs` entries name `DonorAttributes`
+  and `ReceiverAttributes`) with a `FloquetWaveVector`, and a lumped port with
+  `R = 0.15 Z0` (0.15 times the vacuum impedance `Z0` of the
+  `palace_driven_cfg.py` unit mapping, 56.51 Ω). The mesh was the n = 6 cube
+  with its x = 0 and x = 1 faces tagged for the pair; 0.74 s on two ranks. That
+  is a smoke of the code path, not a Design A result; the config is in the
+  verification comment on #1929.
 
 ## AMS vs Jacobi vs Palace at scale (#930, same host)
 
