@@ -28,6 +28,8 @@ const EPS_R: [f64; 2] = [4.0, 2.0];
 
 #[path = "support/cli.rs"]
 mod cli_support;
+#[path = "support/static_spec.rs"]
+mod static_spec;
 use cli_support::geode;
 
 fn write_bar(dir: &Path) -> PathBuf {
@@ -480,6 +482,19 @@ fn invalid_specs_are_rejected_at_check_time() {
         ),
         "rise",
     );
+}
+
+#[test]
+fn full_wave_sections_are_rejected_pre_mesh() {
+    let dir = Scratch::new("geode-", "eqs-static");
+    let base = spec(
+        Path::new("does-not-exist.msh"),
+        1e-10,
+        3e-10,
+        "eqs",
+        json!({"terminals": step_terminals(), "transient": {"n_steps": 10, "t_end": 1e-3}}),
+    );
+    static_spec::assert_rejects_full_wave_sections(&dir, "eqs", &base);
 }
 
 #[test]

@@ -81,6 +81,8 @@ fn fixtures() -> PathBuf {
 mod cli_support;
 #[path = "support/scratch.rs"]
 mod scratch_support;
+#[path = "support/static_spec.rs"]
+mod static_spec;
 use cli_support::geode;
 use scratch_support::{Scratch, ScratchFile};
 
@@ -482,6 +484,11 @@ fn wrong_subcommand_is_rejected_before_the_mesh_is_read() {
 #[test]
 fn static_solve_rejects_inapplicable_features_pre_mesh() {
     let base = ind_spec("does-not-exist.msh");
+    static_spec::assert_rejects_full_wave_sections(
+        &Scratch::new("geode-inductance-", "full-wave"),
+        "inductance",
+        &base,
+    );
     let with = |key: &str, val: serde_json::Value| {
         let mut v = base.clone();
         v[key] = val;
@@ -490,36 +497,6 @@ fn static_solve_rejects_inapplicable_features_pre_mesh() {
     let path = |p: serde_json::Value| with("inductance", serde_json::json!({ "paths": p }));
     let core = |name: &str, conductor: &str, source: &str, sink: &str| serde_json::json!({"name": name, "conductor": conductor, "source": source, "sink": sink});
     let cases: Vec<(&str, serde_json::Value, &str)> = vec![
-        (
-            "ports",
-            with(
-                "ports",
-                serde_json::json!([{"physical_group": "p", "e_hat": [0, 0, 1],
-                                     "resistance_ohm": 50}]),
-            ),
-            "`ports`",
-        ),
-        (
-            "wave-ports",
-            with("wave_ports", serde_json::json!([{"physical_group": "w"}])),
-            "`wave_ports`",
-        ),
-        (
-            "frequencies",
-            with(
-                "frequencies",
-                serde_json::json!({"unit": "ghz", "values": [1]}),
-            ),
-            "`frequencies`",
-        ),
-        (
-            "upml",
-            with(
-                "absorbing_regions",
-                serde_json::json!([{"physical_group": "u", "thickness": 1, "sigma_0": 25}]),
-            ),
-            "`absorbing_regions`",
-        ),
         (
             "leontovich",
             with(
@@ -557,11 +534,6 @@ fn static_solve_rejects_inapplicable_features_pre_mesh() {
                 serde_json::json!([{"physical_group": "core", "mu_r": 0.0}]),
             ),
             "mu_r must be finite and > 0",
-        ),
-        (
-            "iterative",
-            with("solver", serde_json::json!({"mode": "iterative"})),
-            "direct",
         ),
         (
             "capacitance-too",
