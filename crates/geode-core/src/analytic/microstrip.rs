@@ -24,6 +24,9 @@
 //!   and `Z_qs = η₀/√(c_ε c_1)` are mesh-consistent goldens independent of
 //!   the eigen path. (The crate's [`crate::assembly::electrostatic`] module is
 //!   the 3-D tetrahedral analogue; this is its 2-D sibling on the port mesh.)
+//!   [`electrostatic_2d_p2`] and [`quasi_static_line_p2`] are the P2-Lagrange
+//!   siblings, the quasi-static reference of the p=2 hybrid face pencil
+//!   ([`super::port_modes::solve_hybrid_port_modes_p2`], #1906).
 //!
 //! # Units
 //!
@@ -33,8 +36,8 @@
 
 use faer::sparse::{SparseColMat, Triplet};
 
-use super::port_modes::HybridPecMasks;
-use super::waveguide::{TriMesh, tri_p1_local};
+use super::port_modes::{HybridPecMasks, conductor_nodes_p2, n_dof_2d_p2_lagrange};
+use super::waveguide::{TRI_LOCAL_EDGES, TriMesh, tri_p1_local, tri_p2_local};
 use crate::constants::ETA_0_OHM;
 
 /// Hammerstad–Jensen static effective permittivity of a zero-thickness
@@ -701,11 +704,137 @@ pub fn quasi_static_line(face: &StripFaceMesh, k: usize) -> QuasiStaticLine {
     let c_eps = electrostatic_2d(&face.mesh, &face.eps_r, &dir).energy;
     let ones = vec![1.0; face.mesh.n_tris()];
     let c_air = electrostatic_2d(&face.mesh, &ones, &dir).energy;
+    line_from_capacitances(c_eps, c_air)
+}
+
+/// [`QuasiStaticLine`] of conductor `k` of `face` from the **P2**-Lagrange
+/// electrostatic solves ([`electrostatic_2d_p2`]) on the same mesh: the
+/// quasi-static reference of the p=2 hybrid face pencil
+/// ([`super::port_modes::solve_hybrid_port_modes_p2`]), whose quasi-TEM
+/// `ε_eff = β²/k₀²` tends to `eps_eff` as `k₀ → 0`.
+///
+/// Every P2 node that is Dirichlet in the hybrid pencil — it touches a PEC
+/// edge or is the midpoint of one ([`HybridPecMasks::p2_masks`]) — sits on a
+/// conductor or on the shield. Conductor `k` is at 1 V, at its vertices and
+/// the midpoints of its edges ([`conductor_nodes_p2`]); every other such
+/// node is at 0 V.
+pub fn quasi_static_line_p2(face: &StripFaceMesh, k: usize) -> QuasiStaticLine {
+    let dir = conductor_dirichlet_p2(face, k);
+    let c_eps = electrostatic_2d_p2(&face.mesh, &face.eps_r, &dir).energy;
+    let ones = vec![1.0; face.mesh.n_tris()];
+    let c_air = electrostatic_2d_p2(&face.mesh, &ones, &dir).energy;
+    line_from_capacitances(c_eps, c_air)
+}
+
+fn conductor_dirichlet_p2(face: &StripFaceMesh, k: usize) -> Vec<Option<f64>> {
+    let conductor = conductor_nodes_p2(&face.mesh, &face.conductor_nodes[k], &face.masks.pec_edges);
+    face.masks
+        .p2_masks(&face.mesh)
+        .free_node_mask
+        .into_iter()
+        .zip(conductor)
+        .map(|(free, driven)| (!free).then_some(f64::from(driven)))
+        .collect()
+}
+
+fn line_from_capacitances(c_eps: f64, c_air: f64) -> QuasiStaticLine {
     QuasiStaticLine {
         c_eps,
         c_air,
         eps_eff: c_eps / c_air,
         z0: ETA_0_OHM / (c_eps * c_air).sqrt(),
+    }
+}
+
+/// 2-D **P2**-Lagrange electrostatic solve, the quadratic sibling of
+/// [`electrostatic_2d`]: `∇·(ε_r ∇ψ) = 0` on `mesh` with `dirichlet[k] =
+/// Some(V)` fixing P2-Lagrange node `k` and `None` free. Returns the
+/// potential and the energy `ψᵀS_εψ` with the full (unconstrained)
+/// ε-weighted P2 stiffness ([`tri_p2_local`]), `C/ε₀` per unit length for a
+/// single conductor at unit potential.
+///
+/// The P2 nodes follow the longitudinal ordering of the p=2 hybrid face
+/// pencil ([`n_dof_2d_p2_lagrange`]): vertex `k` is `k`, and the midpoint of
+/// [`TriMesh::edges`] entry `e` is `n_nodes + e`.
+///
+/// # Panics
+///
+/// Panics on mismatched lengths or a singular (no-Dirichlet) problem.
+pub fn electrostatic_2d_p2(
+    mesh: &TriMesh,
+    eps_r: &[f64],
+    dirichlet: &[Option<f64>],
+) -> Electrostatic2d {
+    use faer::linalg::solvers::Solve;
+    let n_nodes = mesh.n_nodes();
+    let edges = mesh.edges();
+    let n = n_dof_2d_p2_lagrange(mesh);
+    assert_eq!(eps_r.len(), mesh.n_tris());
+    assert_eq!(dirichlet.len(), n);
+    let lookup: std::collections::HashMap<(u32, u32), usize> = edges
+        .iter()
+        .enumerate()
+        .map(|(i, e)| ((e[0], e[1]), i))
+        .collect();
+    let mut renum = vec![usize::MAX; n];
+    let mut n_free = 0usize;
+    for (k, d) in dirichlet.iter().enumerate() {
+        if d.is_none() {
+            renum[k] = n_free;
+            n_free += 1;
+        }
+    }
+    let mut trips = Vec::new();
+    let mut rhs = vec![0.0; n_free];
+    let mut full = Vec::new();
+    for (tri, &eps) in mesh.tris.iter().zip(eps_r) {
+        let coords = [
+            mesh.nodes[tri[0] as usize],
+            mesh.nodes[tri[1] as usize],
+            mesh.nodes[tri[2] as usize],
+        ];
+        let (k_loc, _, _) = tri_p2_local(&coords);
+        // Local order [v0, v1, v2, e0, e1, e2], the edges of TRI_LOCAL_EDGES.
+        let mut dofs = [0usize; 6];
+        for (p, &v) in tri.iter().enumerate() {
+            dofs[p] = v as usize;
+        }
+        for (k, (a, b)) in TRI_LOCAL_EDGES.iter().enumerate() {
+            let (lo, hi) = (tri[*a].min(tri[*b]), tri[*a].max(tri[*b]));
+            dofs[3 + k] = n_nodes + lookup[&(lo, hi)];
+        }
+        for p in 0..6 {
+            for q in 0..6 {
+                let (gp, gq) = (dofs[p], dofs[q]);
+                let v = eps * k_loc[p][q];
+                full.push((gp, gq, v));
+                if renum[gp] == usize::MAX {
+                    continue;
+                }
+                match dirichlet[gq] {
+                    None => trips.push(Triplet::new(renum[gp], renum[gq], v)),
+                    Some(val) => rhs[renum[gp]] -= v * val,
+                }
+            }
+        }
+    }
+    let mut psi: Vec<f64> = dirichlet.iter().map(|d| d.unwrap_or(0.0)).collect();
+    if n_free > 0 {
+        let k = SparseColMat::<usize, f64>::try_new_from_triplets(n_free, n_free, &trips)
+            .expect("electrostatic P2 stiffness triplets");
+        let lu = k.as_ref().sp_lu().expect("electrostatic P2 stiffness LU");
+        let mut b = faer::Mat::<f64>::from_fn(n_free, 1, |i, _| rhs[i]);
+        lu.solve_in_place(b.as_mut());
+        for (kk, &r) in renum.iter().enumerate() {
+            if r != usize::MAX {
+                psi[kk] = b[(r, 0)];
+            }
+        }
+    }
+    let energy = full.iter().map(|&(p, q, v)| psi[p] * v * psi[q]).sum();
+    Electrostatic2d {
+        potential: psi,
+        energy,
     }
 }
 
@@ -811,5 +940,84 @@ mod tests {
         });
         let q = quasi_static_line(&ms, 0);
         assert!(q.eps_eff > 1.0 && q.eps_eff < 4.4, "{q:?}");
+    }
+
+    /// The P2 electrostatic reference behaves like the P1 one, one order
+    /// up: a homogeneous square coax scales with ε exactly, the microstrip
+    /// fill gives `1 < ε_eff,qs < ε_r`, the Dirichlet nodes carry their
+    /// potentials, and on the same mesh the P2 energy lies **below** the P1
+    /// energy — both are Dirichlet problems, whose discrete energies
+    /// decrease toward the exact capacitance as the space is enriched
+    /// (`P1 ⊂ P2`).
+    #[test]
+    fn electrostatic_p2_reference_sanity() {
+        let coax = square_coax_face(1.0, 8, 3, 1.0);
+        let q2 = quasi_static_line_p2(&coax, 0);
+        assert!((q2.eps_eff - 1.0).abs() < 1e-12, "{q2:?}");
+
+        let opts = StripMeshOpts {
+            h_min: 0.05,
+            h_max: 0.5,
+            ratio: 1.4,
+            mirror_symmetric: true,
+        };
+        let ms = ShieldedStripFace::microstrip(10.0, 10.0, 1.0, 1.0, 4.4).build(&opts);
+        let (q1, q2) = (quasi_static_line(&ms, 0), quasi_static_line_p2(&ms, 0));
+        println!("P1 {q1:?}\nP2 {q2:?}");
+        assert!(q2.eps_eff > 1.0 && q2.eps_eff < 4.4, "{q2:?}");
+        assert!(
+            q2.c_eps <= q1.c_eps && q2.c_air <= q1.c_air,
+            "P1 {q1:?} vs P2 {q2:?}"
+        );
+        assert!((q1.c_eps - q2.c_eps) / q1.c_eps > 1e-6);
+        assert!((q1.c_air - q2.c_air) / q1.c_air > 1e-6);
+
+        let dir = conductor_dirichlet_p2(&ms, 0);
+        let psi = electrostatic_2d_p2(&ms.mesh, &ms.eps_r, &dir).potential;
+        assert_eq!(psi.len(), ms.mesh.n_nodes() + ms.mesh.edges().len());
+        for (p, d) in dir.iter().enumerate() {
+            if let Some(v) = d {
+                assert_eq!(psi[p], *v, "Dirichlet P2 node {p}");
+            }
+        }
+    }
+
+    #[test]
+    fn bent_sheet_leaves_dielectric_diagonal_free() {
+        let mesh = crate::analytic::waveguide::rect_tri_mesh(4, 4, 4.0, 4.0);
+        let edges = mesh.edges();
+        let sheet: Vec<_> = edges
+            .iter()
+            .map(|e| matches!(e, [6, 7] | [7, 12]))
+            .collect();
+        let conductor: Vec<_> = (0..mesh.n_nodes())
+            .map(|v| matches!(v, 6 | 7 | 12))
+            .collect();
+        let rim = HybridPecMasks::from_mesh(&mesh, None);
+        let face = StripFaceMesh {
+            eps_r: vec![1.0; mesh.n_tris()],
+            masks: HybridPecMasks::from_mesh(&mesh, Some(&sheet)),
+            shield_nodes: rim.free_node_mask.iter().map(|v| !v).collect(),
+            conductor_nodes: vec![conductor],
+            sheet_pec_edges: sheet,
+            voltage_paths: vec![],
+            xs: (0..=4).map(f64::from).collect(),
+            ys: (0..=4).map(f64::from).collect(),
+            mesh,
+        };
+        let midpoint = |edge| face.mesh.n_nodes() + edges.iter().position(|e| *e == edge).unwrap();
+        let diagonal = midpoint([6, 12]);
+        let lifted =
+            conductor_nodes_p2(&face.mesh, &face.conductor_nodes[0], &face.masks.pec_edges);
+        let driven = [6, 7, 12, midpoint([6, 7]), midpoint([7, 12])];
+        for (node, &on_sheet) in lifted.iter().enumerate() {
+            assert_eq!(on_sheet, driven.contains(&node), "node {node}");
+        }
+        let dir = conductor_dirichlet_p2(&face, 0);
+        assert_eq!(dir[diagonal], None);
+        let solution = electrostatic_2d_p2(&face.mesh, &face.eps_r, &dir);
+        assert!((solution.potential[diagonal] - 0.830250).abs() < 1e-6);
+        let line = quasi_static_line_p2(&face, 0);
+        assert!((line.c_eps - 4.640209123).abs() < 1e-8, "{line:?}");
     }
 }
