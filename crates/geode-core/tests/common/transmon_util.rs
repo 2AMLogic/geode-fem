@@ -60,15 +60,6 @@ pub fn floor_fmt(x: f64, dp: usize) -> String {
     format!("{:.dp$}", (x * p).floor() / p)
 }
 
-/// Six times the signed volume of the tetrahedron with vertices `v`.
-pub fn signed_det6(v: &[[f64; 3]; 4]) -> f64 {
-    let e1 = [v[1][0] - v[0][0], v[1][1] - v[0][1], v[1][2] - v[0][2]];
-    let e2 = [v[2][0] - v[0][0], v[2][1] - v[0][1], v[2][2] - v[0][2]];
-    let e3 = [v[3][0] - v[0][0], v[3][1] - v[0][1], v[3][2] - v[0][2]];
-    e1[0] * (e2[1] * e3[2] - e2[2] * e3[1]) - e1[1] * (e2[0] * e3[2] - e2[2] * e3[0])
-        + e1[2] * (e2[0] * e3[1] - e2[1] * e3[0])
-}
-
 /// Look up a dotted key path (`"a.b.c"`) in a TOML document, panicking with
 /// the missing segment when absent.
 pub fn tget<'a>(v: &'a toml::Value, path: &str) -> &'a toml::Value {

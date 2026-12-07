@@ -78,10 +78,6 @@
 //! passivity bound). Both are complete deliverables; the numbers are reported
 //! as measured, never fabricated or forced.
 
-#[path = "../tests/common/transmon_util.rs"]
-mod transmon_util;
-use transmon_util::signed_det6;
-
 use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
@@ -99,7 +95,7 @@ use geode_core::mesh::patch::{
     CURVED_SMOKE_BEND_RADIUS, CURVED_SMOKE_PML_THICK, FR4_MATERIALS, PHYS_UPML,
 };
 use geode_core::mesh::{PatchFixture, pec_interior_mask_from_triangles, read_patch_smoke_fixture};
-use geode_core::shape::{BoundaryMotionDof, FreeformBoundaryMorph};
+use geode_core::shape::{BoundaryMotionDof, FreeformBoundaryMorph, min_tet_volume_ratio};
 use geode_core::testing::{TestBackend, test_device as device};
 use geode_util::fixture::BackendInfo;
 use geode_util::units::omega_to_ghz_mm;
@@ -214,7 +210,6 @@ type Band = (f64, Vec<[[c64; 3]; 3]>, Vec<[[c64; 3]; 3]>, f64);
 /// the FD gate validates.
 struct Model {
     base: PatchFixture,
-    base_det6: Vec<f64>,
     morph: FreeformBoundaryMorph,
     /// Per-frequency `(ω, ε(ω), ν(ω), weight)`.
     bands: Vec<Band>,
@@ -240,15 +235,7 @@ impl Model {
     /// Smallest per-tet signed-volume ratio over the morph at `x` (the hard
     /// non-inversion guard; a negative value flags an inverted tet).
     fn min_vol_ratio(&self, x: &[f64]) -> f64 {
-        let mesh = self.moved_mesh(x);
-        let mut worst = f64::INFINITY;
-        for (t, tet) in mesh.tets.iter().enumerate() {
-            let v: [[f64; 3]; 4] = std::array::from_fn(|k| mesh.nodes[tet[k] as usize]);
-            let d0 = self.base_det6[t];
-            let ratio = if d0 != 0.0 { signed_det6(&v) / d0 } else { 1.0 };
-            worst = worst.min(ratio);
-        }
-        worst
+        min_tet_volume_ratio(&self.base.mesh, &self.moved_mesh(x))
     }
 
     fn objective_closure(&self) -> impl Fn(&[c64]) -> (f64, Vec<c64>) {
@@ -459,19 +446,9 @@ fn build_model() -> Model {
     let source = CurrentSource {
         j_tet: vec![[c64::new(0.0, 0.0); 3]; base.mesh.n_tets()],
     };
-    let base_det6: Vec<f64> = base
-        .mesh
-        .tets
-        .iter()
-        .map(|tet| {
-            let v: [[f64; 3]; 4] = std::array::from_fn(|k| base.mesh.nodes[tet[k] as usize]);
-            signed_det6(&v)
-        })
-        .collect();
 
     Model {
         base,
-        base_det6,
         morph,
         bands,
         mask,
