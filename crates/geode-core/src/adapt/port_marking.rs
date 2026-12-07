@@ -2,11 +2,12 @@
 //! faces (Epic #835 Phase 5, issue #1898).
 //!
 //! Phase 2 refines port faces compatibly (tags kept, planar faces planar),
-//! but [`super::driver`] marks on the volume estimator alone, so a port
-//! whose accuracy estimate is too coarse only raises the "refine port face
-//! to h ≤ …" warning. Phase 5 makes the estimate **drive** the refinement
-//! instead. This module is the marking step for the lossless hybrid port
-//! face, built from four pieces that already exist:
+//! but the volume estimator of [`super::driver`] does not see a port face,
+//! so before Phase 5 a port whose accuracy estimate was too coarse only
+//! raised the "refine port face to h ≤ …" warning. Phase 5 makes the
+//! estimate **drive** the refinement instead. This module is the marking
+//! step for the lossless hybrid port face, built from four pieces that
+//! already exist:
 //!
 //! 1. **Whether.** Per propagating mode, the relative `β` estimate of the
 //!    `h/2` re-solve ([`ModeAccuracy`]) decides: above the port's configured
@@ -41,9 +42,13 @@
 //! estimates mark independently and share one mark set, so a face is refined
 //! for whichever of them is over its threshold, and its feed is graded once.
 //!
-//! Not yet wired into [`super::driver`]: the union with the volume marks and
-//! the lossy twin are the remaining Phase 5 slices, and so is the CLI key for
-//! the grading depth.
+//! [`super::driver`] joins the marks to the volume marks of the level: a
+//! [`LevelSolver`](super::driver::LevelSolver) reports them through
+//! [`port_level`](super::driver::LevelSolver::port_level), the loop grades them
+//! by [`AdaptOptions::port_grading_depth`][super::driver::AdaptOptions::port_grading_depth]
+//! and unions them with the volume marks before the budget cap, and the faces
+//! with an estimate stop counting as uncovered. The lossy twin and the CLI key
+//! for the grading depth are the remaining Phase 5 slices.
 //!
 //! [`mode_local_indicator`]: crate::analytic::port_mode_accuracy::mode_local_indicator
 //! [`impedance_local_indicator`]: crate::driven::ports::impedance_local_indicator
