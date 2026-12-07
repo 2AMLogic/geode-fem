@@ -85,7 +85,7 @@ fn line_p2_on(
         &f.eps_r,
         mode,
         k0,
-        &conductor_nodes_p2(&f.mesh, &f.conductor_nodes[0]),
+        &conductor_nodes_p2(&f.mesh, &f.conductor_nodes[0], &f.masks.pec_edges),
         path,
     )
     .unwrap()
@@ -372,7 +372,8 @@ fn p2_exact_discrete_tem_on_homogeneous_faces() {
         // The midpoints are part of the conductor: the same Ampère row summed
         // over the strip's vertices alone (the p=1 node set, on the same p=2
         // field) misses part of the current.
-        let mut vertices_only = conductor_nodes_p2(&f.mesh, &f.conductor_nodes[0]);
+        let mut vertices_only =
+            conductor_nodes_p2(&f.mesh, &f.conductor_nodes[0], &f.masks.pec_edges);
         vertices_only.truncate(f.mesh.n_nodes());
         vertices_only.resize(n_dof_2d_p2_lagrange(&f.mesh), false);
         let lq_vertices = mode_line_quantities_p2(

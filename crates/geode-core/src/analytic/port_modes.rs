@@ -2396,17 +2396,18 @@ pub fn mode_line_quantities(
 }
 
 /// The P2-Lagrange node mask of a conductor for [`mode_line_quantities_p2`],
-/// from the node mask of its vertices: vertex `k` keeps `conductor_nodes[k]`,
-/// and the midpoint of an edge belongs to the conductor iff both of its
-/// endpoints do. The lifted mask is the P2 interpolant of the conductor
-/// indicator, so it is set at every P2 node **on** the conductor (the rim of
-/// a hole, both faces of a sheet, a meshed conductor volume) and clear at
-/// the midpoints of the edges that leave it.
+/// using the face's PEC edges and the selected conductor's vertices.
+/// A midpoint belongs to this conductor when its edge is PEC and both
+/// endpoints belong to this conductor.
 ///
 /// # Panics
 ///
-/// Panics unless `conductor_nodes` has one entry per mesh node.
-pub fn conductor_nodes_p2(mesh: &TriMesh, conductor_nodes: &[bool]) -> Vec<bool> {
+/// Panics if either mask has the wrong length.
+pub fn conductor_nodes_p2(
+    mesh: &TriMesh,
+    conductor_nodes: &[bool],
+    pec_edges: &[bool],
+) -> Vec<bool> {
     assert_eq!(
         conductor_nodes.len(),
         mesh.n_nodes(),
@@ -2414,8 +2415,10 @@ pub fn conductor_nodes_p2(mesh: &TriMesh, conductor_nodes: &[bool]) -> Vec<bool>
     );
     let mut out = Vec::with_capacity(n_dof_2d_p2_lagrange(mesh));
     out.extend_from_slice(conductor_nodes);
-    for [a, b] in mesh.edges() {
-        out.push(conductor_nodes[a as usize] && conductor_nodes[b as usize]);
+    let edges = mesh.edges();
+    assert_eq!(pec_edges.len(), edges.len(), "pec_edges length");
+    for ([a, b], &pec) in edges.into_iter().zip(pec_edges) {
+        out.push(pec && conductor_nodes[a as usize] && conductor_nodes[b as usize]);
     }
     out
 }
@@ -2982,6 +2985,11 @@ mod tests {
             "Q cancels over a whole edge"
         );
 
+        for path in [[mids[0], mids[1]], [mids[1], mids[0]]] {
+            let integral = nedelec2_path_integral(&mesh, &e_t, &path);
+            assert!((integral - reference(&path)).abs() < 1e-13);
+        }
+
         // Over whole edges the path sees only the Whitney DOFs: its integral
         // is the p=1 Whitney sum of the same DOFs.
         let e1: Vec<f64> = (0..n_edges).map(|e| e_t[2 * e]).collect();
@@ -2989,31 +2997,6 @@ mod tests {
         assert!(
             (a - w1).abs() <= 1e-13 * w1.abs().max(1.0),
             "p=1 vs p=2: {w1} vs {a}"
-        );
-    }
-
-    /// The conductor mask lift is the P2 interpolant of the vertex
-    /// indicator: vertices keep their flag, and an edge midpoint is on the
-    /// conductor iff both endpoints are.
-    #[test]
-    fn conductor_nodes_p2_lifts_the_vertex_mask() {
-        let mesh = jittered_mesh();
-        let n = mesh.n_nodes();
-        let vertices: Vec<bool> = (0..n).map(|k| k % 3 == 0).collect();
-        let lifted = conductor_nodes_p2(&mesh, &vertices);
-        assert_eq!(lifted.len(), n + mesh.edges().len());
-        assert_eq!(&lifted[..n], &vertices[..]);
-        for (e, &[a, b]) in mesh.edges().iter().enumerate() {
-            assert_eq!(
-                lifted[n + e],
-                vertices[a as usize] && vertices[b as usize],
-                "edge {e}"
-            );
-        }
-        assert!(
-            mesh.edges()
-                .iter()
-                .any(|&[a, b]| { vertices[a as usize] && vertices[b as usize] })
         );
     }
 }

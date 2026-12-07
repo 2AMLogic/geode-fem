@@ -719,23 +719,22 @@ pub fn quasi_static_line(face: &StripFaceMesh, k: usize) -> QuasiStaticLine {
 /// the midpoints of its edges ([`conductor_nodes_p2`]); every other such
 /// node is at 0 V.
 pub fn quasi_static_line_p2(face: &StripFaceMesh, k: usize) -> QuasiStaticLine {
-    let on_conductor = conductor_nodes_p2(&face.mesh, &face.conductor_nodes[k]);
-    let masks = face.masks.p2_masks(&face.mesh);
-    let dir: Vec<Option<f64>> = (0..on_conductor.len())
-        .map(|p| {
-            if on_conductor[p] {
-                Some(1.0)
-            } else if !masks.free_node_mask[p] {
-                Some(0.0)
-            } else {
-                None
-            }
-        })
-        .collect();
+    let dir = conductor_dirichlet_p2(face, k);
     let c_eps = electrostatic_2d_p2(&face.mesh, &face.eps_r, &dir).energy;
     let ones = vec![1.0; face.mesh.n_tris()];
     let c_air = electrostatic_2d_p2(&face.mesh, &ones, &dir).energy;
     line_from_capacitances(c_eps, c_air)
+}
+
+fn conductor_dirichlet_p2(face: &StripFaceMesh, k: usize) -> Vec<Option<f64>> {
+    let conductor = conductor_nodes_p2(&face.mesh, &face.conductor_nodes[k], &face.masks.pec_edges);
+    face.masks
+        .p2_masks(&face.mesh)
+        .free_node_mask
+        .into_iter()
+        .zip(conductor)
+        .map(|(free, driven)| (!free).then_some(f64::from(driven)))
+        .collect()
 }
 
 fn line_from_capacitances(c_eps: f64, c_air: f64) -> QuasiStaticLine {
@@ -973,19 +972,7 @@ mod tests {
         assert!((q1.c_eps - q2.c_eps) / q1.c_eps > 1e-6);
         assert!((q1.c_air - q2.c_air) / q1.c_air > 1e-6);
 
-        let masks = ms.masks.p2_masks(&ms.mesh);
-        let conductor = conductor_nodes_p2(&ms.mesh, &ms.conductor_nodes[0]);
-        let dir: Vec<Option<f64>> = (0..conductor.len())
-            .map(|p| {
-                if conductor[p] {
-                    Some(1.0)
-                } else if !masks.free_node_mask[p] {
-                    Some(0.0)
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let dir = conductor_dirichlet_p2(&ms, 0);
         let psi = electrostatic_2d_p2(&ms.mesh, &ms.eps_r, &dir).potential;
         assert_eq!(psi.len(), ms.mesh.n_nodes() + ms.mesh.edges().len());
         for (p, d) in dir.iter().enumerate() {
@@ -993,5 +980,44 @@ mod tests {
                 assert_eq!(psi[p], *v, "Dirichlet P2 node {p}");
             }
         }
+    }
+
+    #[test]
+    fn bent_sheet_leaves_dielectric_diagonal_free() {
+        let mesh = crate::analytic::waveguide::rect_tri_mesh(4, 4, 4.0, 4.0);
+        let edges = mesh.edges();
+        let sheet: Vec<_> = edges
+            .iter()
+            .map(|e| matches!(e, [6, 7] | [7, 12]))
+            .collect();
+        let conductor: Vec<_> = (0..mesh.n_nodes())
+            .map(|v| matches!(v, 6 | 7 | 12))
+            .collect();
+        let rim = HybridPecMasks::from_mesh(&mesh, None);
+        let face = StripFaceMesh {
+            eps_r: vec![1.0; mesh.n_tris()],
+            masks: HybridPecMasks::from_mesh(&mesh, Some(&sheet)),
+            shield_nodes: rim.free_node_mask.iter().map(|v| !v).collect(),
+            conductor_nodes: vec![conductor],
+            sheet_pec_edges: sheet,
+            voltage_paths: vec![],
+            xs: (0..=4).map(f64::from).collect(),
+            ys: (0..=4).map(f64::from).collect(),
+            mesh,
+        };
+        let midpoint = |edge| face.mesh.n_nodes() + edges.iter().position(|e| *e == edge).unwrap();
+        let diagonal = midpoint([6, 12]);
+        let lifted =
+            conductor_nodes_p2(&face.mesh, &face.conductor_nodes[0], &face.masks.pec_edges);
+        let driven = [6, 7, 12, midpoint([6, 7]), midpoint([7, 12])];
+        for (node, &on_sheet) in lifted.iter().enumerate() {
+            assert_eq!(on_sheet, driven.contains(&node), "node {node}");
+        }
+        let dir = conductor_dirichlet_p2(&face, 0);
+        assert_eq!(dir[diagonal], None);
+        let solution = electrostatic_2d_p2(&face.mesh, &face.eps_r, &dir);
+        assert!((solution.potential[diagonal] - 0.830250).abs() < 1e-6);
+        let line = quasi_static_line_p2(&face, 0);
+        assert!((line.c_eps - 4.640209123).abs() < 1e-8, "{line:?}");
     }
 }
