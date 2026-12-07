@@ -20,7 +20,11 @@
 //!    (#879); 5c: the port face terms are a material part of `η` and the
 //!    marking concentrates at the port; 5d: a target reached on an
 //!    INCOMPLETE estimate is not declared met; 5e: a lost eigenmode stops
-//!    the loop on the level it is lost.
+//!    the loop on the level it is lost; 5f: a port-accuracy estimate over
+//!    its threshold keeps the loop refining after the volume target is met,
+//!    and an estimated port face is no longer uncovered (#1898); 5g: the
+//!    graded port marks join the volume marks before the budget cap and
+//!    lead them.
 //! 6. **Determinism.** Two runs give bit-identical mesh sequences.
 //! 7. **Periodic.** A periodic driven problem adapts through the mirrored
 //!    refinement; the seam stays matched and the true error falls.
@@ -43,14 +47,18 @@ use geode_core::adapt::driver::AdaptError;
 use geode_core::adapt::driver::{
     AdaptIteration, AdaptOptions, AdaptReport, AdaptWarning, DrivenAdaptSpec, EigenAdaptSpec,
     FaceBc, FaceCtx, LevelContext, LevelOutcome, LevelQuantities, LevelSolver, LumpedPortSpec,
-    Marking, PeriodicSpec, StopReason, TetCtx, adapt_driven, adapt_eigen, adapt_with,
+    Marking, PeriodicSpec, PortLevel, StopReason, TetCtx, adapt_driven, adapt_eigen, adapt_with,
     bisection_mesh, dorfler_mark, space_dofs,
 };
 use geode_core::adapt::estimator::{
     BoundaryFaceKind, BoundaryKinds, ErrorEstimate, EstimateComponents, EstimatorCoverage,
     EstimatorInput, RobinBoundary, VolumeSource, estimate_hcurl,
 };
+use geode_core::adapt::port_marking::{ModeMarkInput, PortFaceOwners, PortMarks, TetAdjacency};
 use geode_core::adapt::refine::Refined;
+use geode_core::analytic::port_mode_accuracy::{
+    DEFAULT_ACCURACY_THRESHOLD, ModeAccuracy, NOMINAL_RATE,
+};
 use geode_core::assembly::hcurl_space::HcurlSpace;
 use geode_core::driven::solve::{
     DrivenSolution, IterativeSettings, SolverMode, SurfaceImpedanceModel,
@@ -1952,6 +1960,441 @@ fn golden5e_lost_mode_stops_on_the_level_it_is_lost() {
                 .any(|w| matches!(w, AdaptWarning::ModeTracking { .. }))
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Golden 5f / 5g: port-accuracy marks drive the loop (Epic #835 Phase 5,
+// issue #1898)
+// ---------------------------------------------------------------------------
+
+const WAVE_PORT_TAG: i32 = 7;
+
+/// A unit cube (`m` cells per axis) with its whole `z = 0` face tagged
+/// [`WAVE_PORT_TAG`]: one wave port face of `2 m²` triangles, whose tag
+/// carries through refinement.
+fn wave_port_cube(m: usize) -> TaggedTetMesh {
+    let mut mesh = unit_cube(m);
+    for f in mesh.mesh.boundary_faces() {
+        if f.iter()
+            .all(|&v| mesh.mesh.nodes[v as usize][2].abs() < 1e-12)
+        {
+            mesh.boundary_triangles.push(f);
+            mesh.triangle_physical_tags.push(WAVE_PORT_TAG);
+        }
+    }
+    mesh
+}
+
+/// A matched propagating mode with the relative `β` estimate `estimate`.
+fn mode_accuracy(estimate: f64) -> ModeAccuracy {
+    ModeAccuracy {
+        beta: c(1.0),
+        beta_refined: c(1.0 + estimate),
+        match_overlap: 1.0,
+        rel_change: estimate / 4.0,
+        rate: NOMINAL_RATE,
+        estimate,
+        ez_energy_fraction: 0.0,
+    }
+}
+
+/// The marks a mode with the `β` estimate `estimate` makes on the port face
+/// of `mesh`, against the port's default threshold
+/// ([`DEFAULT_ACCURACY_THRESHOLD`], 0.5 %): over it, the mode marks the bulk
+/// set of an indicator that is 1 on the triangles of the first column of
+/// cells (`x ≤ 1/3`) and 0 elsewhere, so the owners of those triangles are
+/// the marks.
+fn wave_port_marks(mesh: &TaggedTetMesh, estimate: f64) -> PortMarks {
+    let tris = mesh.triangles_with_tag(WAVE_PORT_TAG);
+    let eta: Vec<f64> = tris
+        .iter()
+        .map(|t| {
+            let first_column = t
+                .iter()
+                .all(|&v| mesh.mesh.nodes[v as usize][0] <= 1.0 / 3.0 + 1e-12);
+            f64::from(first_column)
+        })
+        .collect();
+    let owners = PortFaceOwners::new(&mesh.mesh, &tris).expect("the port face is on the mesh");
+    let accuracy = mode_accuracy(estimate);
+    let mut marks = PortMarks::new(0.5).expect("theta");
+    marks
+        .mark_face(
+            &owners,
+            DEFAULT_ACCURACY_THRESHOLD,
+            &[ModeMarkInput {
+                propagating: true,
+                accuracy: Some(&accuracy),
+                eta_t: &eta,
+            }],
+        )
+        .expect("the indicator has one entry per face triangle");
+    marks
+}
+
+/// The synthetic solver with one wave port on the tagged face: the volume
+/// estimate leaves the face uncovered (`"wave_port"`), and every level's
+/// [`LevelSolver::port_level`] reports the marks of [`wave_port_marks`] for
+/// the fixed estimate, with the face covered unless `covered` is `false`.
+struct WavePorted {
+    volume: Synthetic,
+    estimate: f64,
+    covered: bool,
+    last: Option<PortLevel>,
+    /// The volume indicator of every level, as reported to the loop.
+    indicators: Vec<Vec<f64>>,
+    /// Per refinement, the coarse tets that were cut (more than one child).
+    bisected: Vec<Vec<usize>>,
+}
+
+impl WavePorted {
+    fn new(estimate: f64, covered: bool) -> Self {
+        // A flat volume indicator (delta = 1/2) centred on the port face:
+        // its Dörfler set is a large share of the cube that overlaps the
+        // port marks without holding them, so the union deduplicates and
+        // adds.
+        let mut volume = Synthetic::new([0.5, 0.5, 0.0], 0.5);
+        volume.eta_rel = |_| 0.05;
+        Self {
+            volume,
+            estimate,
+            covered,
+            last: None,
+            indicators: Vec::new(),
+            bisected: Vec::new(),
+        }
+    }
+
+    fn run(&mut self, opts: &AdaptOptions) -> AdaptReport {
+        let bm = bisection_mesh(wave_port_cube(3), None).unwrap();
+        adapt_with(bm, opts, self).expect("adapt").0
+    }
+}
+
+impl LevelSolver for WavePorted {
+    fn order(&self) -> ElementOrder {
+        ElementOrder::P1
+    }
+
+    fn solve_level(&mut self, ctx: &LevelContext<'_>) -> Result<LevelOutcome, AdaptError> {
+        self.volume.wave_port_faces = ctx.mesh.triangles_with_tag(WAVE_PORT_TAG).len();
+        let out = self.volume.solve_level(ctx)?;
+        self.indicators.push(out.estimates[0].eta_t2.clone());
+        let marks = wave_port_marks(ctx.mesh, self.estimate);
+        self.last = Some(PortLevel {
+            marks,
+            covered: if self.covered {
+                [("wave_port", self.volume.wave_port_faces)]
+                    .into_iter()
+                    .collect()
+            } else {
+                Default::default()
+            },
+        });
+        Ok(out)
+    }
+
+    fn port_level(&mut self, _level: usize) -> Option<PortLevel> {
+        self.last.take()
+    }
+
+    fn prolong(&mut self, coarse: &TetMesh, step: &Refined) -> Result<(), AdaptError> {
+        let mut children = vec![0usize; coarse.n_tets()];
+        for &p in &step.parent_of_tet {
+            children[p] += 1;
+        }
+        let cut: Vec<usize> = (0..coarse.n_tets()).filter(|&t| children[t] > 1).collect();
+        self.bisected.push(cut);
+        self.volume.prolong(coarse, step)
+    }
+}
+
+/// Golden 5f: a port estimate over its threshold keeps the loop refining
+/// after the volume target is met, and an estimated port face is no longer
+/// uncovered.
+///
+/// Volume `eta_rel` = 0.05 against the target 0.1 on every level: without
+/// port marks the loop stops on `TargetMet` at level 0 (golden 5a). With the
+/// port's `β` estimate at 5 % against the 0.5 % threshold:
+///
+/// - budget available: levels 0, 1 and 2 are solved and the first two are
+///   refined (`MaxIterations`), none stopping on the met volume target, each
+///   recorded with `TargetMetPortAccuracy`; with the face reported covered
+///   every level is COMPLETE and no coverage warning is raised;
+/// - budget exhausted (`max_dofs` = the initial DOFs): nothing is refined
+///   and the loop stops on `MaxDofs`, the target NOT met.
+///
+/// Controls: an estimate within the threshold stops on `TargetMet` at level 0
+/// when the face is covered, and on `TargetMetIncomplete` with a warning
+/// naming `wave_port` when it is not; neither raises `TargetMetPortAccuracy`.
+/// Marks without coverage keep refining, and the warning stays.
+#[test]
+fn golden5f_port_estimates_drive_refinement_past_the_volume_target() {
+    let base = AdaptOptions {
+        target_rel_error: 0.1,
+        max_iterations: 3,
+        max_dofs: 10_000_000,
+        ..AdaptOptions::default()
+    };
+    let n0 = space_dofs(&wave_port_cube(3).mesh, ElementOrder::P1);
+
+    let mut s = WavePorted::new(0.05, true);
+    let r = s.run(&base);
+    eprintln!("golden5f over threshold, covered: {}", r.summary());
+    assert_eq!(r.stop_reason, StopReason::MaxIterations);
+    assert_eq!(r.history.len(), 3);
+    assert!(!r.target_met());
+    assert!(
+        r.history.iter().all(|h| h.eta_rel <= 0.1),
+        "the volume target is met on every level"
+    );
+    assert_eq!(s.volume.prolongs, 2, "refinements after the met target");
+    assert!(r.history[..2].iter().all(|h| h.refinement.is_some()));
+    assert!(r.history.iter().all(|h| h.coverage_complete));
+    assert!(
+        !r.warnings
+            .iter()
+            .any(|w| matches!(w, AdaptWarning::CoverageIncomplete { .. })),
+        "an estimated port face is covered"
+    );
+    let not_accepted: Vec<usize> = r
+        .warnings
+        .iter()
+        .filter_map(|w| match w {
+            AdaptWarning::TargetMetPortAccuracy { level, .. } => Some(*level),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        not_accepted,
+        vec![0, 1, 2],
+        "why the target was not accepted"
+    );
+    assert!(r.summary().contains("NOT met within 3 levels"));
+
+    let opts = AdaptOptions {
+        max_dofs: n0,
+        ..base
+    };
+    let mut s = WavePorted::new(0.05, true);
+    let r = s.run(&opts);
+    let sum = r.summary();
+    eprintln!("golden5f over threshold, budget exhausted: {sum}");
+    assert_eq!(r.stop_reason, StopReason::MaxDofs);
+    assert_eq!(r.history.len(), 1);
+    assert!(!r.target_met());
+    assert_eq!(s.volume.prolongs, 0);
+    assert!(r.last().refinement.is_none());
+    assert!(
+        sum.contains("stopped on max_dofs") && sum.contains("NOT met"),
+        "{sum}"
+    );
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| matches!(w, AdaptWarning::TargetMetPortAccuracy { level: 0, .. })),
+        "the met volume target was not accepted on the level: {sum}"
+    );
+
+    for covered in [true, false] {
+        let mut s = WavePorted::new(0.001, covered);
+        let r = s.run(&base);
+        assert!(
+            !r.warnings
+                .iter()
+                .any(|w| matches!(w, AdaptWarning::TargetMetPortAccuracy { .. })),
+            "covered = {covered}: an estimate within its threshold marks nothing"
+        );
+    }
+
+    let mut s = WavePorted::new(0.001, true);
+    let r = s.run(&base);
+    assert_eq!(r.stop_reason, StopReason::TargetMet);
+    assert_eq!(r.history.len(), 1);
+    assert!(r.target_met());
+    assert!(r.last().coverage_complete);
+    assert_eq!(s.volume.prolongs, 0);
+
+    let mut s = WavePorted::new(0.001, false);
+    let r = s.run(&base);
+    let sum = r.summary();
+    eprintln!("golden5f within threshold, not covered: {sum}");
+    assert_eq!(r.stop_reason, StopReason::TargetMetIncomplete);
+    assert!(!r.target_met());
+    assert_eq!(r.history.len(), 1);
+    assert!(!r.last().coverage_complete);
+    let uncovered: Vec<_> = r
+        .warnings
+        .iter()
+        .filter_map(|w| match w {
+            AdaptWarning::CoverageIncomplete { uncovered, .. } => Some(uncovered),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        uncovered.len(),
+        1,
+        "one coverage warning, on the final level"
+    );
+    assert_eq!(uncovered[0].get("wave_port"), Some(&18));
+    assert!(sum.contains("NOT verified"), "{sum}");
+
+    let mut s = WavePorted::new(0.05, false);
+    let r = s.run(&base);
+    assert_eq!(r.stop_reason, StopReason::MaxIterations);
+    assert_eq!(r.history.len(), 3);
+    assert!(r.history.iter().all(|h| !h.coverage_complete));
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| matches!(w, AdaptWarning::CoverageIncomplete { .. })),
+        "an unestimated port face stays uncovered"
+    );
+}
+
+/// `lead` followed by the entries of `rest` it does not hold, in order.
+fn leading_union(lead: &[usize], rest: &[usize]) -> Vec<usize> {
+    let mut out = lead.to_vec();
+    for &t in rest {
+        if !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    out
+}
+
+/// Golden 5g: the graded port marks join the volume marks before the budget
+/// cap, and lead them.
+///
+/// Volume `eta_rel` = 0.3 (target 0.1, not met) with the port estimate at
+/// 5 %: the level-0 step asks for the union of the volume Dörfler set (a
+/// flat indicator centred on the port face, so it overlaps the port marks
+/// without holding them) and the port marks graded to the configured depth
+/// (`n_port` is the graded set: the six owners at depth 0, one face layer
+/// more per depth), each tet once, and every tet of the union is cut. With
+/// the budget set to the DOFs of the port-only step, the full union does
+/// not fit: the step is capped to the port marks alone, so the cap shrinks
+/// the volume marks first.
+#[test]
+fn golden5g_port_marks_join_the_volume_marks_and_lead_them_under_the_cap() {
+    let mesh = wave_port_cube(3);
+    let theta = 0.5;
+    let marks = wave_port_marks(&mesh, 0.05);
+    assert_eq!(
+        marks.tets.len(),
+        6,
+        "the owners of the first column of cells"
+    );
+    let adjacency = TetAdjacency::new(&mesh.mesh).unwrap();
+    let port_tets: Vec<Vec<usize>> = (0..=2)
+        .map(|d| marks.graded(&adjacency, d).unwrap())
+        .collect();
+    assert!(
+        port_tets[0].len() < port_tets[1].len() && port_tets[1].len() < port_tets[2].len(),
+        "each depth adds a face layer: {:?}",
+        port_tets.iter().map(Vec::len).collect::<Vec<_>>()
+    );
+    let opts = AdaptOptions {
+        target_rel_error: 0.1,
+        max_iterations: 2,
+        max_dofs: 10_000_000,
+        ..AdaptOptions::default()
+    };
+    let mut volume_set = Vec::new();
+    for (depth, port) in port_tets.iter().enumerate() {
+        let mut s = WavePorted::new(0.05, true);
+        s.volume.eta_rel = |_| 0.3;
+        let r = s.run(&AdaptOptions {
+            port_grading_depth: depth,
+            ..opts
+        });
+        assert_eq!(
+            r.history.len(),
+            2,
+            "depth {depth}: the volume target is not met"
+        );
+        let step = r.history[0].refinement.unwrap();
+        let volume = dorfler_mark(&s.indicators[0], theta, None);
+        let expected = leading_union(port, &volume);
+        eprintln!(
+            "golden5g: depth {depth}: {} port marks, {} volume marks, {} requested, {} cut, \
+             {} -> {} DOFs",
+            port.len(),
+            volume.len(),
+            step.n_requested,
+            s.bisected[0].len(),
+            r.history[0].n_dofs,
+            step.n_dofs_after
+        );
+        assert_eq!(step.n_port, port.len(), "depth {depth}");
+        assert_eq!(step.n_requested, expected.len(), "depth {depth}");
+        assert!(!step.capped);
+        assert_eq!(step.n_marked, step.n_requested);
+        assert!(
+            expected.iter().all(|t| s.bisected[0].contains(t)),
+            "depth {depth}: a requested tet was not cut"
+        );
+        if depth == 0 {
+            volume_set = volume;
+        }
+    }
+    let expected = leading_union(&port_tets[0], &volume_set);
+    let overlap = port_tets[0].len() + volume_set.len() - expected.len();
+    assert!(
+        overlap > 0 && overlap < port_tets[0].len() && expected.len() > port_tets[0].len(),
+        "the fixture must overlap the two mark sets without either holding the other: {} port, \
+         {} volume, {} in common",
+        port_tets[0].len(),
+        volume_set.len(),
+        overlap
+    );
+
+    // The DOFs of the port-only step: the budget that fits exactly the port marks.
+    let mut s = WavePorted::new(0.05, true);
+    s.volume.eta_rel = |_| 0.0;
+    let r = s.run(&opts);
+    let step = r.history[0].refinement.unwrap();
+    assert_eq!((step.n_port, step.n_requested), (6, 6), "port marks alone");
+    let port_only_dofs = step.n_dofs_after;
+
+    let mut s = WavePorted::new(0.05, true);
+    s.volume.eta_rel = |_| 0.3;
+    let r = s.run(&AdaptOptions {
+        max_dofs: port_only_dofs,
+        ..opts
+    });
+    let step = r.history[0].refinement.unwrap();
+    eprintln!(
+        "golden5g: capped at {port_only_dofs} DOFs: {} requested, {} marked ({} port), {} cut, \
+         {} -> {} DOFs, {} trial(s); {}",
+        step.n_requested,
+        step.n_marked,
+        step.n_port,
+        s.bisected[0].len(),
+        r.history[0].n_dofs,
+        step.n_dofs_after,
+        step.budget_trials,
+        r.summary()
+    );
+    assert!(step.capped, "the full union exceeds the port-only budget");
+    assert_eq!(step.n_requested, expected.len());
+    assert!(step.n_marked >= port_tets[0].len(), "{}", step.n_marked);
+    assert!(step.n_dofs_after <= port_only_dofs);
+    assert!(
+        port_tets[0].iter().all(|t| s.bisected[0].contains(t)),
+        "a port mark was capped away: the port marks must lead the union"
+    );
+    let capped: Vec<_> = r
+        .warnings
+        .iter()
+        .filter_map(|w| match w {
+            AdaptWarning::MarkingCapped {
+                requested, used, ..
+            } => Some((*requested, *used)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(capped, vec![(expected.len(), step.n_marked)]);
 }
 
 // ---------------------------------------------------------------------------

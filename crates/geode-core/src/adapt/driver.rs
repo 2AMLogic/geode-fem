@@ -15,14 +15,16 @@
 //!    frequency or tracked mode);
 //! 4. stops if a stopping rule fires (see "Stopping" below), otherwise
 //! 5. marks tets by **Dörfler bulk marking** ([`dorfler_mark`]) on the
-//!    combined indicator and refines them through **one** [`BisectionMesh`]
-//!    whose bisection state carries over between levels (the AMP
-//!    similarity-class bound needs that, see [`crate::adapt::refine`]).
+//!    combined indicator, adds the level's **port-accuracy marks** when the
+//!    solver reports them ([`LevelSolver::port_level`]), and refines them
+//!    through **one** [`BisectionMesh`] whose bisection state carries over
+//!    between levels (the AMP similarity-class bound needs that, see
+//!    [`crate::adapt::refine`]).
 //!
 //! [`adapt_driven`] and [`adapt_eigen`] are the two built-in problems.
 //! [`adapt_with`] runs the same loop around any [`LevelSolver`], which is
 //! the extension point for solvers the built-ins do not cover (wave/hybrid
-//! ports, Phase 5's port-driven marking, Phase 4's goal-oriented weights).
+//! ports and their port-driven marking, Phase 4's goal-oriented weights).
 //!
 //! # Combined indicator
 //!
@@ -69,21 +71,52 @@
 //! error), so the transient mesh memory is about 3× one mesh. That is small
 //! next to a sparse LU of the same mesh, but it is not free.
 //!
+//! # Port-accuracy marks
+//!
+//! A [`LevelSolver`] with wave / hybrid ports reports the level's
+//! **port-accuracy marks** through [`LevelSolver::port_level`]
+//! ([`PortLevel`], Epic #835 Phase 5): the tets behind the face triangles a
+//! propagating mode or a line impedance marked for its `β` / `Z₀` estimate
+//! being over the port's threshold ([`crate::adapt::port_marking`]). The loop
+//!
+//! - grades them [`AdaptOptions::port_grading_depth`] layers along the feed
+//!   ([`PortMarks::graded`]; depth 0 keeps the owner tets alone);
+//! - unions them with the volume marks of the level **before** the budget
+//!   cap, the port marks **first**: a threshold criterion does not compete
+//!   with a ranking, so when the cap shrinks the marked set it shrinks the
+//!   Dörfler prefix and never starves the port ([`RefinementStep::n_port`]
+//!   is the graded port share of [`RefinementStep::n_requested`]). The marks
+//!   are taken as given: [`LevelOutcome::eligible`] and the UPML exclusion
+//!   apply to the volume indicator only;
+//! - keeps refining while the volume target is met but a port marks its
+//!   face: `eta_rel ≤ target` is then recorded with
+//!   [`AdaptWarning::TargetMetPortAccuracy`] and the loop continues, like on
+//!   a pre-asymptotic estimate. The stop reason is still honest: the loop
+//!   ends on [`StopReason::MaxIterations`] or [`StopReason::MaxDofs`], never
+//!   on a met target;
+//! - takes the faces the solver reports as estimated
+//!   ([`PortLevel::covered`]) out of the estimate's uncovered boundary faces,
+//!   so a port face with an estimate no longer makes the coverage
+//!   incomplete. A face **without** an estimate (no refined counterpart
+//!   matched, the refined solve failed) is not reported there and stays
+//!   uncovered, and [`StopReason::TargetMetIncomplete`] says so.
+//!
 //! # Stopping
 //!
 //! - [`StopReason::TargetMet`]: `eta_rel ≤ target_rel_error`, the
-//!   estimate is asymptotic **and** its coverage is complete. A
-//!   pre-asymptotic estimate (fewer than
+//!   estimate is asymptotic **and** its coverage is complete **and** no
+//!   port marks the level. A pre-asymptotic estimate (fewer than
 //!   [`PRE_ASYMPTOTIC_POINTS_PER_WAVELENGTH`] points per wavelength
 //!   somewhere) may underestimate the error, so the loop keeps refining and
 //!   records [`AdaptWarning::TargetMetPreAsymptotic`] instead of declaring
-//!   success.
+//!   success; a port estimate over its threshold does the same with
+//!   [`AdaptWarning::TargetMetPortAccuracy`].
 //! - [`StopReason::TargetMetIncomplete`]: the target is reached on an
 //!   asymptotic estimate whose coverage is INCOMPLETE (uncovered boundary
-//!   faces such as wave ports, or UPML tets). `eta` omits those terms, so
-//!   the target is **not** declared met ([`AdaptReport::target_met`] is
-//!   `false`). Refining further cannot complete the coverage, so the loop
-//!   stops and says so.
+//!   faces such as wave ports without an estimate, or UPML tets). `eta`
+//!   omits those terms, so the target is **not** declared met
+//!   ([`AdaptReport::target_met`] is `false`). Refining further cannot
+//!   complete the coverage, so the loop stops and says so.
 //! - [`StopReason::ModeLost`] (eigen): a tracked mode matched its
 //!   prolonged predecessor with an overlap below
 //!   [`MODE_TRACKING_MIN_OVERLAP`] on some level. The loop stops at that
@@ -91,8 +124,9 @@
 //!   (see "Eigen mode tracking").
 //! - [`StopReason::MaxIterations`]: `max_iterations` levels were solved.
 //! - [`StopReason::MaxDofs`]: the next refinement cannot fit the budget.
-//! - [`StopReason::NothingToMark`]: every eligible indicator is zero while
-//!   the target is not met (for example, all the error sits in UPML tets).
+//! - [`StopReason::NothingToMark`]: every eligible indicator is zero and no
+//!   port estimate marks a face while the target is not met (for example,
+//!   all the error sits in UPML tets).
 //!
 //! Every report carries [`AdaptReport::warnings`] (pre-asymptotic levels,
 //! incomplete estimator coverage, capped marking, ambiguous mode tracking,
@@ -146,7 +180,9 @@
 //!   `iω/Z_s(ω)` and the port drive of the frequency being estimated, so a
 //!   driven spec with PEC, natural, impedance and lumped-port faces has a
 //!   COMPLETE estimate. Wave/hybrid port faces (a custom [`LevelSolver`])
-//!   stay uncovered (Epic #835 Phase 5).
+//!   are not estimated by `eta`; a solver that reports them through
+//!   [`LevelSolver::port_level`] covers them with its port accuracy estimate
+//!   (see "Port-accuracy marks").
 //! - **p=2** runs (driven, non-periodic; lumped ports and impedance
 //!   surfaces at p=2 come from #836 Phase 1b), but the estimator's
 //!   effectivity is validated at p=1 only
@@ -156,9 +192,13 @@
 //! - **Curved boundaries are not followed** by bisection
 //!   ([`crate::adapt::refine`]): the faceting error is a floor.
 //! - **Port-accuracy-driven refinement** of wave/hybrid port faces is Epic
-//!   #835 Phase 5. Tagged port faces are refined compatibly (tags kept,
-//!   planar faces stay planar), so a [`LevelSolver`] that builds wave ports
-//!   from the tags works on every level.
+//!   #835 Phase 5: a [`LevelSolver`] reports the marks and the estimated
+//!   faces of each level through [`LevelSolver::port_level`], and the loop
+//!   joins them to the volume marks ("Port-accuracy marks"). The built-in
+//!   driven and eigen solvers have no such ports. Tagged port faces are
+//!   refined compatibly (tags kept, planar faces stay planar), so a
+//!   [`LevelSolver`] that builds wave ports from the tags works on every
+//!   level.
 
 use crate::vec3::sorted3;
 use std::collections::{BTreeMap, HashMap};
@@ -176,6 +216,7 @@ use crate::adapt::estimator::{
     estimate_hcurl,
 };
 use crate::adapt::goal::{GoalFunctional, SParamGoal};
+use crate::adapt::port_marking::{PortMarkingError, PortMarks, TetAdjacency};
 use crate::adapt::refine::{BisectionMesh, RefineError, RefineOpts, Refined, mesh_quality};
 use crate::assembly::hcurl_space::HcurlSpace;
 use crate::assembly::periodic::{PeriodicConstraint, PeriodicError};
@@ -266,6 +307,12 @@ pub struct AdaptOptions {
     pub warm_start: bool,
     /// Options of every refinement step.
     pub refine: RefineOpts,
+    /// Layers of face adjacency by which the port-accuracy marks of a level
+    /// are graded along the feed behind the port face
+    /// ([`PortMarks::graded`]; default 0, the owner tets of the marked face
+    /// triangles alone). Read only for a [`LevelSolver`] that reports port
+    /// marks ([`LevelSolver::port_level`]).
+    pub port_grading_depth: usize,
 }
 
 impl Default for AdaptOptions {
@@ -278,6 +325,7 @@ impl Default for AdaptOptions {
             exclude_upml: true,
             warm_start: false,
             refine: RefineOpts::default(),
+            port_grading_depth: 0,
         }
     }
 }
@@ -309,17 +357,20 @@ impl AdaptOptions {
 /// Why the loop stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopReason {
-    /// `eta_rel ≤ target` on an asymptotic estimate.
+    /// `eta_rel ≤ target` on an asymptotic estimate, with no port estimate
+    /// over its threshold on the level.
     TargetMet,
     /// `max_iterations` levels were solved.
     MaxIterations,
     /// The next refinement does not fit `max_dofs` after closure.
     MaxDofs,
-    /// Every eligible indicator is zero but the target is not met.
+    /// Every eligible indicator is zero and no port estimate marks a face,
+    /// but the target is not met.
     NothingToMark,
     /// `eta_rel ≤ target` on an asymptotic estimate whose coverage is
-    /// INCOMPLETE (uncovered boundary faces or UPML tets): the target is
-    /// not verified, so it is not declared met.
+    /// INCOMPLETE (uncovered boundary faces — such as a wave port without an
+    /// estimate — or UPML tets): the target is not verified, so it is not
+    /// declared met.
     TargetMetIncomplete,
     /// A tracked eigenmode was lost (overlap below
     /// [`MODE_TRACKING_MIN_OVERLAP`]); the loop stopped at that level.
@@ -360,6 +411,16 @@ pub enum AdaptWarning {
         /// Its `eta_rel`.
         eta_rel: f64,
     },
+    /// `eta_rel` reached the target, but a port-accuracy estimate of the
+    /// level is over its threshold and marked its face, so the loop kept
+    /// refining instead of declaring success (see "Port-accuracy marks" in
+    /// the [module docs](self)).
+    TargetMetPortAccuracy {
+        /// The level.
+        level: usize,
+        /// Its `eta_rel`.
+        eta_rel: f64,
+    },
     /// The final estimate omits boundary terms or UPML error (#840
     /// coverage INCOMPLETE).
     CoverageIncomplete {
@@ -368,11 +429,11 @@ pub enum AdaptWarning {
         /// UPML tets on the final level.
         upml_tets: usize,
     },
-    /// The Dörfler set was shrunk to respect the DOF budget.
+    /// The marked set was shrunk to respect the DOF budget.
     MarkingCapped {
         /// The level whose marks were capped.
         level: usize,
-        /// Tets Dörfler asked for.
+        /// Tets the marking asked for (volume marks plus port-accuracy marks).
         requested: usize,
         /// Tets actually refined.
         used: usize,
@@ -414,6 +475,12 @@ impl std::fmt::Display for AdaptWarning {
                 "level {level} reached eta_rel = {eta_rel:.3e} but is pre-asymptotic, so the \
                  target was not accepted and refinement continued"
             ),
+            Self::TargetMetPortAccuracy { level, eta_rel } => write!(
+                f,
+                "level {level} reached eta_rel = {eta_rel:.3e}, but a port-accuracy estimate is \
+                 over its threshold and marked its face, so the target was not accepted and \
+                 refinement continued"
+            ),
             Self::CoverageIncomplete {
                 uncovered,
                 upml_tets,
@@ -445,7 +512,7 @@ impl std::fmt::Display for AdaptWarning {
                 uncapped_dofs,
             } => write!(
                 f,
-                "level {level}: Dörfler asked for {requested} tets, but after the conformity \
+                "level {level}: the marking asked for {requested} tets, but after the conformity \
                  closure that would give {uncapped_dofs} DOFs (over max_dofs); refined the top \
                  {used} only"
             ),
@@ -485,7 +552,8 @@ pub struct WallTimes {
 /// The refinement step taken after a level.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RefinementStep {
-    /// Tets the marking asked for.
+    /// Tets the marking asked for: the volume marks plus the graded
+    /// port-accuracy marks of the level, each tet once.
     pub n_requested: usize,
     /// Tets actually marked (fewer if capped by the budget).
     pub n_marked: usize,
@@ -503,6 +571,9 @@ pub struct RefinementStep {
     pub capped: bool,
     /// Trial refinements run to respect the budget (1 if the full set fit).
     pub budget_trials: usize,
+    /// Tets of the requested set that came from the port-accuracy marks of
+    /// the level, graded ([`LevelSolver::port_level`]); they lead the set.
+    pub n_port: usize,
 }
 
 /// Per-frequency data of a driven level.
@@ -584,6 +655,27 @@ pub struct GoalLevelData {
     pub signed: Option<c64>,
     /// `Σ_T η_T^goal`, an unsigned magnitude for every estimator.
     pub eta_sum: f64,
+}
+
+/// The port-accuracy marks of one level, as a [`LevelSolver`] reports them
+/// through [`LevelSolver::port_level`] (Epic #835 Phase 5, issue #1898).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PortLevel {
+    /// The level's port-accuracy marks: the tets behind the face triangles
+    /// a wave / hybrid port marked for its `β` or `Z₀` estimate
+    /// ([`PortMarks`]), before grading. The loop grades them by
+    /// [`AdaptOptions::port_grading_depth`] and unions them with the volume
+    /// marks (see "Port-accuracy marks" in the [module docs](self)).
+    pub marks: PortMarks,
+    /// Boundary faces the volume estimate leaves uncovered, by kind name
+    /// and count, that the port accuracy estimates cover instead: a wave or
+    /// hybrid port face whose modes (or channels) were estimated has its
+    /// discretisation error in the port accuracy estimate, so it stops
+    /// counting against [`AdaptIteration::coverage_complete`] and in the
+    /// [`AdaptWarning::CoverageIncomplete`] record. A face without an
+    /// estimate (no refined counterpart matched, the refined solve failed)
+    /// is not listed and stays uncovered.
+    pub covered: BTreeMap<&'static str, usize>,
 }
 
 /// One level of the loop.
@@ -958,6 +1050,18 @@ pub trait LevelSolver {
         let _ = level;
         None
     }
+    /// The port-accuracy marks of the level just solved, called by the loop
+    /// right after [`LevelSolver::solve_level`]. The default has none, so a
+    /// solver without wave / hybrid ports is unaffected.
+    ///
+    /// A [`PortLevel`] with marks keeps the loop refining even once the
+    /// volume target is met (a port estimate over its threshold is not),
+    /// and its `covered` faces stop counting as uncovered; see
+    /// "Port-accuracy marks" in the [module docs](self).
+    fn port_level(&mut self, level: usize) -> Option<PortLevel> {
+        let _ = level;
+        None
+    }
 }
 
 /// What [`LevelSolver::check_level`] returns.
@@ -1076,7 +1180,9 @@ fn budget_refine(
 ///
 /// [`AdaptError::InvalidOptions`], [`AdaptError::InitialMeshOverBudget`],
 /// a refinement failure, or a level failure wrapped in
-/// [`AdaptError::AtLevel`].
+/// [`AdaptError::AtLevel`] (including a [`PortLevel`] that covers more faces
+/// than the estimates leave uncovered, names a tet that is not on the level,
+/// or cannot be graded on its mesh).
 pub fn adapt_with<S: LevelSolver>(
     mesh: BisectionMesh,
     opts: &AdaptOptions,
@@ -1110,7 +1216,7 @@ pub fn adapt_with<S: LevelSolver>(
             mesh: bm.mesh(),
             periodic_map: bm.periodic_map(),
         };
-        let out = solver.solve_level(&ctx).map_err(|e| AdaptError::AtLevel {
+        let mut out = solver.solve_level(&ctx).map_err(|e| AdaptError::AtLevel {
             level,
             n_tets,
             source: Box::new(e),
@@ -1122,6 +1228,19 @@ pub fn adapt_with<S: LevelSolver>(
                 source: Box::new(AdaptError::InvalidSpec(
                     "the level solver returned no estimate".into(),
                 )),
+            });
+        }
+
+        // Port-accuracy marks of the level: a port face with an estimate is
+        // covered by it, and no longer counts against the coverage.
+        let port = solver.port_level(level);
+        if let Some(p) = &port
+            && let Err(m) = cover_faces(&mut out.estimates, &p.covered)
+        {
+            return Err(AdaptError::AtLevel {
+                level,
+                n_tets,
+                source: Box::new(AdaptError::InvalidSpec(m)),
             });
         }
 
@@ -1231,7 +1350,16 @@ pub fn adapt_with<S: LevelSolver>(
             break;
         }
         let target_hit = eta_rel <= opts.target_rel_error;
-        if target_hit && !pre_asymptotic {
+        // A port estimate over its threshold is not a met target either: its
+        // marks keep the loop refining, like a pre-asymptotic estimate does.
+        let port_marked = port.as_ref().is_some_and(|p| !p.marks.is_empty());
+        if target_hit && pre_asymptotic {
+            warnings.push(AdaptWarning::TargetMetPreAsymptotic { level, eta_rel });
+        }
+        if target_hit && port_marked {
+            warnings.push(AdaptWarning::TargetMetPortAccuracy { level, eta_rel });
+        }
+        if target_hit && !pre_asymptotic && !port_marked {
             finish(it, &mut history);
             stop_reason = if coverage_complete {
                 StopReason::TargetMet
@@ -1240,17 +1368,26 @@ pub fn adapt_with<S: LevelSolver>(
             };
             break;
         }
-        if target_hit {
-            warnings.push(AdaptWarning::TargetMetPreAsymptotic { level, eta_rel });
-        }
         if level + 1 >= opts.max_iterations {
             finish(it, &mut history);
             stop_reason = StopReason::MaxIterations;
             break;
         }
 
-        // Mark.
+        // Mark. The port-accuracy marks, graded along the feed, lead the
+        // volume marks: under the budget cap the volume prefix gives way first.
         let t_ref = Instant::now();
+        let port_tets = graded_port_tets(
+            port.as_ref(),
+            &bm.mesh().mesh,
+            n_tets,
+            opts.port_grading_depth,
+        )
+        .map_err(|e| AdaptError::AtLevel {
+            level,
+            n_tets,
+            source: Box::new(e),
+        })?;
         let mut eligible: Vec<bool> = out.eligible.clone().unwrap_or_else(|| vec![true; n_tets]);
         if eligible.len() != n_tets {
             return Err(AdaptError::AtLevel {
@@ -1297,6 +1434,11 @@ pub fn adapt_with<S: LevelSolver>(
                 (dorfler_mark(&g.eta_t, theta, Some(&eligible)), false)
             }
         };
+        let ranked = if port_tets.is_empty() {
+            ranked
+        } else {
+            leading_union(&port_tets, &ranked, n_tets)
+        };
         if ranked.is_empty() {
             finish(it, &mut history);
             stop_reason = StopReason::NothingToMark;
@@ -1342,6 +1484,7 @@ pub fn adapt_with<S: LevelSolver>(
                     n_dofs_after: n_dofs,
                     capped: uncapped_dofs.is_some(),
                     budget_trials: trials,
+                    n_port: port_tets.len(),
                 });
                 min_dihedral = step.quality.min_dihedral_deg;
                 bm = *next;
@@ -1387,6 +1530,83 @@ fn level_coverage(estimates: &[ErrorEstimate]) -> AdaptWarning {
         uncovered,
         upml_tets,
     }
+}
+
+/// Take the faces `covered` (by kind, with a count) out of the `uncovered`
+/// boundary faces of a level's estimates: a port face with a port accuracy
+/// estimate is covered by it ([`PortLevel::covered`]).
+///
+/// # Errors
+///
+/// A message naming the kind when the estimates leave fewer faces uncovered
+/// than the port marks cover.
+fn cover_faces(
+    estimates: &mut [ErrorEstimate],
+    covered: &BTreeMap<&'static str, usize>,
+) -> Result<(), String> {
+    for est in estimates.iter_mut() {
+        for (kind, &n) in covered {
+            let left = est.coverage.uncovered.get(kind).copied().unwrap_or(0);
+            if left < n {
+                return Err(format!(
+                    "the port marks cover {n} {kind} faces, but the estimate leaves {left} \
+                     uncovered"
+                ));
+            }
+            if left == n {
+                est.coverage.uncovered.remove(kind);
+            } else {
+                est.coverage.uncovered.insert(kind, left - n);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The port marks of a level, graded `depth` layers along the feed over the
+/// face adjacency of `mesh` with `n_tets` tets: the owners of the marked
+/// face triangles at depth 0, nothing without marks.
+///
+/// # Errors
+///
+/// [`AdaptError::InvalidSpec`] for a mark that is not a tet of the level, or
+/// a mesh whose face adjacency cannot be walked ([`TetAdjacency::new`]).
+fn graded_port_tets(
+    port: Option<&PortLevel>,
+    mesh: &TetMesh,
+    n_tets: usize,
+    depth: usize,
+) -> Result<Vec<usize>, AdaptError> {
+    let Some(p) = port.filter(|p| !p.marks.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    if let Some(&t) = p.marks.tets.iter().find(|&&t| t >= n_tets) {
+        return Err(AdaptError::InvalidSpec(format!(
+            "port mark {t} is not a tet of the level ({n_tets} tets)"
+        )));
+    }
+    if depth == 0 {
+        return Ok(p.marks.tets.clone());
+    }
+    let grade = |e: PortMarkingError| {
+        AdaptError::InvalidSpec(format!("the port marks cannot be graded: {e}"))
+    };
+    let adjacency = TetAdjacency::new(mesh).map_err(grade)?;
+    p.marks.graded(&adjacency, depth).map_err(grade)
+}
+
+/// `lead` followed by the entries of `rest` it does not hold, in their
+/// order: the two mark sets of a level as one ranked list, the port marks
+/// first. Both hold each tet once; `n_tets` is the tet count they index.
+fn leading_union(lead: &[usize], rest: &[usize], n_tets: usize) -> Vec<usize> {
+    let mut in_lead = vec![false; n_tets];
+    for &t in lead {
+        in_lead[t] = true;
+    }
+    let mut out = Vec::with_capacity(lead.len() + rest.len());
+    out.extend_from_slice(lead);
+    out.extend(rest.iter().copied().filter(|&t| !in_lead[t]));
+    out
 }
 
 // ---------------------------------------------------------------------------

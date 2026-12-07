@@ -42,7 +42,8 @@
 //!   budget measured after the conformity closure, honest stopping reasons
 //!   and a per-iteration history ([`driver::adapt_driven`],
 //!   [`driver::adapt_eigen`], and [`driver::adapt_with`] for custom
-//!   solvers).
+//!   solvers). A solver's port-accuracy marks join the volume marks of a
+//!   level before the budget cap (Phase 5, issue #1898).
 //!
 //! - [`dwr`]: the dual-weighted-residual goal-oriented core (Phase 4, issue
 //!   #1266, step 1): the signed `Σ ρ_T ω_T` estimate and the labelled
@@ -66,8 +67,10 @@
 //!   exceeds the impedance threshold marks the bulk set of where that error
 //!   lives on the face; the tets behind those triangles are the marks, and
 //!   they are graded from there along the feed over the face adjacency of the
-//!   mesh ([`port_marking::TetAdjacency`]). Not yet joined to the volume
-//!   marks in [`driver`].
+//!   mesh ([`port_marking::TetAdjacency`]). [`driver`] joins them to the
+//!   volume marks of a level that a [`LevelSolver`][driver::LevelSolver]
+//!   reports through [`port_level`][driver::LevelSolver::port_level], graded
+//!   by [`AdaptOptions::port_grading_depth`][driver::AdaptOptions::port_grading_depth].
 
 pub mod driver;
 pub mod dwr;
