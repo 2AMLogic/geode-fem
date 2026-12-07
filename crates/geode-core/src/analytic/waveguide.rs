@@ -2079,6 +2079,37 @@ pub(crate) fn tri_nedelec2_dofs(
     out
 }
 
+/// For a triangle given by its **ascending** vertex triple `s`, return the
+/// global IDs of its three edges in [`TRI_LOCAL_EDGES`] order (looked up in
+/// the sorted edge table `edges`, [`TriMesh::edges`]) and its 8 global
+/// transverse p=2 DOFs in the local DOF order `[W₀, Q₀, W₁, Q₁, W₂, Q₂, I₀, I₁]`.
+///
+/// Every edge of the sorted triple already runs low to high, so the row
+/// handed to [`tri_nedelec2_dofs`] carries unit signs and the layout is
+/// [`tri_nedelec2_dofs`]'s without its orientation factors: edge `e` owns
+/// `2e` and `2e + 1`, triangle `t` owns `2·|edges| + 2t` and `2·|edges| + 2t + 1`.
+///
+/// # Panics
+///
+/// Panics if an edge of the triangle is missing from `edges`.
+pub(crate) fn sorted_tri_nedelec2_dofs(
+    s: [u32; 3],
+    edges: &[[u32; 2]],
+    tri_index: usize,
+) -> ([usize; 3], [usize; 8]) {
+    let mut edge_ids = [0usize; 3];
+    let mut row = [(0u32, 1i8); 3];
+    for (k, (a, b)) in TRI_LOCAL_EDGES.into_iter().enumerate() {
+        let e = edges
+            .binary_search(&[s[a], s[b]])
+            .expect("an edge of a triangle is in the mesh edge table");
+        edge_ids[k] = e;
+        row[k] = (e as u32, 1);
+    }
+    let dofs = tri_nedelec2_dofs(&row, tri_index, edges.len()).map(|(g, _)| g);
+    (edge_ids, dofs)
+}
+
 /// Assemble the dense global p=2 Nédélec curl-curl stiffness `K` and
 /// **ε-weighted** mass `M` for a 2-D triangle mesh.
 ///
