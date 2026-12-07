@@ -215,7 +215,7 @@
 //!   the marks. Wiring the rank-N modal termination of the spec sweeps into
 //!   the driven level solve is a separate slice. Hybrid ports are lossless
 //!   (a face tet with `Im ε ≠ 0` is rejected) and p=1, and their conductors
-//!   must be boundary faces ([`classify`] does not eliminate an interior
+//!   must be boundary faces (`classify` does not eliminate an interior
 //!   PEC sheet: a strip is carved out of the mesh, as a `geode mesh` layout
 //!   produces it). Tagged port faces are refined compatibly (tags kept,
 //!   planar faces stay planar) on every level.

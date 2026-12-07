@@ -510,8 +510,10 @@ impl PortMarks {
 
     /// Mark the hybrid port face `port` from its **own** accuracy estimates
     /// at `k₀`, on the lossless face `port` was built from `volume` (module
-    /// docs; issue #1898): the composition a [`LevelSolver`]
-    /// ([`super::driver::LevelSolver::port_level`]) runs on every level for a
+    /// docs; issue #1898): the composition a
+    /// [`LevelSolver`](super::driver::LevelSolver)
+    /// ([`LevelSolver::port_level`](super::driver::LevelSolver::port_level))
+    /// runs on every level for a
     /// port rebuilt from the level's tagged face triangles. One coarse and
     /// one uniformly refined (`h/2`) face solve:
     ///
