@@ -51,7 +51,10 @@ tree with `cargo build --release --locked`.
 ## Reproduce
 
 1. Regenerate the L3 mesh with the command in
-   [`../../geometry/README.md`](../../geometry/README.md).
+   [`../../geometry/README.md`](../../geometry/README.md). The generator also
+   rewrites tracked files beside the (gitignored) mesh, the per-level
+   `meshes/*_report.json` among them. Leave them for step 2, then restore
+   them before committing (`git status` lists them).
 2. Cut the tarball (from the repository root, after committing the harness):
 
    ```sh
@@ -65,6 +68,16 @@ tree with `cargo build --release --locked`.
    batch-runner-submit`.
 4. Collect into `results/<group id>/`: `out/` (as `s00/files/...`), `run.json`,
    `status.json` and `harness.log`.
+
+With a regenerated mesh the generator report is a third input to the tarball:
+`stage.py` copies its node and triangle counts into `payload/source.json`, so
+the source sha256 in `run.json` identifies the two commits, `driver.py`, the
+mesh bytes and that report. The same mesh beside the committed report gives
+`d50619de…` instead, for a tarball that differs in those two numbers only (the
+driver reads `file` and `sha256` from the record). Restaged on 2026-12-07 from
+`5b484c21`, `135b57e7`, this mesh and a report carrying the recorded counts
+(139,300 nodes, 275,800 triangles), `source.tar.gz` hashes to `f6bb4a4c…`
+again, the `source_tarball` in `run.json`.
 
 For a local check of the driver without the fleet, run it from a checkout
 with the payload from step 2:

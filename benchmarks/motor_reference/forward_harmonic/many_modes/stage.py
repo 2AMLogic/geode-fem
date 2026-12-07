@@ -21,10 +21,12 @@ with three additions the commit cannot carry:
 The job never clones anything (infra/aws/repo-script-batch.md in 2am), so the
 driver, `driver.py` beside this script, travels in the tarball too.
 
-The bytes are a pure function of the two commits, the mesh and this directory's
-driver.py: `git archive` orders and stamps each tree, the added entries take
-the commit's time, and the gzip headers carry no name or time. Two stagings
-hash the same, so the source sha256 in run.json identifies a submission.
+The bytes are a pure function of the two commits, the mesh, the generator
+report beside it (with a mesh that is not the pinned one, its node and
+triangle counts go into source.json) and this directory's driver.py: `git
+archive` orders and stamps each tree, the added entries take the commit's
+time, and the gzip headers carry no name or time. Two stagings hash the same,
+so the source sha256 in run.json identifies a submission.
 
 A mesh whose sha256 is the one pinned in the committed L3 report is taken as
 is. gmsh does not reproduce that pin on every platform (the committed reports
