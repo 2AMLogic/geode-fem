@@ -30,10 +30,15 @@ use serde_json::{Value, json};
 #[path = "support/cli.rs"]
 mod cli_support;
 use cli_support::{geode, manifest_dir};
+use scratch_support::Scratch;
 #[path = "support/msh.rs"]
 mod msh;
+#[path = "support/scratch.rs"]
+mod scratch_support;
 #[path = "support/slab_guide.rs"]
 mod slab_guide;
+#[path = "support/two_port_box.rs"]
+mod two_port_box;
 
 fn stdout_json(out: &Output) -> Value {
     serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
@@ -43,14 +48,6 @@ fn stdout_json(out: &Output) -> Value {
             String::from_utf8_lossy(&out.stderr)
         )
     })
-}
-
-/// Fresh scratch dir for one test.
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("schema-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
 }
 
 const KINDS: [&str; 3] = ["spec", "report", "layout"];
@@ -131,7 +128,7 @@ fn committed_schemas_match_generated() {
 
 #[test]
 fn schema_output_flag_writes_the_same_document() {
-    let dir = scratch("output-flag");
+    let dir = Scratch::new("geode-schema-", "output-flag");
     let path = dir.join("spec.schema.json");
     let out = geode(&["schema", "spec", "-o", path.to_str().unwrap()]);
     assert!(out.status.success());
@@ -280,13 +277,13 @@ fn check_code(dir: &Path, name: &str, spec: &Value) -> Option<String> {
 #[test]
 fn schema_rejects_what_serde_rejects() {
     let spec_schema = validator("spec");
-    let dir = scratch("serde-parity");
+    let dir = Scratch::new("geode-schema-", "serde-parity");
     let base = base_spec();
     assert!(spec_schema.is_valid(&base));
     assert_eq!(check_code(&dir, "base", &base), None);
 
     type Edit = fn(&mut Value);
-    let cases: [(&str, Edit, &str); 7] = [
+    let cases: [(&str, Edit, &str); 8] = [
         (
             "unknown_top_level_key",
             |v| v["mesh_path"] = json!("x"),
@@ -323,6 +320,11 @@ fn schema_rejects_what_serde_rejects() {
             "schema_version_2",
             |v| v["schema_version"] = json!(2),
             "schema_version",
+        ),
+        (
+            "s_param_wrong_length",
+            |v| v["adaptive_mesh"] = json!({"target_error": 0.1, "goal": {"s_param": [0, 1, 2]}}),
+            "spec_parse",
         ),
     ];
     for (name, edit, code) in cases {
@@ -451,7 +453,7 @@ fn check_reports_of_every_spec_fixture_validate() {
 
 #[test]
 fn static_reports_validate() {
-    let dir = scratch("static");
+    let dir = Scratch::new("geode-schema-", "static");
     for spec in [
         "capacitance_coax_smoke.json",
         "capacitance_triax_smoke.toml",
@@ -480,11 +482,48 @@ fn extract_report_validates() {
     run_and_validate(&["extract", &fixture("patch_extract_smoke.json")]);
 }
 
+/// The `adaptive_mesh` S-parameter goal (Epic #835 Phase 4, issue #1897):
+/// the spec schema admits `goal = {"s_param": [i, j]}`, and the report of
+/// the run it steers — whose history carries the additive
+/// `goal_value_complex` and `estimator` — validates against the committed
+/// report schema, as does the energy history that omits both.
+#[test]
+fn adaptive_s_param_goal_report_validates() {
+    let dir = Scratch::new("geode-schema-", "adaptive-s-param");
+    let mesh = two_port_box::write(&dir);
+    let frequencies = json!({"unit": "ghz", "values": [4.0]});
+    let spec = two_port_box::spec(
+        &mesh,
+        frequencies.clone(),
+        Some(json!({"target_error": 0.01, "max_iterations": 1, "goal": {"s_param": [1, 0]}})),
+    );
+    assert!(validator("spec").is_valid(&spec));
+    let v = run_and_validate(&["driven", &write_spec(&dir, "s-param", &spec)]);
+    let hist = v["adaptive_mesh"]["history"].as_array().unwrap();
+    assert_eq!(hist.len(), 1, "{hist:#?}");
+    assert_eq!(
+        hist[0]["goal_value_complex"].as_array().map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(hist[0]["estimator"], "dwr-p2");
+
+    let spec = two_port_box::spec(
+        &mesh,
+        frequencies,
+        Some(json!({"target_error": 0.01, "max_iterations": 1})),
+    );
+    let v = run_and_validate(&["driven", &write_spec(&dir, "energy", &spec)]);
+    let hist = v["adaptive_mesh"]["history"].as_array().unwrap();
+    assert_eq!(hist.len(), 1, "{hist:#?}");
+    assert!(hist[0].get("goal_value_complex").is_none(), "{hist:#?}");
+    assert!(hist[0].get("estimator").is_none(), "{hist:#?}");
+}
+
 #[test]
 fn driven_report_validates() {
     // One frequency of the smoke spiral keeps this cheap; `--touchstone`
     // exercises the optional `touchstone_file`.
-    let dir = scratch("driven");
+    let dir = Scratch::new("geode-schema-", "driven");
     let mut spec = base_spec();
     spec["frequencies"] = json!({"unit": "ghz", "values": [5.0]});
     let path = dir.join("spec.json");
@@ -528,7 +567,7 @@ fn two_layer_spec(extra: Value) -> Value {
 
 #[test]
 fn conduction_and_eqs_reports_validate() {
-    let dir = scratch("conduction-eqs");
+    let dir = Scratch::new("geode-schema-", "conduction-eqs");
     let spec = two_layer_spec(json!({
         "materials": [
             {"physical_group": "layer1", "conductivity_s_m": 5.8e7},
@@ -549,7 +588,7 @@ fn conduction_and_eqs_reports_validate() {
 
 #[test]
 fn thermal_and_self_heating_reports_validate() {
-    let dir = scratch("thermal");
+    let dir = Scratch::new("geode-schema-", "thermal");
     let fixed = json!([
         {"surface": "a", "temperature_k": 300.0},
         {"surface": "b", "temperature_k": 300.0}
@@ -595,7 +634,7 @@ fn thermal_and_self_heating_reports_validate() {
 fn optimize_report_validates() {
     // The slab-guide design loop at two iterations (the spec of
     // `optimize_loop.rs`): the report's `kind` pins the `optimize` branch.
-    let dir = scratch("optimize");
+    let dir = Scratch::new("geode-schema-", "optimize");
     let spec = slab_guide::optimize_spec_value(&dir, |_| {});
     let path = dir.join("spec.json");
     std::fs::write(&path, serde_json::to_string(&spec).unwrap()).unwrap();
@@ -611,7 +650,7 @@ fn optimize_report_validates() {
 
 #[test]
 fn error_reports_validate() {
-    let dir = scratch("errors");
+    let dir = Scratch::new("geode-schema-", "errors");
     // Spec error (missing file) and a wrong-subcommand error.
     let out = geode(&["check", dir.join("missing.json").to_str().unwrap()]);
     assert!(!out.status.success());

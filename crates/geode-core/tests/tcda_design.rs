@@ -25,6 +25,15 @@
 //!    at three of its fifty points, including the recorded worst one,
 //!    within the same 0.05 dB. The record is read, never restated here, so
 //!    the pin cannot drift from the number the README quotes.
+//! 6. **The p=2 re-solve of that design (#1581).** Without a solve: the
+//!    cell follows the element order through the mask, the feed edge's
+//!    Whitney DOF and the assembly; the committed p=2 journal is a sweep of
+//!    the recorded design on the recorded grid; the p=2 record's tables,
+//!    shift and gate follow from that journal and the p=1 record; and the
+//!    headline numbers are restated in one place, so a re-solve that moves
+//!    them fails a test instead of only rewriting the record. The solve
+//!    itself is a separate `#[ignore]`d pin: one p=2 factorization of this
+//!    mesh takes about 130 s and 25 GB of RAM at peak.
 //!
 //! The direct solves are release-only, like `tcda_baseline.rs`.
 
@@ -39,16 +48,22 @@ use std::f64::consts::PI;
 
 use faer::c64;
 
+use geode_core::assembly::hcurl_space::HcurlSpace;
 use geode_core::driven::floquet_sensitivity::{
     FloquetDesign, FloquetGeometry, FloquetSensitivityError, FloquetSensitivityOptions,
     floquet_edge_gamma_vjp,
 };
 use geode_core::driven::s_sensitivity::{MaterialDesign, SParam, ShapeDesign};
+use geode_core::elements::ElementOrder;
 use geode_core::shape::floquet_element::{ElementGeometry, FloquetElementParam, StackLayer};
 use geode_optimize::{Bounds, MinMaxPoints, Mma, MmaOptions, Objective, Optimizer, StopCriteria};
 
-use tcda_baseline::{RECORDED as P, ScanGrid, Z_REF, build_cell_scaled};
-use tcda_design::{ConstrainedEpigraph, MM_PER_UNIT, ParamSpec, ScanPoint, TcdaDesign};
+use tcda_baseline::{
+    RECORDED as P, ScanGrid, Z_REF, build_cell_scaled, build_parts, build_parts_ordered,
+};
+use tcda_design::{
+    ConstrainedEpigraph, MM_PER_UNIT, ParamSpec, ScanPoint, TcdaDesign, grid_points,
+};
 
 /// Recorded `|Γ|` (dB) at the sub-grid points, `(ω/π, θ°, φ°, dB)`: the
 /// same three points `tcda_baseline.rs` asserts.
@@ -617,7 +632,7 @@ fn design_record() -> toml::Value {
 fn num(v: &toml::Value, key: &str) -> f64 {
     v.get(key)
         .and_then(|x| x.as_float().or_else(|| x.as_integer().map(|i| i as f64)))
-        .unwrap_or_else(|| panic!("{key} is not a number in the #1579 run record"))
+        .unwrap_or_else(|| panic!("{key} is not a number in the record"))
 }
 
 fn rec_f64(doc: &toml::Value, table: &str, key: &str) -> f64 {
@@ -776,5 +791,539 @@ fn the_recorded_design_run_reproduces_its_worst_case() {
     assert_eq!(
         stated, expect,
         "the recorded verdict must follow from the recorded improvement of {improvement:.2} dB"
+    );
+}
+// ------------------------------------------------- 6. #1581 p=2 re-solve
+
+/// A Design A benchmark file, parsed.
+fn benchmark_toml(file: &str) -> toml::Value {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../benchmarks/tcda_design")
+        .join(file);
+    let raw = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("reading the #1581 file {}: {e}", path.display()));
+    toml::from_str(&raw)
+        .unwrap_or_else(|e| panic!("the #1581 file {} is not valid TOML: {e}", path.display()))
+}
+
+/// The committed per-point journal of the p=2 forward re-solve
+/// (`benchmarks/tcda_design/results_p2.points.toml`): what
+/// `TCDA_DESIGN_FORWARD_FROM=… TCDA_DESIGN_ORDER=2` on the example appends
+/// as each point is solved.
+fn p2_journal() -> toml::Value {
+    benchmark_toml("results_p2.points.toml")
+}
+
+/// The committed p=2 record (`benchmarks/tcda_design/results_p2.toml`),
+/// written by that run once every point of the journal is there.
+fn p2_record() -> toml::Value {
+    benchmark_toml("results_p2.toml")
+}
+
+/// A float array field of a record, at `path`.
+fn float_list(doc: &toml::Value, path: &[&str]) -> Vec<f64> {
+    let mut v = doc;
+    for key in path {
+        v = &v[*key];
+    }
+    v.as_array()
+        .unwrap_or_else(|| panic!("{} is not an array", path.join(".")))
+        .iter()
+        .map(|x| {
+            x.as_float()
+                .or_else(|| x.as_integer().map(|i| i as f64))
+                .unwrap_or_else(|| panic!("{} holds a non-number", path.join(".")))
+        })
+        .collect()
+}
+
+/// The Phase-4 grid the Design A records tabulate, in the order
+/// `tcda_baseline::max_gamma_active` walks it (`ω` outer, `φ` fastest).
+fn phase4_points() -> Vec<ScanPoint> {
+    grid_points(&ScanGrid::phase4(PI, 0.2, 5))
+}
+
+/// The journal's `Γ_active` per grid index (`None`: not journaled). Each
+/// entry must sit on the Phase-4 grid at its own index, once.
+fn journal_gamma(doc: &toml::Value) -> Vec<Option<c64>> {
+    let grid = phase4_points();
+    let mut out = vec![None; grid.len()];
+    for entry in doc["points"]
+        .as_array()
+        .expect("the journal's [[points]] entries")
+    {
+        let k = entry["index"].as_integer().expect("a point index") as usize;
+        let at = grid
+            .get(k)
+            .unwrap_or_else(|| panic!("journal point index {k} is off the grid"));
+        assert!(out[k].is_none(), "grid point {k} is journaled twice");
+        for (key, want) in [
+            ("omega_over_pi", at.omega / PI),
+            ("theta_deg", at.theta.to_degrees()),
+            ("phi_deg", at.phi.to_degrees()),
+        ] {
+            assert!(
+                (num(entry, key) - want).abs() < 1e-9,
+                "journal point {k}: {key} = {}, grid point {k} has {want}",
+                num(entry, key)
+            );
+        }
+        out[k] = Some(c64::new(num(entry, "gamma_re"), num(entry, "gamma_im")));
+    }
+    out
+}
+
+/// The cell's H(curl) space follows the element order it is built for, at
+/// every layer the p=2 re-solve goes through: the parts, the mask, the feed
+/// edge's Whitney DOF and the assembled cell. No factorization — one p=2
+/// factorization of this mesh is minutes, which is the `#[ignore]`d pin
+/// below.
+#[test]
+fn the_benchmark_cell_follows_the_element_order_without_a_solve() {
+    let p1 = build_parts(&P, MM_PER_UNIT);
+    let p2 = build_parts_ordered(&P, MM_PER_UNIT, ElementOrder::P2);
+    let space1 = HcurlSpace::build(&p1.mesh, ElementOrder::P1);
+    let space2 = HcurlSpace::build(&p2.mesh, ElementOrder::P2);
+
+    // The mask is the space's: `n_edges` at p=1, `2·n_edges + 2·n_faces`
+    // at p=2.
+    assert_eq!(p1.order, ElementOrder::P1);
+    assert_eq!(p2.order, ElementOrder::P2);
+    assert_eq!(p1.mask.len(), space1.n_dofs());
+    assert_eq!(p2.mask.len(), space2.n_dofs());
+    assert_eq!(p2.mask.len(), 2 * space2.n_edges() + 2 * space2.n_faces());
+    assert!(
+        p2.mask.len() > 4 * p1.mask.len(),
+        "p=2 is the larger space: {} DOFs vs {}",
+        p2.mask.len(),
+        p1.mask.len()
+    );
+
+    // The order changes the space and nothing else: same mesh, same feed
+    // edge (a mesh edge index), same materials, same aperture.
+    assert_eq!(p1.feed_edge, p2.feed_edge);
+    assert_eq!(p1.mesh.nodes, p2.mesh.nodes);
+    assert_eq!(p1.eps, p2.eps);
+    assert_eq!(p1.aperture, p2.aperture);
+
+    // The feed's Whitney DOF is the edge's first DOF at both orders and is
+    // free at both. At p=2 an edge index is no longer a DOF index, so the
+    // p=1 check `mask[edge]` would read a different DOF.
+    let [w1] = space1.edge_dofs(p1.feed_edge) else {
+        panic!("one DOF per edge at p=1")
+    };
+    let w1 = *w1 as usize;
+    assert_eq!(w1, p1.feed_edge);
+    assert!(p1.mask[w1]);
+    let [w2, q2] = space2.edge_dofs(p2.feed_edge) else {
+        panic!("a (W, Q) pair per edge at p=2")
+    };
+    let (w2, q2) = (*w2 as usize, *q2 as usize);
+    assert_ne!(w2, p2.feed_edge);
+    assert!(p2.mask[w2], "the gap edge's Whitney DOF must be free");
+    assert!(p2.mask[q2], "the gap edge's second DOF must be free");
+
+    // Every p=2 edge and face is kept or eliminated as a whole, and an
+    // edge's state is its state at p=1.
+    for (e, kept_at_p1) in p1.mask.iter().enumerate() {
+        let d = space2.edge_dofs(e);
+        assert_eq!(
+            p2.mask[d[0] as usize], p2.mask[d[1] as usize],
+            "edge {e} is half eliminated"
+        );
+        assert_eq!(
+            *kept_at_p1, p2.mask[d[0] as usize],
+            "edge {e} changed its PEC state between p=1 and p=2"
+        );
+    }
+    for f in 0..space2.n_faces() {
+        let d = space2.face_dofs(f);
+        assert_eq!(
+            p2.mask[d[0] as usize], p2.mask[d[1] as usize],
+            "face {f} is half eliminated"
+        );
+    }
+    let eliminated = |m: &[bool]| m.iter().filter(|&&kept| !kept).count();
+    assert!(eliminated(&p1.mask) > 0, "the ground plane is PEC");
+    assert!(eliminated(&p2.mask) > eliminated(&p1.mask));
+
+    // The driver passes the order through, and stays at p=1 by default.
+    let grid = ScanGrid {
+        omegas: vec![PI],
+        thetas: vec![0.0],
+        phis: vec![0.0],
+    };
+    let d1 = TcdaDesign::new(&P, MM_PER_UNIT, ParamSpec::default(), Z_REF, &grid).unwrap();
+    let d2 = TcdaDesign::new_at_order(
+        &P,
+        MM_PER_UNIT,
+        ParamSpec::default(),
+        Z_REF,
+        &grid,
+        ElementOrder::P2,
+    )
+    .unwrap();
+    assert_eq!(d1.order(), ElementOrder::P1);
+    assert_eq!(d2.order(), ElementOrder::P2);
+    assert_eq!(d1.parts().mask.len(), p1.mask.len());
+    assert_eq!(d2.parts().mask.len(), p2.mask.len());
+
+    // The recorded #1579 design assembles at p=2: the mask has the space's
+    // length, its (W, Q) and (φ0, φ1) pairs agree, and the periodic
+    // constraint accepts it. Assembly, no factorization.
+    let doc = design_record();
+    let theta = float_list(&doc, &["run", "final_theta_mm"]);
+    let mut d = TcdaDesign::new_at_order(
+        &P,
+        MM_PER_UNIT,
+        ParamSpec {
+            layers: Vec::new(),
+            n_edge: doc["design"]["n_edge"]
+                .as_integer()
+                .expect("[design].n_edge") as usize,
+            n_samples: 4,
+            beta: 20.0,
+        },
+        Z_REF,
+        &grid,
+        ElementOrder::P2,
+    )
+    .unwrap();
+    let (cell, _, _) = d
+        .assemble(&theta)
+        .expect("the recorded design assembles at p=2");
+    assert_eq!(cell.factorization_count(), 0);
+    assert_eq!(cell.n_ports(), 1, "the aperture is the only Floquet port");
+}
+
+/// The committed p=2 points are a sweep of the recorded design on the
+/// recorded grid: the journal names the p=1 record, carries its design
+/// vector and grid, and every point sits on that grid at its own index, is
+/// passive, and appears once. No solve.
+#[test]
+fn the_recorded_p2_points_belong_to_the_recorded_design_and_grid() {
+    let doc = p2_journal();
+    let p1 = design_record();
+
+    assert_eq!(
+        doc["meta"]["source_record"].as_str(),
+        Some("benchmarks/tcda_design/results.toml")
+    );
+    assert_eq!(doc["meta"]["order"].as_integer(), Some(2));
+    let grid = phase4_points();
+    assert_eq!(num(&doc["meta"], "n_points") as usize, grid.len());
+    assert_eq!(
+        float_list(&doc, &["design", "final_theta_mm"]),
+        float_list(&p1, &["run", "final_theta_mm"]),
+        "the journal must re-solve the p=1 record's design vector"
+    );
+
+    // The journal's grid is the p=1 record's, and that is the Phase-4 grid
+    // `phase4_points` walks.
+    let phase4 = ScanGrid::phase4(PI, 0.2, 5);
+    let axes: [(&str, Vec<f64>); 3] = [
+        (
+            "omega_over_pi",
+            phase4.omegas.iter().map(|w| w / PI).collect(),
+        ),
+        (
+            "theta_deg",
+            phase4.thetas.iter().map(|t| t.to_degrees()).collect(),
+        ),
+        (
+            "phi_deg",
+            phase4.phis.iter().map(|p| p.to_degrees()).collect(),
+        ),
+    ];
+    for (key, want) in axes {
+        let journal = float_list(&doc, &["grid", key]);
+        let record = float_list(&p1, &["grid", key]);
+        assert_eq!(journal.len(), record.len(), "[grid].{key}");
+        for (g, w) in journal.iter().zip(&record) {
+            assert!((g - w).abs() < 1e-9, "[grid].{key}: {g} vs {w}");
+        }
+        for (p, w) in record.iter().zip(&want) {
+            assert!(
+                (p - w).abs() < 1e-9,
+                "the p=1 record's [grid].{key} is not the Phase-4 grid: {p} vs {w}"
+            );
+        }
+    }
+
+    let gamma = journal_gamma(&doc);
+    assert!(
+        gamma.iter().any(Option::is_some),
+        "the journal has no solved point"
+    );
+    for (k, g) in gamma.iter().enumerate() {
+        if let Some(g) = g {
+            assert!(
+                g.norm() <= 1.0 + tcda_baseline::PASSIVITY_TOL,
+                "journal point {k} is not passive: |Γ| = {}",
+                g.norm()
+            );
+        }
+    }
+}
+
+/// A record's two 5×5 tables, `(ω/π ascending, θ ascending)` per plane.
+fn plane_tables(doc: &toml::Value) -> [Vec<Vec<f64>>; 2] {
+    ["table_e_plane_db", "table_h_plane_db"].map(|plane| {
+        doc["run"][plane]
+            .as_array()
+            .unwrap_or_else(|| panic!("[run].{plane}"))
+            .iter()
+            .map(|row| {
+                row.as_array()
+                    .expect("a table row")
+                    .iter()
+                    .map(|v| v.as_float().expect("a table cell"))
+                    .collect()
+            })
+            .collect()
+    })
+}
+
+/// The grid index of the table cell `(ω/π row, θ column, plane)`.
+fn table_index(row: usize, col: usize, plane: usize) -> usize {
+    (row * 5 + col) * 2 + plane
+}
+
+/// The committed p=2 record claims only what its sources imply: its tables
+/// are the journal's points, its headline is the maximum of those tables,
+/// and `[shift]` / `[gate]` follow from it and the p=1 record. No solve —
+/// the solves are the journal's, pinned by the test above.
+#[test]
+fn the_recorded_p2_shift_follows_from_the_records_and_the_journal() {
+    let p2 = p2_record();
+    let p1 = design_record();
+    let gamma = journal_gamma(&p2_journal());
+    assert!(
+        gamma.iter().all(Option::is_some),
+        "the p=2 record exists, so every grid point must be journaled"
+    );
+    assert_eq!(p2["design"]["order"].as_integer(), Some(2));
+    assert_eq!(num(&p2["grid"], "n_points"), 50.0);
+    assert_eq!(
+        p2["meta"]["points_journal"].as_str(),
+        Some("results_p2.points.toml")
+    );
+    assert_eq!(
+        float_list(&p2, &["run", "final_theta_mm"]),
+        float_list(&p1, &["run", "final_theta_mm"]),
+        "the p=2 record re-solves the p=1 design vector"
+    );
+
+    let [e2, h2] = plane_tables(&p2);
+    let [e1, h1] = plane_tables(&p1);
+    let round_db = 0.005;
+    let round_2 = 0.015;
+
+    // Every table cell is its journal point's `20·log10|Γ|`, to the cell's
+    // two decimals.
+    for (plane, table) in [&e2, &h2].iter().enumerate() {
+        assert_eq!(table.len(), 5);
+        for (row, cells) in table.iter().enumerate() {
+            assert_eq!(cells.len(), 5);
+            for (col, &cell) in cells.iter().enumerate() {
+                let g = gamma[table_index(row, col, plane)].expect("journaled");
+                let db = 20.0 * g.norm().log10();
+                assert!(
+                    (db - cell).abs() <= round_db + 1e-9,
+                    "{plane}/{row}/{col}: {db:.4} dB vs recorded {cell}"
+                );
+            }
+        }
+    }
+
+    // The headline is the worst cell, where the record says it is, and so
+    // are the two plane worst cases.
+    let worst_db = rec_f64(&p2, "run", "final_worst_db");
+    let max_of = |t: &[Vec<f64>]| t.iter().flatten().fold(f64::MIN, |m, &v| m.max(v));
+    assert!((max_of(&e2).max(max_of(&h2)) - worst_db).abs() < 1e-9);
+    assert!((rec_f64(&p2, "run", "worst_e_plane_db") - max_of(&e2)).abs() < 1e-9);
+    assert!((rec_f64(&p2, "run", "worst_h_plane_db") - max_of(&h2)).abs() < 1e-9);
+    let worst_point = |doc: &toml::Value| {
+        let wp = &doc["run"]["final_worst_point"];
+        (
+            num(wp, "omega_over_pi"),
+            num(wp, "theta_deg"),
+            num(wp, "phi_deg"),
+        )
+    };
+    let (w, th, ph) = worst_point(&p2);
+    assert!((recorded_db(&p2, w, th, ph) - worst_db).abs() < 1e-9);
+
+    // Passive at every point.
+    let max_abs = gamma.iter().flatten().fold(0.0_f64, |m, g| m.max(g.norm()));
+    assert!(
+        max_abs <= 1.0 + tcda_baseline::PASSIVITY_TOL,
+        "|Γ| = {max_abs}"
+    );
+    assert_eq!(p2["run"]["passive"].as_bool(), Some(true));
+    assert!((rec_f64(&p2, "run", "max_abs_gamma") - max_abs).abs() < 1e-6);
+
+    // The shift: worst against worst, and the largest per-point change.
+    let p1_worst = rec_f64(&p1, "run", "final_worst_db");
+    assert!((rec_f64(&p2, "shift", "p1_worst_db") - p1_worst).abs() < 1e-9);
+    assert!(
+        (rec_f64(&p2, "shift", "worst_db") - (worst_db - p1_worst)).abs() <= round_2,
+        "[shift].worst_db is not p=2 worst minus p=1 worst"
+    );
+    let same_point = {
+        let (w1, th1, ph1) = worst_point(&p1);
+        (w - w1).abs() < 1e-9 && (th - th1).abs() < 1e-9 && (ph - ph1).abs() < 1e-9
+    };
+    assert_eq!(
+        p2["shift"]["worst_point_moved"].as_bool(),
+        Some(!same_point),
+        "[shift].worst_point_moved must follow from the two records' worst points"
+    );
+    let mut max_change = (0.0_f64, 0usize);
+    for plane in 0..2 {
+        for row in 0..5 {
+            for col in 0..5 {
+                let k = table_index(row, col, plane);
+                let t1 = if plane == 0 { &e1 } else { &h1 };
+                let db2 = 20.0 * gamma[k].unwrap().norm().log10();
+                let change = (db2 - t1[row][col]).abs();
+                if change > max_change.0 {
+                    max_change = (change, k);
+                }
+            }
+        }
+    }
+    assert!(
+        (rec_f64(&p2, "shift", "max_abs_db") - max_change.0).abs() <= round_db,
+        "[shift].max_abs_db is not the largest per-point change"
+    );
+    let mp = &p2["shift"]["max_abs_point"];
+    for (key, want) in [
+        ("omega_over_pi", phase4_points()[max_change.1].omega / PI),
+        (
+            "theta_deg",
+            phase4_points()[max_change.1].theta.to_degrees(),
+        ),
+        ("phi_deg", phase4_points()[max_change.1].phi.to_degrees()),
+    ] {
+        assert!(
+            (num(mp, key) - want).abs() < 1e-9,
+            "[shift].max_abs_point.{key}: {} vs {want}",
+            num(mp, key)
+        );
+    }
+
+    // The gate is the recorded one, and the verdict follows from the number.
+    let floor = rec_f64(&p2, "gate", "kill_floor_db");
+    assert_eq!(floor, -4.50);
+    assert_eq!(p2["gate"]["passes"].as_bool(), Some(worst_db <= floor));
+    assert!((rec_f64(&p2, "gate", "worst_db") - worst_db).abs() < 1e-9);
+}
+
+/// The #1581 headline, restated: the recorded design reads -3.86 dB at p=2
+/// where it read -6.27 dB at p=1, the worst point moves from the H-plane
+/// band bottom to the E-plane band top, and the design misses the -4.50 dB
+/// floor. The tests above only check that the record agrees with itself,
+/// so these are written out here on purpose.
+#[test]
+fn the_recorded_p2_worst_case_and_shift_are_the_recorded_numbers() {
+    let p2 = p2_record();
+    let p1 = design_record();
+    let worst_point = |doc: &toml::Value| {
+        let wp = &doc["run"]["final_worst_point"];
+        (
+            num(wp, "omega_over_pi"),
+            num(wp, "theta_deg"),
+            num(wp, "phi_deg"),
+        )
+    };
+
+    assert_eq!(rec_f64(&p2, "run", "final_worst_db"), -3.86);
+    assert_eq!(worst_point(&p2), (1.1, 60.0, 0.0));
+    assert_eq!(rec_f64(&p2, "run", "worst_e_plane_db"), -3.86);
+    assert_eq!(rec_f64(&p2, "run", "worst_h_plane_db"), -8.29);
+    assert_eq!(p2["run"]["passive"].as_bool(), Some(true));
+
+    assert_eq!(rec_f64(&p1, "run", "final_worst_db"), -6.27);
+    assert_eq!(worst_point(&p1), (0.9, 60.0, 90.0));
+    assert_eq!(rec_f64(&p2, "shift", "worst_db"), 2.41);
+    assert_eq!(p2["shift"]["worst_point_moved"].as_bool(), Some(true));
+    assert_eq!(rec_f64(&p2, "shift", "max_abs_db"), 19.92);
+
+    let floor = rec_f64(&p2, "gate", "kill_floor_db");
+    assert_eq!(floor, -4.5);
+    assert_eq!(p2["gate"]["passes"].as_bool(), Some(false));
+    assert!((rec_f64(&p2, "gate", "worst_db") - floor - 0.64).abs() < 1e-9);
+}
+
+/// **The #1581 pin.** Rebuilds the driver at p=2 with the recorded
+/// `n_edge` and the recorded design, and re-solves the recorded p=2 worst
+/// point against the p=2 record, within `TOL_DB`. One p=2 factorization of
+/// this mesh takes about 130 s and 25 GB of RAM at peak (measured: 24.7 GB
+/// maximum resident set size, 4 threads, on a shared host), so it is not in
+/// any CI tier:
+///
+/// ```sh
+/// cargo test --release -j2 -p geode-core --test tcda_design -- --ignored \
+///     the_recorded_p2_forward_run_reproduces_its_worst_case
+/// ```
+#[test]
+#[ignore = "one p=2 factorization is about 130 s and 25 GB of RAM: run it where both are available"]
+fn the_recorded_p2_forward_run_reproduces_its_worst_case() {
+    let doc = p2_record();
+    let theta = float_list(&doc, &["run", "final_theta_mm"]);
+    let n_edge = doc["design"]["n_edge"]
+        .as_integer()
+        .expect("[design].n_edge") as usize;
+    assert_eq!(theta.len(), 4 * n_edge, "the record's design vector");
+    let grid = ScanGrid {
+        omegas: vec![PI],
+        thetas: vec![0.0],
+        phis: vec![0.0],
+    };
+    let mut d = TcdaDesign::new_at_order(
+        &P,
+        MM_PER_UNIT,
+        ParamSpec {
+            layers: Vec::new(),
+            n_edge,
+            n_samples: 4,
+            beta: 20.0,
+        },
+        Z_REF,
+        &grid,
+        ElementOrder::P2,
+    )
+    .expect("the recorded parameterization rebuilds at p=2");
+    assert_eq!(d.order(), ElementOrder::P2);
+
+    let wp = &doc["run"]["final_worst_point"];
+    let (w, th, ph) = (
+        num(wp, "omega_over_pi"),
+        num(wp, "theta_deg"),
+        num(wp, "phi_deg"),
+    );
+    let (cell, _, _) = d.assemble(&theta).expect("the recorded design assembles");
+    let g = d
+        .gamma_at(
+            &cell,
+            ScanPoint {
+                omega: w * PI,
+                theta: th.to_radians(),
+                phi: ph.to_radians(),
+            },
+        )
+        .expect("the p=2 Floquet solve");
+    let db = 20.0 * g.norm().log10();
+    let want = recorded_db(&doc, w, th, ph);
+    eprintln!("p=2: ω/π={w} θ={th}° φ={ph}°: {db:.2} dB (recorded {want:.2})");
+    assert!(g.norm() <= 1.0 + 1e-6, "passivity: |Γ| = {}", g.norm());
+    assert!(
+        (db - want).abs() < TOL_DB,
+        "ω/π={w} θ={th}° φ={ph}°: {db:.3} dB vs recorded {want:.3} dB"
+    );
+    assert!(
+        (db - rec_f64(&doc, "run", "final_worst_db")).abs() < TOL_DB,
+        "the recorded p=2 worst case is this point"
     );
 }

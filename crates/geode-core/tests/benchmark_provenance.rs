@@ -158,6 +158,12 @@ const MANIFEST: &[Entry] = &[
          tm_guard_p2_long_guide_table --nocapture (needs gmsh on PATH)",
     ),
     a(
+        "benchmarks/tm_guard_955/long_guide_table_4.15.2-git.toml",
+        "Archived long_guide_table.toml used by the excitation study. At its generated_at_commit, \
+         run GEODE_BLESS_955=1 cargo test -p geode-core --release --test wave_port_p2 -- --ignored \
+         tm_guard_p2_long_guide_table --nocapture with Gmsh 4.15.2-git on PATH.",
+    ),
+    a(
         "benchmarks/tm_guard_955/excitation_table.toml",
         "GEODE_BLESS_955=1 cargo test -p geode-core --release --test wave_port_p2 -- --ignored \
          tm_guard_excitation_table --nocapture (needs gmsh on PATH)",
@@ -731,6 +737,21 @@ const MANIFEST: &[Entry] = &[
          cargo run --release -j2 -p geode-core --example tcda_design_run (issue #1579; the \
          `the_recorded_design_run_reproduces_its_worst_case` pin in tests/tcda_design.rs \
          re-solves three of its points, see benchmarks/tcda_design/README.md)",
+    ),
+    a(
+        "benchmarks/tcda_design/results_p2.toml",
+        "written by a release run of the TestBackend (f64) Design A example in its forward \
+         re-solve mode: TCDA_DESIGN_FORWARD_FROM=benchmarks/tcda_design/results.toml \
+         TCDA_DESIGN_ORDER=2 cargo run --release -j2 -p geode-core --example tcda_design_run \
+         (issue #1581; the p=2 re-solve of the #1579 design on its own grid, see \
+         benchmarks/tcda_design/README.md)",
+    ),
+    b(
+        "benchmarks/tcda_design/results_p2.points.toml",
+        "per-point journal of the bucket-A benchmarks/tcda_design/results_p2.toml: the same \
+         TestBackend (f64) run's raw output, appended as each grid point was solved (carries \
+         generated_at_commit; the record derived from it holds the trio, and \
+         tests/tcda_design.rs ties that record's tables to this journal)",
     ),
     a(
         "benchmarks/tcda_design/cma/cmaes_n52.toml",

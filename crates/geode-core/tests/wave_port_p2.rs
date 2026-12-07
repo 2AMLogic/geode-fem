@@ -29,16 +29,29 @@
 //!     issue #905, where the withdrawn fourth-order p=2 law sat above it.
 //!     The full validation table is the ignored
 //!     `tm_guard_p2_measurement_table` (boxes shorter than the guard's
-//!     reach). The ignored `tm_guard_p2_long_guide_table` (issue #990) pins
-//!     the long coarse Gmsh guides on which the guard is **above** the box's
-//!     lowest TM-like mode.
+//!     reach): the guard is below the box's lowest TM-like mode on every
+//!     row but three coarse Gmsh `3 × 1` rows of depth 3.65 to 4.3, pinned
+//!     as known breaches (issue #1916). The ignored
+//!     `tm_guard_p2_long_guide_table` (issue #990) pins the long coarse
+//!     Gmsh guides on which the guard is **above** the box's lowest TM-like
+//!     mode. Both tables are pinned to Gmsh 4.15.2, the PyPI release build.
 //! 11. The share-free TM cutoff of issue #955 (option 3): the continuum TM₁₁
 //!     on a structured guide, the share bound it proves on every mode, its
 //!     typed fallbacks, and, on both tables of 10. and the fixtures, its
 //!     guard against the interim law and option 1 (reproduced). Used
-//!     directly it is above the reference on many rows; its floor is safe
-//!     and loses band (an honest negative; `benchmarks/tm_guard_955/`).
-//! 12. Whether a TE₁₀ drive excites the TM-like box modes the guards miss
+//!     directly it is above the reference on many rows; its floor misses
+//!     no row of the measurement table and two long-guide rows, and loses
+//!     band (an honest negative; `benchmarks/tm_guard_955/`).
+//! 12. The guide-section TM diagnostic of issue #955 (option 1), the
+//!     library's `PortFaceProjection::guide_section_tm_diagnostic`: on an
+//!     eligible guide (within the section reach) it reproduces option 1 as
+//!     measured, bit for bit and against the committed rows of the
+//!     measurement table; it reads extent and axial field along the
+//!     port's own normal; it keeps the margin law as the default and p=1
+//!     bit for bit; and it falls back typed on every ineligible guide (a
+//!     guide beyond the reach solves nothing). Both ignored tables carry
+//!     it as a column.
+//! 13. Whether a TE₁₀ drive excites the TM-like box modes the guards miss
 //!     on long guides (issue #1032): a wave-port probe that keeps the driven
 //!     field (and reproduces the library sweep's S), its structured
 //!     controls (a mirror-symmetric guide, symmetry-forbidden; an E-plane
@@ -61,11 +74,12 @@ use faer::c64;
 use geode_core::assembly::hcurl_space::HcurlSpace;
 use geode_core::assembly::surface_p2::assemble_p2_surface_mass_triplets;
 use geode_core::driven::ports::{
-    ExtrudedWaveguideMesh, GuideTmGuard, HybridPortFace, HybridWavePort, LumpedPort,
-    MixedPortSweepPoint, PortFaceProjection, PortMedium, TM_GUARD_MARGIN,
-    TM_GUIDE_SHALLOW_FRACTION, TmCutoffEstimate, TmCutoffSource, WavePort, WavePortSpec,
-    WavePortSweepPoint, extruded_height_step_waveguide_mesh, extruded_rect_waveguide_mesh,
-    project_port_face, solve_mixed_port_spec_sweep_on_space, solve_mixed_port_spec_sweep_with_mode,
+    ExtrudedWaveguideMesh, GuideSectionTm, GuideTmGuard, HybridPortFace, HybridWavePort,
+    LumpedPort, MixedPortSweepPoint, PortFaceProjection, PortMedium, SectionTmFallback,
+    SectionTmSource, TM_GUARD_MARGIN, TM_GUIDE_SHALLOW_FRACTION, TM_SECTION_MARGIN,
+    TmCutoffEstimate, TmCutoffSource, WavePort, WavePortSpec, WavePortSweepPoint,
+    extruded_height_step_waveguide_mesh, extruded_rect_waveguide_mesh, project_port_face,
+    solve_mixed_port_spec_sweep_on_space, solve_mixed_port_spec_sweep_with_mode,
     solve_mixed_port_sweep_on_space, solve_mixed_port_sweep_with_mode,
     solve_wave_port_spec_sweep_on_space, solve_wave_port_spec_sweep_with_mode,
     solve_wave_port_sweep_on_space, solve_wave_port_sweep_with_mode, tm_guard_axial_reach,
@@ -1514,8 +1528,9 @@ fn p2_tm_guard_is_safe_on_a_face_one_element_across() {
 /// the box has **two** such modes near 2.9 where the continuum has none
 /// below TM₁₁₀ = 3.31, the sixth and seventh modes of the box.
 ///
-/// The fixtures are `reference/gmsh/guide_box.geo` at Gmsh 4.15.2 (their
-/// `.provenance.txt`), so this runs without Gmsh.
+/// The fixtures are `reference/gmsh/guide_box.geo` at the Gmsh 4.15.2
+/// development build (`4.15.2-git`, their `.provenance.txt`), so this runs
+/// without Gmsh.
 #[test]
 fn p2_tm_guard_covers_the_issue_905_meshes() {
     // (fixture, a, undershoot, k_c·h_n, points the withdrawn guard was above).
@@ -1640,11 +1655,20 @@ fn p2_tm_guard_margin_law() {
 }
 
 /// The rows of [`tm_guard_p2_measurement_table`] on which the interim p=2
-/// guard or the p=1 guard is at or above the reference ([`GuardRow::breach`];
-/// the per-row assertion of [`measure_p2_guard`]), at Gmsh 4.15.2 under the
-/// exact classifier (issue #1041). The test fails with the diff when the
-/// set moves.
-const MEASUREMENT_TABLE_KNOWN_BREACHES: [&str; 0] = [];
+/// guard or the p=1 guard is at or above the reference ([`GuardRow::breach`]),
+/// by row label, at **Gmsh 4.15.2, the PyPI release build** (issue #1916;
+/// linux x86_64): `reference/gmsh/guide_box.geo` at `3 × 1`, `lc` 0.9 and
+/// depths 3.65, 4.25 and 4.3, all shorter than the guard's reach. There the
+/// box's lowest TM-like mode is a coarse-mesh defect mode 33 % to 48 % below
+/// the face value, and both guards sit above it, by 21 to 51 %. On the
+/// 4.15.2 development build (`4.15.2-git`), which meshes these boxes
+/// differently, no row breached. The test fails with the diff when the set
+/// moves, and without `gmsh` on `PATH` no row may breach.
+const MEASUREMENT_TABLE_KNOWN_BREACHES: [&str; 3] = [
+    "gmsh 3×1×3.65, lc 0.9 → 0.9",
+    "gmsh 3×1×4.25, lc 0.9 → 0.9",
+    "gmsh 3×1×4.3, lc 0.9 → 0.9",
+];
 
 /// Records the rows of [`tm_guard_p2_measurement_table`].
 #[derive(Default)]
@@ -1658,9 +1682,13 @@ struct GuardTable {
     worst_under: f64,
     /// Worst undershoot at the base margin.
     worst_under_base: f64,
-    /// Worst `undershoot ÷ (k_c·h_n)²` where the axial term sets the margin.
+    /// Worst `undershoot ÷ (k_c·h_n)²` where the axial term sets the margin,
+    /// over the rows that do not breach (a breach is pinned by label, and
+    /// on it the undershoot exceeds what `C_h` allows).
     worst_ratio: f64,
     worst_ratio_kh: f64,
+    /// The same ratio over the breach rows.
+    worst_ratio_breach: f64,
     max_kh: f64,
     tightest: Option<(f64, String)>,
     tightest_base: f64,
@@ -1688,8 +1716,11 @@ struct Table955 {
     /// window: `(label, window)`.
     grown_window: Vec<(String, usize)>,
     /// Rows on which the interim p=2 or the p=1 guard is at or above the
-    /// reference ([`GuardRow::breach`]).
+    /// reference ([`GuardRow::breach`]), with the guard and the mode.
     breaches: Vec<String>,
+    /// The labels of the rows in `breaches`, compared against
+    /// [`MEASUREMENT_TABLE_KNOWN_BREACHES`].
+    breach_rows: Vec<String>,
     /// Option-1 rows that fell back (depth-sensitive, no TM-like mode).
     opt1_fallbacks: [usize; 2],
     /// Option-3 rows that fell back to the margin law.
@@ -1702,8 +1733,67 @@ struct Table955 {
     /// Smallest `k_ref ÷ k_c` (share-free) and the reference's exact share
     /// there.
     lowest_ratio: (f64, f64, String),
+    /// The library's guide-section diagnostic ([`ComputedGuards::section`]).
+    section: SectionStats,
     /// The artifact rows.
     rows: Vec<String>,
+}
+
+/// The library's guide-section diagnostic ([`ComputedGuards::section`])
+/// over a table: its estimate where computed, the classes of its
+/// fallbacks, and its agreement with option 1 as reproduced.
+#[derive(Default)]
+struct SectionStats {
+    /// Its estimate where computed, against the reference.
+    computed: GuardStats,
+    /// Rows by class where it fell back: `(class, rows)`.
+    fallbacks: Vec<(&'static str, usize)>,
+    /// Rows on which it differs from option 1 as reproduced
+    /// ([`section_vs_baseline`]).
+    mismatches: Vec<String>,
+}
+
+impl SectionStats {
+    fn record(&mut self, label: &str, r: &GuardRow, c: &ComputedGuards) {
+        if let Err(e) =
+            section_vs_baseline(&c.section, &c.opt1, c.opt3.margin_law_guard_k_c, r.k_face)
+        {
+            self.mismatches.push(format!("{label}: {e}"));
+        }
+        match c.section.k_tm() {
+            Some(k) => self.computed.record(label, k, r),
+            None => {
+                let class = section_class(&c.section);
+                match self.fallbacks.iter_mut().find(|(n, _)| *n == class) {
+                    Some((_, n)) => *n += 1,
+                    None => self.fallbacks.push((class, 1)),
+                }
+            }
+        }
+    }
+
+    /// [`Self::computed`]'s summary, then the sources and the rows that
+    /// differ from option 1 as reproduced.
+    fn summary(&mut self, rows: usize) -> String {
+        let fallbacks = self
+            .fallbacks
+            .iter()
+            .map(|(c, n)| format!("{n} {c}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "{}; sources on {rows} rows: {} computed, {}; {} differ from option 1 (reproduced)",
+            self.computed
+                .summary("guide-section diagnostic (library, estimate where computed)"),
+            self.computed.rows,
+            if fallbacks.is_empty() {
+                "none".to_string()
+            } else {
+                fallbacks
+            },
+            self.mismatches.len()
+        )
+    }
 }
 
 impl Table955 {
@@ -1739,6 +1829,7 @@ impl Table955 {
         }
         if let Some(b) = r.breach() {
             self.breaches.push(format!("{label}: {b}"));
+            self.breach_rows.push(label.to_string());
         }
         match c.opt1.source {
             Option1Source::Computed => {}
@@ -1761,6 +1852,8 @@ impl Table955 {
             self.opt3_fallbacks
                 .push(format!("{label}: {:?}", c.opt3.source));
         }
+        // The library's guide-section diagnostic: option 1 as measured.
+        self.section.record(label, r, c);
         let (k_c, k_deep, k_shallow, share) =
             sf.unwrap_or((f64::NAN, f64::NAN, f64::NAN, f64::NAN));
         let ts = r.tm_sampled;
@@ -1811,6 +1904,16 @@ impl Table955 {
             ("minimizer_share", f(share)),
             ("option3", f(c.direct(r.k_face))),
             ("floor", f(c.floor())),
+            ("section_tm", f(c.section.k_tm().unwrap_or(f64::NAN))),
+            ("section_source", toml_str(section_class(&c.section))),
+            (
+                "section_k_deep",
+                f(section_depths(&c.section).map_or(f64::NAN, |d| d.0)),
+            ),
+            (
+                "section_k_shallow",
+                f(section_depths(&c.section).map_or(f64::NAN, |d| d.1)),
+            ),
         ]));
     }
 }
@@ -1829,12 +1932,17 @@ impl GuardTable {
         if r.under >= WITHDRAWN_P2_BASE_MARGIN {
             self.over_withdrawn_base += 1;
         }
-        if self.tightest.as_ref().is_none_or(|t| r.pts_left < t.0) {
+        // The tightest row is taken over the rows that do not breach: on a
+        // breach the points left are negative, and the row is pinned by
+        // label against `MEASUREMENT_TABLE_KNOWN_BREACHES` instead.
+        if r.breach().is_none() && self.tightest.as_ref().is_none_or(|t| r.pts_left < t.0) {
             self.tightest = Some((r.pts_left, label.to_string()));
         }
         if r.margin > TM_GUARD_MARGIN {
             let ratio = r.under / (r.kh * r.kh);
-            if ratio > self.worst_ratio {
+            if r.breach().is_some() {
+                self.worst_ratio_breach = self.worst_ratio_breach.max(ratio);
+            } else if ratio > self.worst_ratio {
                 (self.worst_ratio, self.worst_ratio_kh) = (ratio, r.kh);
             }
         } else {
@@ -1884,9 +1992,9 @@ fn gmsh_guide_box(
 /// `max(δ₀, C_h·(k_c·h_n)²)` of `tm_guard_margin`, whose second-order form
 /// is motivated (not derived) there and whose constant was measured at p=1
 /// (issue #824); as applied at p=2 the law is empirical, and this table is
-/// its validation. Every row
-/// asserts that the p=2 guard is below the 3-D p=2 TM-like cutoff; no row
-/// is skipped.
+/// its validation. Every row is measured and checked against the 3-D p=2
+/// TM-like cutoff; no row is skipped. The guard must be below it on every
+/// row but the rows of [`MEASUREMENT_TABLE_KNOWN_BREACHES`] (issue #1916).
 ///
 /// Rows: structured one- to four-layer guides; coarse and
 /// one-element-across faces around the TE₁₀₁ / TM₁₁₀ box degeneracy at
@@ -1900,18 +2008,24 @@ fn gmsh_guide_box(
 /// `d` ≈ 3.2, `3 × 1` at `d` ≈ 4.05): 489 scan rows.
 ///
 /// Where the axial term sets the margin, the worst `undershoot ÷ (k_c·h_n)²`
-/// must be below `C_h`; at the base margin the worst undershoot must be
-/// below `δ₀`. The summary line reports both, the tightest row, and how
-/// many rows undershoot by the 5 % the withdrawn law allowed or more.
+/// must be below `C_h` on the rows that do not breach; at the base margin
+/// the worst undershoot must be below `δ₀`. The summary line reports both,
+/// the tightest row, the ratio on the breach rows, and how many rows
+/// undershoot by the 5 % the withdrawn law allowed or more.
 ///
 /// Issue #955: every row also computes the share-free cutoff of the guide
 /// section and, from it, option 3 used directly and its floor, and option 1
 /// (reproduced from `1cae001f`), and reports them against the same
-/// reference. Pinned: option 1 and the floor are below it on every row, the
+/// reference, together with the library's guide-section diagnostic
+/// (`PortFaceProjection::guide_section_tm_diagnostic`), which every row of
+/// this table is eligible for (each box lies within the reach) and which
+/// must equal the reproduction bit for bit (`section_tm`, `section_source`).
+/// Pinned: option 1, the diagnostic and the floor are below it on every
+/// row, the
 /// floor is below the interim guard on every row with `k_c·h_n` in
 /// `[1.41, 2.5]`, the share-free solve never falls back, the share bound
 /// holds, and (with Gmsh) option 3 used directly is above the reference on
-/// more than 100 rows (213 at Gmsh 4.15.2). The Gmsh rows run on several
+/// more than 100 rows (206 at Gmsh 4.15.2, the release build). The Gmsh rows run on several
 /// threads (`GEODE_955_THREADS`, default half the cores). With
 /// `GEODE_BLESS_955=1` the rows are written to
 /// `benchmarks/tm_guard_955/measurement_table.toml`.
@@ -1920,16 +2034,34 @@ fn gmsh_guide_box(
 /// share is at least [`TM_LIKE_EZ_SHARE`]. Each row also finds the
 /// reference by the five-point sampled share (the classifier before
 /// #1041) from the same eigensolve and reports every guard against both.
-/// At Gmsh 4.15.2 the exact classifier moves the reference on 2 rows, both
-/// up (`coarse face over 4 layers, 2×1, face 32×1, over 0.999` and
-/// `gmsh 1.5×1×3.08, lc 0.8`) and on none down, and no guard's miss count
-/// changes (interim 0, option 1 0, option 3 213, floor 0 by either). The
-/// per-row assertion that both guards are below the reference
-/// ([`GuardRow::breach`]) is checked over all rows at once against
-/// [`MEASUREMENT_TABLE_KNOWN_BREACHES`] (none), so a run reports every
-/// breach before it fails.
+/// At Gmsh 4.15.2, the release build, the exact classifier moves the
+/// reference on 1 row, up (`coarse face over 4 layers, 2×1, face 32×1, over
+/// 0.999`), and on none down, and no guard's miss count changes (interim 3,
+/// option 1 0, option 3 206, floor 0 by either). At the 4.15.2 development
+/// build it was 2 rows up, the second `gmsh 1.5×1×3.08, lc 0.8`, which the
+/// release build meshes differently. Whether both guards are below the
+/// reference ([`GuardRow::breach`]) is checked over all rows at once against
+/// [`MEASUREMENT_TABLE_KNOWN_BREACHES`], so a run reports every breach
+/// before it fails.
+///
+/// Issue #1916: on **Gmsh 4.15.2, the PyPI release build** (linux x86_64),
+/// which meshes these boxes differently from the 4.15.2 development build
+/// (`4.15.2-git`) the committed tables were first made with, the interim
+/// guard and the p=1 guard are **above** the box's lowest TM-like mode on
+/// three rows of the #905 `3 × 1` depth scan at `lc` 0.9: depths 3.65, 4.25
+/// and 4.3, all shorter than the guard's reach (5.69); at the neighbouring
+/// depths (3.6, 3.7, 4.2 and 4.35) the lowest TM-like mode is at 2.94 to
+/// 3.27 and the guard 11 % to 26 % below it. There the box has a coarse-mesh
+/// TM-like defect mode at 2.2178, 1.9722 and 1.7164 (exact `E_z` shares
+/// 0.85, 0.51 and 0.70), 33 %
+/// to 48 % below the face value, and the guards sit 21, 32 and 51 % above
+/// it: `0.043` to `0.055·(k_c·h_n)²`, above `C_h` = 0.025. So the guard is
+/// not a bound on every box shorter than the reach. Option 1 and the
+/// share-free floor are below the mode on all three rows. The rows are
+/// pinned, not skipped: a new breach, or a fixed one, fails the test with
+/// the diff.
 #[test]
-#[ignore = "heavy: 288 p=2 box rows, 815 with gmsh, each with the #955 section solves (~4 min release structured-only, ~5 min with gmsh on 12 threads); cargo test --release --test wave_port_p2 -- --ignored tm_guard_p2_measurement_table --nocapture"]
+#[ignore = "heavy: 288 p=2 box rows, 815 with gmsh, each with the #955 section solves and the guide-section diagnostic (491 and 547 s in two release runs, structured-only, on a loaded linux host, serial, the eigensolves capped at 2 threads); cargo test --release --test wave_port_p2 -- --ignored tm_guard_p2_measurement_table --nocapture"]
 fn tm_guard_p2_measurement_table() {
     use geode_core::driven::ports::TM_GUARD_AXIAL_COEFF;
     let mut table = GuardTable {
@@ -2273,34 +2405,44 @@ fn tm_guard_p2_measurement_table() {
     }
     let _ = std::fs::remove_dir_all(&dir);
     // Issue #1041: every row's breach (the per-row assertion of
-    // `measure_p2_guard`), reported together before the pin.
+    // `measure_p2_guard`), reported together before the pin. Issue #1916:
+    // with Gmsh the set must be exactly the known breaches; without it
+    // (CI) only the structured rows run and none may breach.
     for b in &table.c955.breaches {
         eprintln!("    BREACH: {b}");
     }
+    let known: Vec<&str> = if ran_gmsh {
+        MEASUREMENT_TABLE_KNOWN_BREACHES.to_vec()
+    } else {
+        Vec::new()
+    };
     assert_eq!(
-        table.c955.breaches,
-        MEASUREMENT_TABLE_KNOWN_BREACHES
-            .iter()
-            .map(|s| s.to_string())
-            .collect::<Vec<_>>(),
+        table.c955.breach_rows, known,
         "rows on which the p=2 or p=1 guard is at or above the exact-classified reference"
     );
     let (tightest, tightest_label) = table.tightest.clone().expect("rows");
+    let breaches = table.c955.breach_rows.len();
     eprintln!(
         "{} rows ({structured_rows} structured, Gmsh rows {}; reference: lowest p=2 mode with \
-         exact E_z share >= 0.4); p=2 guard below the 3-D p=2 TM-like cutoff on every row, \
-         tightest {tightest:.2} pt ({tightest_label}); worst \
+         exact E_z share >= 0.4); p=2 guard below the 3-D p=2 TM-like cutoff on {} of {} rows, \
+         at or above it on {} (the BREACH lines); tightest {tightest:.2} pt ({tightest_label}) \
+         among the rest; worst \
          undershoot {:.3} %; where the axial term sets the margin ({} rows): worst \
-         ÷(k_c·h_n)² {:.4} at k_c·h_n {:.2} (C_h = {TM_GUARD_AXIAL_COEFF}); at the base margin \
+         ÷(k_c·h_n)² {:.4} at k_c·h_n {:.2} on the rows that do not breach and {:.4} on the \
+         breach rows (C_h = {TM_GUARD_AXIAL_COEFF}); at the base margin \
          ({} rows): worst undershoot {:.3} %, tightest {:.2} pt; coarse faces over four \
          and eight layers: worst undershoot {:.3} %; largest k_c·h_n {:.2}; {} rows undershoot by the \
          {:.0} % the withdrawn p=2 law allowed or more",
         table.rows,
         if ran_gmsh { "run" } else { "skipped" },
+        table.rows - breaches,
+        table.rows,
+        breaches,
         100.0 * table.worst_under,
         table.rows - table.base_rows,
         table.worst_ratio,
         table.worst_ratio_kh,
+        table.worst_ratio_breach,
         table.base_rows,
         100.0 * table.worst_under_base,
         table.tightest_base,
@@ -2350,6 +2492,7 @@ fn tm_guard_p2_measurement_table() {
             "option 1 sources: {} depth-sensitive and {} no-TM-like fallbacks",
             t.opt1_fallbacks[0], t.opt1_fallbacks[1]
         ),
+        t.section.summary(table.rows),
         t.opt3.summary("option 3 (share-free, 0.98·min)"),
         t.floor.summary("share-free floor (√0.4·k_c)"),
         format!(
@@ -2394,6 +2537,43 @@ fn tm_guard_p2_measurement_table() {
             );
         }
     }
+    // Issue #955: the library's guide-section diagnostic is option 1 as
+    // measured. Every box of this table lies within the reach, so the
+    // guide is eligible on every row: no fallback but a depth-sensitive
+    // one, the reproduction's value bit for bit, and the estimate below
+    // the reference on every computed row. Structured rows only (CI): 270
+    // computed and 18 depth-sensitive, every computed estimate above the
+    // interim guard on the 50 band rows. With Gmsh 4.15.2 the committed
+    // table has 718 and 97.
+    let d = &t.section;
+    assert!(d.mismatches.is_empty(), "{:?}", d.mismatches);
+    assert!(d.computed.misses.is_empty(), "{:?}", d.computed.misses);
+    for (class, n) in &d.fallbacks {
+        eprintln!("    guide-section diagnostic fallback: {n} rows {class}");
+    }
+    let count = |want: bool| -> usize {
+        d.fallbacks
+            .iter()
+            .filter(|(c, _)| (*c == "DepthSensitive") == want)
+            .map(|(_, n)| n)
+            .sum()
+    };
+    assert_eq!(count(false), 0, "{:?}", d.fallbacks);
+    assert_eq!(d.computed.rows + count(true), table.rows);
+    if !ran_gmsh {
+        assert_eq!(
+            [d.computed.rows, count(true)],
+            [270, 18],
+            "{:?}",
+            d.fallbacks
+        );
+        assert_eq!(d.computed.band, [50, 50, 0, 0], "{:?}", d.computed.band);
+    } else {
+        // A computed estimate is never at or below the interim guard on
+        // the band rows: those are the reproduction's 110 rows above it on Gmsh 4.15.2 release.
+        assert_eq!(d.computed.band[1], t.opt1.band[1]);
+        assert_eq!(d.computed.band[2..], [0, 0], "{:?}", d.computed.band);
+    }
     // Pinned (issue #955): option 1 as reproduced and the share-free floor
     // are below the reference on every row, the floor is below the interim
     // guard on every row of the band, the share-free solve never falls
@@ -2415,8 +2595,20 @@ fn tm_guard_p2_measurement_table() {
             "misses by the exact and the sampled classifier"
         );
     }
+    // Pinned at Gmsh 4.15.2, the release build (issue #1916): one reference
+    // moves up under the exact classifier (`coarse face over 4 layers, 2×1,
+    // face 32×1, over 0.999`, a structured row). The `gmsh 1.5×1×3.08` row
+    // of the 4.15.2-git table no longer moves: the release build meshes it
+    // differently.
     if ran_gmsh {
-        assert_eq!(t.reclassified_up.len(), 2, "{:?}", t.reclassified_up);
+        assert_eq!(t.reclassified_up.len(), 1, "{:?}", t.reclassified_up);
+        assert!(
+            t.reclassified_up[0]
+                .0
+                .starts_with("coarse face over 4 layers, 2×1, face 32×1"),
+            "{:?}",
+            t.reclassified_up
+        );
     }
     assert!(t.opt1.misses.is_empty(), "{:?}", t.opt1.misses);
     assert!(t.floor.misses.is_empty(), "{:?}", t.floor.misses);
@@ -2425,7 +2617,7 @@ fn tm_guard_p2_measurement_table() {
     assert!(t.worst_bound.0 <= 1.0 + 1e-6, "{:?}", t.worst_bound);
     if ran_gmsh {
         // The negative: used directly, the cutoff is above the reference on
-        // the coarse Gmsh rows (213 rows at Gmsh 4.15.2).
+        // the coarse Gmsh rows (206 rows at Gmsh 4.15.2, the release build).
         assert!(t.opt3.misses.len() > 100, "{}", t.opt3.misses.len());
     }
     for (l, o) in &t.opt3.misses {
@@ -2449,7 +2641,11 @@ fn tm_guard_p2_measurement_table() {
              (issue #1041): ref_k is the box's lowest p=2 mode with exact (volume-integrated) \
              E_z share >= 0.4; ref_k_sampled_classifier is the lowest with five-point sampled \
              share >= 0.4 (the classifier before #1041), for comparison only. Option 1 selects \
-             its section mode by the sampled share, as reproduced from 1cae001f.",
+             its section mode by the sampled share, as reproduced from 1cae001f. The section_* \
+             fields are the library's guide-section diagnostic \
+             (PortFaceProjection::guide_section_tm_diagnostic, option 1 as it ships): section_tm \
+             is its estimate where computed (nan otherwise), section_source its class, and \
+             section_k_deep / section_k_shallow the modes of its two section depths.",
             &lines,
             &t.rows,
         );
@@ -2482,15 +2678,18 @@ fn tm_guard_p2_measurement_table() {
 /// guard is at or above the box's lowest p=2 TM-like mode (exact `E_z`
 /// share ≥ [`TM_LIKE_EZ_SHARE`], issue #1041), as `(a, d, lc)` of
 /// `reference/gmsh/guide_box.geo` (`b` = 1, `lc` at both ends), measured
-/// at Gmsh 4.15.2. Another Gmsh version can mesh these boxes differently
-/// and move the set; the test then fails with the diff.
+/// at **Gmsh 4.15.2, the PyPI release build** (issue #1916; linux x86_64).
+/// Another Gmsh build can mesh these boxes differently and move the set;
+/// the test then fails with the diff. On the 4.15.2 development build
+/// (`4.15.2-git`) the gaps were `(2.0, 9.5, 0.7)`, `(3.0, 7.75, 0.9)` and
+/// `(3.0, 9.75, 0.9)`, the first tables of issues #990 and #1041.
 ///
-/// Under the sampled share (before issue #1041) the set was five rows:
-/// these three and `3×1×8` and `3×1×11.75` at `lc` 0.9, whose modes read
-/// 0.50 and 0.68 sampled but carry 0.11 and 0.35 of their energy in `E_z`
-/// exactly. The table still reports that set and pins its size.
+/// Under the sampled share (before issue #1041) the set is four rows:
+/// these three and `3×1×10` at `lc` 0.9, whose reference falls to a mode
+/// the sampling reads as TM-like and the exact share does not. The table
+/// still reports that set and pins its size.
 const LONG_GUIDE_KNOWN_GAPS: [(f64, f64, f64); 3] =
-    [(2.0, 9.5, 0.7), (3.0, 7.75, 0.9), (3.0, 9.75, 0.9)];
+    [(2.0, 11.75, 0.9), (3.0, 11.5, 0.9), (3.0, 12.0, 0.9)];
 
 /// Window sizes [`tm_guard_p2_long_guide_table`] tries in turn until the
 /// window covers the guard ([`BoxWindow::covers`]).
@@ -2570,7 +2769,10 @@ fn long_guide_verdict(cache: &mut WindowCache, c: ShareClassifier, guard: f64) -
 
 /// The interim p=2 TM guard (`tm_guard_margin`, issues #905, #958) on
 /// **guides longer than its reach** (issue #990). Not a validation: this
-/// table pins where the guard fails.
+/// table pins where the guard fails. Since issue #1916 the guard is also
+/// known to fail **inside** the reach, on three short Gmsh rows of the
+/// measurement table ([`MEASUREMENT_TABLE_KNOWN_BREACHES`]); this table
+/// remains the pin of the long guides.
 ///
 /// Every box of [`tm_guard_p2_measurement_table`] is at most 4.4 deep, less
 /// than the guard's reach (`tm_guard_axial_reach`, `3·λ_c`: about 5.0 on a
@@ -2592,50 +2794,77 @@ fn long_guide_verdict(cache: &mut WindowCache, c: ShareClassifier, guard: f64) -
 /// Asserted: no p=2 row is inconclusive, and the rows where the p=2 guard
 /// is at or above the box's TM-like mode are exactly
 /// [`LONG_GUIDE_KNOWN_GAPS`] (a new failure, or a fixed one, shows up as a
-/// diff), and the documented shape of the failure: the worst row
-/// (`3×1×9.75`, `lc` 0.9) has the guard 35.4 % above a mode 43.8 % below
-/// `k_c`, `0.046·(k_c·h_n)²` against `C_h` = 0.025; the gaps are at
-/// `k_c·h_n` 2.5 to 3.2; all three modes are below TE₂₀, inside the
-/// single-mode band; the two `3 × 1` modes lie within the reach of the
-/// port, the `2 × 1` one beyond it. (By the sampled share there were five
-/// gaps, four of them below TE₂₀; the two it adds, `3×1×8` and
-/// `3×1×11.75`, are not TM-like by their exact shares of 0.11 and 0.35.)
+/// diff), and the documented shape of the failure at Gmsh 4.15.2, the
+/// release build (issue #1916): the worst row (`2×1×11.75`, `lc` 0.9) has
+/// the guard 197.8 % above a mode 76.4 % below `k_c`, `0.065·(k_c·h_n)²`
+/// against `C_h` = 0.025; the gaps are at `k_c·h_n` 2.9 to 3.5; all three
+/// modes are below TE₂₀. The two `3 × 1` modes are in the single-mode band,
+/// and the `2 × 1` mode at 0.83 is below TE₁₀. The `3×1×12` mode lies within
+/// the reach of the port, the `3×1×11.5` and `2×1×11.75` ones beyond it. (By the sampled
+/// share there are four gaps, three of them below TE₂₀; the one it adds,
+/// `3×1×10`, has its sampled mode at 2.3660, above TE₂₀, of exact share
+/// 0.30 where the sampling reads 0.67. At the
+/// 4.15.2 development build the gaps were `3×1×7.75`, `3×1×9.75` and
+/// `2×1×9.5`, the worst 35.4 % above a mode 43.8 % below `k_c`.)
 /// Per row it prints `k_c·h_n`, the margin, the guard, the box mode, its
 /// `E_z` shares and the shares of its `E_z` within reach. With Gmsh 4.15.2
 /// every window covers its guard at 48 modes; the run took about 20 s in
 /// release on 14 threads before the issue #955 columns, 72 to 118 s with
-/// them on a loaded 28-core Mac, and 30 to 45 s since the eigensolve
-/// windows are shared across guards (issue #1041).
+/// them on a loaded 28-core Mac, 30 to 45 s since the eigensolve windows
+/// are shared across guards (issue #1041), and 126 s on linux x86_64 with 6
+/// row threads and a serial LU (`GEODE_NUM_THREADS=1`, issue #1916).
 ///
 /// The p=1 column is **report-only**: the p=1 guard (P1 face estimate, same
 /// law, as the `geode driven` CLI enforces it) against the box's p=1
-/// TM-like mode. It finds 12 such rows at Gmsh 4.15.2, 20 by the sampled
-/// share (issue #1005); the smallest `k_c·h_n` among them is 2.532
-/// (`2×1×9.5`, `lc` 0.7) by either classifier.
+/// TM-like mode. It finds 10 such rows at Gmsh 4.15.2, the release build
+/// (3 within the reach, 7 beyond), 17 by the sampled share (issue #1005);
+/// the smallest p=1 `k_c·h_n` among them is 2.622 (`2×1×9.75`, `lc` 0.7) by
+/// the exact share and 2.563 (`2×1×11`, `lc` 0.7) by the sampled one, both
+/// above `TM_GUARD_LONG_GUIDE_KH` (asserted).
 ///
 /// These are coarse-mesh TM-like defect modes, not continuum TM modes.
 /// Whether a TE₁₀ drive excites them is measured by
-/// [`tm_guard_excitation_table`] (issue #1032): it does, on every interim
-/// miss and on all but one or two rows of every other guard. Skipped
-/// (passes vacuously) without `gmsh` on `PATH`.
+/// [`tm_guard_excitation_table`] (issue #1032): on the 4.15.2-git rows it
+/// does, on every interim miss and on all but one or two rows of every
+/// other guard. The release-build rows have not been probed (issue #1916).
+/// Skipped (passes vacuously) without `gmsh` on `PATH`.
 ///
 /// Issue #955 adds three columns: option 1 (reproduced from `1cae001f`),
 /// the share-free cutoff used directly (option 3, `0.98·min(k_c, k_face)`)
 /// and its floor `√0.4·k_c`, each with the same growing-window verdict.
 /// Each miss is reported as within reach (≥ 90 % of the mode's exact `E_z`
 /// energy within reach), straddling the cut (≥ 40 %) or beyond it. Pinned
-/// at Gmsh 4.15.2: option 1 misses 21 rows (4 within reach, 7 straddling,
-/// 10 beyond), option 3 used directly more than 100 (173), the floor none,
-/// and no column is inconclusive. By the sampled share option 1 misses the
-/// 8 rows its builder reported (pinned, with the interim law's 5, the
-/// floor's 0 and the p=1 guard's 20): the 13 it adds are `1.5 × 1` boxes
-/// whose reference falls to a mode of exact share 0.45 to 0.70 that the
-/// sampling read at 0.14 to 0.38 (on two of the 8, `1.5×1×8.5` at `lc` 0.8
-/// and `1.5×1×9.5` at 0.92, the reference also falls, to modes of exact
-/// share 0.65 and 0.41 read at 0.34 and 0.07). Option 1 selects its own section mode by
-/// the sampled share, as reproduced from `1cae001f`; that is part of the
-/// guard under test and is not changed. With `GEODE_BLESS_955=1` the rows
-/// are written to `benchmarks/tm_guard_955/long_guide_table.toml`.
+/// at Gmsh 4.15.2, the release build (issue #1916; the 4.15.2-git pins,
+/// 21 / 173 / 0 for option 1 / option 3 / the floor, are superseded):
+/// option 1 misses 18 rows (0 within reach, 6 straddling, 12 beyond),
+/// option 3 used directly more than 100 (173), the floor 2, and no column
+/// is inconclusive. The floor's two misses (`2×1×11.75` and `3×1×11.5` at
+/// `lc` 0.9, by 166.7 % and 14.7 %) lie beyond the guard's reach: a long
+/// box has TM-like modes the guide section does not, so the floor's safety
+/// there is measured, not proved, and on the release build it fails. By
+/// the sampled share: interim law 4, option 1 11, the floor the same 2,
+/// the p=1 guard 17. Option 1's 18 misses are the 10 both classifiers find
+/// and 8 `1.5 × 1` boxes whose reference falls to a mode of exact share
+/// 0.42 to 0.68 that the sampling read at 0.07 to 0.38; the one row only
+/// the sampled share misses is `2×1×9.75` at `lc` 0.7, whose reference
+/// falls from 3.4290 to 2.9759, below option 1's guard of 3.3519. Option 1
+/// selects its own section mode by the sampled share, as reproduced from
+/// `1cae001f`; that is part of the guard under test and is not changed.
+/// With `GEODE_BLESS_955=1` the rows are written to
+/// `benchmarks/tm_guard_955/long_guide_table.toml`.
+///
+/// The library's guide-section diagnostic
+/// (`PortFaceProjection::guide_section_tm_diagnostic`: option 1 as it
+/// ships, issue #955) is a further column, computed only on a guide whose
+/// whole extent lies within the section reach. The reach is 5.0 to 5.7
+/// here and the boxes start at 5.5 deep, so only the shortest boxes of
+/// the widest guides can be within it; on every other row the diagnostic
+/// falls back with `GuideBeyondReach` and solves nothing. Asserted: where
+/// it is computed it equals the reproduction and is below the box's
+/// TM-like mode, and every one of the reproduction's 18 misses is on a
+/// guide beyond the reach (so is each of the interim law's). The
+/// unrestricted misses stay in this table on purpose: they are what the
+/// eligibility rule excludes, and what a longer guide would be exposed to.
 #[test]
 #[ignore = "heavy: 432+ box eigensolves (48+ modes) on Gmsh guides 5.5-12 deep plus the #955 columns, ~1-2 min release; needs gmsh; cargo test --release --test wave_port_p2 -- --ignored tm_guard_p2_long_guide_table --nocapture"]
 fn tm_guard_p2_long_guide_table() {
@@ -2698,6 +2927,11 @@ fn tm_guard_p2_long_guide_table() {
         c: ComputedGuards,
         cand: [Verdict; 3],
         cand_s: [Verdict; 3],
+        /// Issue #955: the verdict of the library's guide-section
+        /// diagnostic where the guide is eligible (its estimate against
+        /// the box's p=2 TM-like modes, exact classifier), `None` where it
+        /// fell back because the guide reaches beyond the section reach.
+        section: Option<Verdict>,
     }
 
     let dir = std::env::temp_dir().join(format!("geode-990-long-{}", std::process::id()));
@@ -2737,6 +2971,10 @@ fn tm_guard_p2_long_guide_table() {
                     let guards = [c.opt1.guard, c.direct(est.k_c()), c.floor()];
                     let [cand, cand_s] = ShareClassifier::BOTH
                         .map(|cl| guards.map(|g| long_guide_verdict(&mut w2, cl, g)));
+                    let section = c
+                        .section
+                        .k_tm()
+                        .map(|g| long_guide_verdict(&mut w2, ShareClassifier::Exact, g));
                     rows.lock().unwrap().push(Row {
                         a,
                         d,
@@ -2755,6 +2993,7 @@ fn tm_guard_p2_long_guide_table() {
                         c,
                         cand,
                         cand_s,
+                        section,
                     });
                 }
             });
@@ -2784,7 +3023,6 @@ fn tm_guard_p2_long_guide_table() {
     let mut worst_over = (0.0_f64, String::new());
     let mut worst_under = (0.0_f64, String::new());
     let mut worst_ratio = 0.0_f64;
-    let mut in_band = Vec::new();
     let mut gap_modes = Vec::new();
     for r in &rows {
         let label = label_of(r);
@@ -2825,10 +3063,6 @@ fn tm_guard_p2_long_guide_table() {
                     worst_under = (under, label.clone());
                 }
                 worst_ratio = worst_ratio.max(under / (r.kh * r.kh));
-                // Inside the single-mode band (below TE₂₀ = 2π/a)?
-                if m.k < 2.0 * PI / r.a {
-                    in_band.push(label.clone());
-                }
                 gap_modes.push((label.clone(), r.a, m));
             }
             LongGuideVerdict::Inconclusive => inconclusive.push(label.clone()),
@@ -2982,22 +3216,19 @@ fn tm_guard_p2_long_guide_table() {
     let p1_min_kh = |labels: &[String]| {
         rows.iter()
             .filter(|r| labels.contains(&label_of(r)))
-            .map(|r| (r.kh, r.p1_kh, label_of(r)))
-            .fold((f64::INFINITY, f64::INFINITY, String::new()), |w, x| {
-                if x.0 < w.0 { x } else { w }
-            })
+            .min_by(|a, b| a.p1_kh.total_cmp(&b.p1_kh))
+            .map(|r| (r.p1_kh, label_of(r)))
+            .expect("expected a p=1 miss")
     };
     let p1_min = [&tallies[4][0], &tallies[4][1]].map(|t| p1_min_kh(&t.labels));
     let mut lines = vec![format!(
         "classifier: exact E_z share >= 0.4 (issue #1041); references moved: {}; p=1 misses: \
-         smallest k_c·h_n {:.3} (p=1 estimate {:.3}, {}) exact, {:.3} ({:.3}, {}) sampled",
+         smallest p=1 k_c·h_n {:.3} ({}) exact, {:.3} ({}) sampled",
         moved.join("; "),
         p1_min[0].0,
         p1_min[0].1,
-        p1_min[0].2,
         p1_min[1].0,
         p1_min[1].1,
-        p1_min[1].2,
     )];
     for pair in &tallies {
         lines.push(pair[0].line.clone());
@@ -3014,11 +3245,80 @@ fn tm_guard_p2_long_guide_table() {
             eprintln!("    {name}: miss under the sampled classifier only: {l}");
         }
     }
+    // Issue #955: the library's guide-section diagnostic is computed only
+    // on a guide whose whole extent lies within the section reach. Every
+    // row the unrestricted reproduction misses must be beyond the reach:
+    // that is what keeps the diagnostic off the 18 rows.
+    let mut diag_computed = 0usize;
+    let mut diag_sensitive = 0usize;
+    let (mut diag_beyond, mut diag_other) = (Vec::new(), Vec::new());
+    let (mut diag_misses, mut diag_inconclusive) = (Vec::new(), Vec::new());
+    for r in &rows {
+        let label = label_of(r);
+        match &r.c.section.source {
+            SectionTmSource::Computed3d { k_c, .. } => {
+                section_vs_baseline(
+                    &r.c.section,
+                    &r.c.opt1,
+                    r.c.opt3.margin_law_guard_k_c,
+                    r.k_c,
+                )
+                .unwrap_or_else(|e| panic!("{label}: {e}"));
+                assert!(r.d <= r.reach, "{label}: eligible at {} deep", r.d);
+                diag_computed += 1;
+                match r.section.expect("the verdict of a computed estimate").0 {
+                    LongGuideVerdict::Above => diag_misses.push(label.clone()),
+                    LongGuideVerdict::Inconclusive => diag_inconclusive.push(label.clone()),
+                    LongGuideVerdict::Below => {}
+                }
+                eprintln!(
+                    "    guide-section diagnostic (eligible): {label}: estimate {k_c:.4}, guide \
+                     {} deep, reach {:.2}, {:?}",
+                    r.d,
+                    r.reach,
+                    r.section.expect("verdict").0
+                );
+            }
+            SectionTmSource::MarginLaw { reason } => match reason {
+                SectionTmFallback::GuideBeyondReach { extent, reach } => {
+                    assert!(*extent > *reach, "{label}: extent {extent}, reach {reach}");
+                    assert!(
+                        (extent - r.d).abs() < 1e-6,
+                        "{label}: extent {extent}, box {} deep",
+                        r.d
+                    );
+                    diag_beyond.push(label.clone());
+                }
+                SectionTmFallback::DepthSensitive { .. } => diag_sensitive += 1,
+                other => diag_other.push(format!("{label}: {other:?}")),
+            },
+        }
+    }
+    let unrestricted = &tallies[1][0].labels;
+    let within_reach: Vec<_> = unrestricted
+        .iter()
+        .filter(|l| !diag_beyond.contains(l))
+        .cloned()
+        .collect();
+    let diag_line = format!(
+        "guide-section diagnostic (library, computed only on a guide within the section \
+         reach): computed on {} rows (at or above the box's TM-like mode on {}), {} \
+         depth-sensitive, guide beyond the reach on {} rows, {} other fallbacks; the \
+         unrestricted estimate's {} misses lie beyond the reach on {}",
+        diag_computed,
+        diag_misses.len(),
+        diag_sensitive,
+        diag_beyond.len(),
+        diag_other.len(),
+        unrestricted.len(),
+        unrestricted.len() - within_reach.len()
+    );
+    lines.push(diag_line);
     eprintln!(
         "long guides ({version}): {} rows, p=2 guard at or above the box's p=2 TM-like mode on \
          {} ({} inconclusive); worst overshoot {:.1} % ({}); worst mode below k_c {:.1} % ({}); \
          worst (1 − k/k_c) ÷ (k_c·h_n)² {:.4} (C_h = {}); p=1 (report-only): guard at or above \
-         the box's p=1 TM-like mode on {} ({} inconclusive); gap modes below TE₂₀: {in_band:?}",
+         the box's p=1 TM-like mode on {} ({} inconclusive)",
         rows.len(),
         gaps.len(),
         inconclusive.len(),
@@ -3092,6 +3392,15 @@ fn tm_guard_p2_long_guide_table() {
             ("floor", f(r.c.floor())),
             ("floor_verdict", verdict(&r.cand[2])),
             ("floor_verdict_sampled", verdict(&r.cand_s[2])),
+            ("section_tm", f(r.c.section.k_tm().unwrap_or(f64::NAN))),
+            ("section_source", toml_str(section_class(&r.c.section))),
+            (
+                "section_verdict",
+                match &r.section {
+                    Some(v) => verdict(v),
+                    None => toml_str("NotComputed"),
+                },
+            ),
         ]));
     }
     bless_955(
@@ -3108,9 +3417,35 @@ fn tm_guard_p2_long_guide_table() {
          Option 1 selects its section mode by the sampled share, as reproduced from 1cae001f. \
          Verdicts are [verdict, mode k, sampled share, exact share, sampled E_z share within \
          reach, exact E_z share within reach] of the whole box's lowest TM-like mode at or \
-         below the guard (or the lowest found).",
+         below the guard (or the lowest found). The section_* fields are the library's \
+         guide-section diagnostic (PortFaceProjection::guide_section_tm_diagnostic, option 1 as \
+         it ships), computed only on a guide whose whole extent lies within the section reach: \
+         section_source is GuideBeyondReach (no estimate) on every longer guide, and \
+         section_verdict is its verdict where computed.",
         &lines,
         &toml_rows,
+    );
+    // Issue #955: the library's guide-section diagnostic is computed only
+    // on a guide within the section reach, and every row the unrestricted
+    // estimate misses lies beyond it. So are
+    // the interim law's.
+    assert!(
+        within_reach.is_empty(),
+        "rows the unrestricted estimate misses on a guide within the section reach: \
+         {within_reach:?}"
+    );
+    assert!(diag_misses.is_empty(), "{diag_misses:?}");
+    assert!(diag_inconclusive.is_empty(), "{diag_inconclusive:?}");
+    assert!(diag_other.is_empty(), "{diag_other:?}");
+    for l in &tallies[0][0].labels {
+        assert!(
+            diag_beyond.contains(l),
+            "interim-law miss within the reach: {l}"
+        );
+    }
+    assert_eq!(
+        diag_computed + diag_sensitive + diag_beyond.len() + diag_other.len(),
+        rows.len()
     );
     for pair in &tallies {
         assert!(
@@ -3130,12 +3465,13 @@ fn tm_guard_p2_long_guide_table() {
         new.is_empty() && fixed.is_empty(),
         "long-guide gaps moved (Gmsh {version}): new {new:?}, no longer failing {fixed:?}"
     );
-    // Pinned at Gmsh 4.15.2 (issues #955, #1041). By the exact classifier:
-    // option 1 as reproduced misses 21 rows (4 within reach, 7 straddling,
-    // 10 beyond), the share-free cutoff used directly most rows (173), the
-    // floor none. By the sampled classifier the table reproduces the
-    // counts before issue #1041: interim law 5, option 1 the 8 rows its
-    // builder reported, the floor none, the p=1 guard 20.
+    // Pinned at Gmsh 4.15.2, the PyPI release build (issues #955, #1041,
+    // #1916; re-measured for #1916, the 4.15.2-git pins superseded). By
+    // the exact classifier: option 1 as reproduced misses 18 rows (0
+    // within reach, 6 straddling, 12 beyond), the share-free cutoff used
+    // directly most rows (173), the floor 2, the report-only p=1 guard 10
+    // (3 within reach, 7 beyond). By the sampled classifier: interim law 4,
+    // option 1 11, the floor 2, the p=1 guard 17.
     let counts = tallies
         .iter()
         .map(|p| p[0].labels.len())
@@ -3144,44 +3480,68 @@ fn tm_guard_p2_long_guide_table() {
         .iter()
         .map(|p| p[1].labels.len())
         .collect::<Vec<_>>();
-    assert_eq!(counts[1], 21, "option 1 (reproduced)");
+    assert_eq!(counts[0], gaps.len(), "interim law (exact classifier)");
+    assert_eq!(counts[1], 18, "option 1 (reproduced)");
     assert!(counts[2] > 100, "option 3 used directly: {}", counts[2]);
-    assert_eq!(counts[3], 0, "share-free floor");
+    // Issue #1916: the floor's safety on long guides is measured, not
+    // proved, and on the release build two boxes have a TM-like mode
+    // beyond the guard's reach, which the guide section does not see.
+    assert_eq!(counts[3], 2, "share-free floor");
+    assert_eq!(
+        tallies[3][0].labels,
+        ["gmsh 2×1×11.75, lc 0.9", "gmsh 3×1×11.5, lc 0.9"],
+        "share-free floor misses (exact classifier)"
+    );
+    assert_eq!(counts[4], 10, "p=1 guard (report-only)");
     assert_eq!(
         [sampled[0], sampled[1], sampled[3], sampled[4]],
-        [5, 8, 0, 20],
+        [4, 11, 2, 17],
         "sampled classifier: interim, option 1, floor, p=1"
+    );
+    assert_eq!(
+        tallies[3][1].labels, tallies[3][0].labels,
+        "the floor's two misses by the sampled classifier"
     );
     assert!(
         sampled[2] > 100,
         "sampled classifier, option 3: {}",
         sampled[2]
     );
-    // What the docs of `tm_guard_margin` and `p2_resolution_warning` state:
-    // the worst row is `3×1×9.75`, the guard 35 % above a mode 44 % below
-    // `k_c`, at about `0.046·(k_c·h_n)²`, nearly twice `C_h`.
-    assert!(worst_over.1.contains("3×1×9.75"), "{worst_over:?}");
-    assert!(worst_over.0 > 0.34 && worst_over.0 < 0.37, "{worst_over:?}");
+    // Every p=1 miss lies above the long-guide threshold of issue #1005,
+    // by both classifiers (the docs of `TM_GUARD_LONG_GUIDE_KH`).
     assert!(
-        worst_under.0 > 0.43 && worst_under.0 < 0.45,
+        p1_min[0].0 > geode_core::driven::ports::TM_GUARD_LONG_GUIDE_KH
+            && p1_min[1].0 > geode_core::driven::ports::TM_GUARD_LONG_GUIDE_KH,
+        "{p1_min:?}"
+    );
+    // What the docs of `tm_guard_margin` and `p2_resolution_warning` state:
+    // the worst row is `2×1×11.75` at `lc` 0.9, the guard 198 % above a
+    // mode 76 % below `k_c`, at `0.065·(k_c·h_n)²`, two and a half times
+    // `C_h`.
+    assert!(worst_over.1.contains("2×1×11.75"), "{worst_over:?}");
+    assert!(worst_over.0 > 1.95 && worst_over.0 < 2.00, "{worst_over:?}");
+    assert!(
+        worst_under.0 > 0.75 && worst_under.0 < 0.78,
         "{worst_under:?}"
     );
-    assert!(worst_ratio > 0.045 && worst_ratio < 0.047, "{worst_ratio}");
-    // The gaps are at `k_c·h_n` ≈ 2.5 to 3.2 (one element across `b`).
+    assert!(worst_ratio > 0.063 && worst_ratio < 0.066, "{worst_ratio}");
+    // The gaps are at `k_c·h_n` 2.9 to 3.5 (one element across `b`).
     for &(a, d, lc) in &gaps {
         let r = rows
             .iter()
             .find(|r| (r.a, r.d, r.lc) == (a, d, lc))
             .expect("row");
-        assert!(r.kh > 2.5 && r.kh < 3.2, "{r:?}");
+        assert!(r.kh > 2.9 && r.kh < 3.5, "{r:?}");
     }
-    // All three gap modes are below TE₂₀, inside the single-mode band (by
-    // the sampled classifier four of five were: `3×1×8`'s mode, at 2.370,
-    // was above it); the two `3 × 1` modes lie within the reach (exact
-    // `E_z` share within reach), the `2×1×9.5` one beyond it.
-    assert_eq!(in_band.len(), gaps.len(), "{in_band:?}");
+    // The 2×1 gap lies below TE₁₀. Both 3×1 gaps are in the TE₁₀–TE₂₀ band.
     for (label, a, m) in &gap_modes {
-        if *a == 3.0 {
+        let te10 = PI / a;
+        if *a == 2.0 {
+            assert!(m.k < te10, "{label}: {m:?}");
+        } else {
+            assert!(te10 < m.k && m.k < 2.0 * te10, "{label}: {m:?}");
+        }
+        if *a == 3.0 && label.contains("3×1×12,") {
             assert!(m.ez_within_reach_exact > 0.9, "{label}: {m:?}");
         } else {
             assert!(m.ez_within_reach_exact < 0.1, "{label}: {m:?}");
@@ -3205,11 +3565,17 @@ fn z0_face(mesh: &TetMesh) -> PortFaceProjection {
 }
 
 /// Option 1 of issue #955, **reproduced** for the row-for-row comparison
-/// (the WIP commit `1cae001f`, branch `wip/issue-955-option1`, not on
-/// `main`): the lowest mode of the PEC-closed `section` at p=2, among the
-/// modes nearest `(0.45·k_ref)²`, whose sampled `|E_z|²` share is at least
+/// (the WIP commit `1cae001f`, branch `wip/issue-955-option1`): the lowest
+/// mode of the PEC-closed `section` at p=2, among the modes nearest
+/// `(0.45·k_ref)²`, whose sampled `|E_z|²` share is at least
 /// [`TM_LIKE_EZ_SHARE`]; 24 modes, doubling to 96 while none is found and
 /// the window ends below `k_ref`.
+///
+/// This is the **baseline** the library's diagnostic must reproduce
+/// ([`section_vs_baseline`]), so it stays an independent copy of what was
+/// measured. It assumes a `z`-normal port (`E_z`, and in
+/// [`option1_guard`] a depth read from the `z` coordinate of every tet of
+/// the mesh); the library reads both along the port's own normal.
 fn option1_section_cutoff(section: &TetMesh, k_ref: f64) -> Option<f64> {
     let space = HcurlSpace::build(section, ElementOrder::P2);
     let walls = section.boundary_faces();
@@ -3224,6 +3590,7 @@ fn option1_section_cutoff(section: &TetMesh, k_ref: f64) -> Option<f64> {
         [0.15, 0.15, 0.15, 0.55],
     ];
     let mut n_modes = 24;
+    let mut exhausted = false;
     loop {
         let mut settings = PecCavitySettings::new((0.45 * k_ref).powi(2), n_modes);
         settings.max_iters = 480.max(5 * n_modes);
@@ -3238,6 +3605,7 @@ fn option1_section_cutoff(section: &TetMesh, k_ref: f64) -> Option<f64> {
         ) {
             Ok(m) => m.modes.modes,
             Err(PecCavityError::TooFewModes { found, .. }) if found > 0 && found < n_modes => {
+                exhausted = true;
                 n_modes = found;
                 continue;
             }
@@ -3266,7 +3634,7 @@ fn option1_section_cutoff(section: &TetMesh, k_ref: f64) -> Option<f64> {
             return Some(k);
         }
         let top = shares.last().map_or(0.0, |m| m.0);
-        if shares.len() < n_modes || top >= k_ref || 2 * n_modes > 96 {
+        if exhausted || shares.len() < n_modes || top >= k_ref || 2 * n_modes > 96 {
             return None;
         }
         n_modes *= 2;
@@ -3349,6 +3717,10 @@ struct ComputedGuards {
     opt3: GuideTmGuard,
     /// Option 1, reproduced.
     opt1: Option1Guard,
+    /// Option 1 as the library ships it
+    /// ([`PortFaceProjection::guide_section_tm_diagnostic`]), computed
+    /// only on a guide within the section reach.
+    section: GuideSectionTm,
 }
 
 impl ComputedGuards {
@@ -3392,7 +3764,112 @@ fn computed_guards(mesh: &TetMesh) -> ComputedGuards {
     ComputedGuards {
         opt3: face.guide_tm_guard::<B>(mesh, &est, None, reach, &device()),
         opt1: option1_guard(&face, mesh, &est, reach),
+        section: face.guide_section_tm_diagnostic::<B>(mesh, &est, None, reach, &device()),
     }
+}
+
+/// The class of the library's guide-section diagnostic on one port
+/// ([`ComputedGuards::section`]), as the #955 artifacts name it.
+fn section_class(d: &GuideSectionTm) -> &'static str {
+    match &d.source {
+        SectionTmSource::Computed3d { .. } => "Computed3d",
+        SectionTmSource::MarginLaw { reason } => match reason {
+            SectionTmFallback::ElementOrderP1 => "ElementOrderP1",
+            SectionTmFallback::OpenRim => "OpenRim",
+            SectionTmFallback::NoFaceCutoff => "NoFaceCutoff",
+            SectionTmFallback::UndefinedReach => "UndefinedReach",
+            SectionTmFallback::EmptySection => "EmptySection",
+            SectionTmFallback::GuideBeyondReach { .. } => "GuideBeyondReach",
+            SectionTmFallback::NoTmLikeMode => "NoTmLikeMode",
+            SectionTmFallback::Eigensolve(_) => "Eigensolve",
+            SectionTmFallback::DepthSensitive { .. } => "DepthSensitive",
+        },
+    }
+}
+
+/// `(k_deep, k_shallow)` of the diagnostic's two sections where it solved
+/// both ([`section_class`] `Computed3d` or `DepthSensitive`).
+fn section_depths(d: &GuideSectionTm) -> Option<(f64, f64)> {
+    match &d.source {
+        SectionTmSource::Computed3d {
+            k_deep, k_shallow, ..
+        }
+        | SectionTmSource::MarginLaw {
+            reason:
+                SectionTmFallback::DepthSensitive {
+                    k_deep, k_shallow, ..
+                },
+        } => Some((*k_deep, *k_shallow)),
+        _ => None,
+    }
+}
+
+/// The diagnostic on one port in the form the committed #955 artifacts
+/// record option 1: the estimate where it is computed, and the interim
+/// guard clipped to the estimate where the two depths disagree. `None`
+/// where it solved no section.
+fn section_as_option1(d: &GuideSectionTm, k_face: f64) -> Option<f64> {
+    let estimate =
+        section_depths(d).map(|(kd, ks)| (1.0 - TM_SECTION_MARGIN) * kd.min(ks).min(k_face))?;
+    Some(match &d.source {
+        SectionTmSource::Computed3d { k_c, .. } => *k_c,
+        _ => d.margin_law_guard_k_c.min(estimate),
+    })
+}
+
+/// The library's guide-section diagnostic against option 1 as reproduced
+/// from `1cae001f` ([`option1_guard`]) on an **eligible** guide: the
+/// margin law on the same estimate, the same class of result, and the
+/// same value, bit for bit. `Err` says how they differ.
+fn section_vs_baseline(
+    d: &GuideSectionTm,
+    opt1: &Option1Guard,
+    law: f64,
+    k_face: f64,
+) -> Result<(), String> {
+    let want = opt1.guard;
+    if d.margin_law_guard_k_c.to_bits() != law.to_bits() {
+        return Err(format!(
+            "margin-law guard {} vs {}",
+            d.margin_law_guard_k_c, law
+        ));
+    }
+    let same_class = matches!(
+        (&d.source, opt1.source),
+        (SectionTmSource::Computed3d { .. }, Option1Source::Computed)
+            | (
+                SectionTmSource::MarginLaw {
+                    reason: SectionTmFallback::DepthSensitive { .. }
+                },
+                Option1Source::DepthSensitive
+            )
+    );
+    if !same_class {
+        return Err(format!(
+            "class differs: library {:?}, baseline {:?}",
+            d.source, opt1.source
+        ));
+    }
+    match section_as_option1(d, k_face) {
+        Some(got) if got.to_bits() == want.to_bits() => Ok(()),
+        Some(got) => Err(format!("estimate {got} vs {want}")),
+        None => Err(format!("no estimate from {:?}", d.source)),
+    }
+}
+
+/// Option 1 on the `z = 0` port of `mesh` twice, reproduced from
+/// `1cae001f` and as the library ships it, with the estimate both read:
+/// the default-tier check of [`section_vs_baseline`], without the
+/// share-free guard of [`computed_guards`].
+fn section_pair(mesh: &TetMesh) -> (Option1Guard, GuideSectionTm, TmCutoffEstimate) {
+    let face = z0_face(mesh);
+    let est = guard_estimate_at(mesh, ElementOrder::P2);
+    let reach = tm_guard_axial_reach(est.k_c(), 0.0);
+    (
+        option1_guard(&face, mesh, &est, reach),
+        face.guide_section_tm_diagnostic::<B>(mesh, &est, None, reach, &device()),
+        est,
+    )
 }
 
 /// The record of one candidate guard over a table.
@@ -3717,12 +4194,31 @@ fn band_lost(guard: f64, lo: f64, hi: f64) -> f64 {
 ///   fixture at `lc` 0.92, 6.8 % against none on the `3 × 1` fixture.
 /// - Every case also checks the bound the floor rests on: the box mode's
 ///   exact `E_z` share is at most `(k / k_deep)²`.
+/// - The library's guide-section diagnostic
+///   ([`PortFaceProjection::guide_section_tm_diagnostic`], option 1 as it
+///   ships) is option 1 as reproduced, bit for bit, on all four. Computed
+///   on the `2 × 1` guide (3.4012: no band lost against 45.4 % for the
+///   interim law) and on the `3 × 1` fixture (2.8435); depth-sensitive on
+///   the two `1.5 × 1` fixtures, which keep the interim guard. Below the
+///   box's TM-like mode on all four.
 #[test]
 fn share_free_tm_guard_band_on_the_issue_guides() {
     let read = |b: &[u8]| geode_core::mesh::read_tagged_tet_mesh(b).expect("msh").mesh;
     // (label, mesh, a, band, share-free k_c, box mode, band lost by the
-    // interim law and by the floor).
-    type Case = (&'static str, TetMesh, f64, (f64, f64), f64, f64, f64, f64);
+    // interim law and by the floor, the guide-section diagnostic's value
+    // and the band it loses).
+    type Case = (
+        &'static str,
+        TetMesh,
+        f64,
+        (f64, f64),
+        f64,
+        f64,
+        f64,
+        f64,
+        f64,
+        f64,
+    );
     let cases: [Case; 4] = [
         (
             "2×1, h_n = b",
@@ -3733,6 +4229,8 @@ fn share_free_tm_guard_band_on_the_issue_guides() {
             3.4707,
             0.454,
             0.580,
+            3.4012,
+            0.0,
         ),
         (
             "1.5×1 fixture, lc 0.92",
@@ -3745,6 +4243,8 @@ fn share_free_tm_guard_band_on_the_issue_guides() {
             3.5622,
             0.641,
             0.742,
+            2.4708,
+            0.641,
         ),
         (
             "1.5×1 fixture, lc 0.80",
@@ -3755,6 +4255,8 @@ fn share_free_tm_guard_band_on_the_issue_guides() {
             3.5704,
             0.572,
             0.741,
+            2.5431,
+            0.572,
         ),
         (
             "3×1 fixture",
@@ -3765,24 +4267,48 @@ fn share_free_tm_guard_band_on_the_issue_guides() {
             2.9015,
             0.0,
             0.068,
+            2.8435,
+            0.0,
         ),
     ];
-    for (label, mesh, a, (lo, hi), k_c_want, k_ref_want, lost_interim, lost_floor) in &cases {
+    for (
+        label,
+        mesh,
+        a,
+        (lo, hi),
+        k_c_want,
+        k_ref_want,
+        lost_interim,
+        lost_floor,
+        diag_want,
+        diag_lost,
+    ) in &cases
+    {
         let c = computed_guards(mesh);
         let k_face = guard_estimate_at(mesh, ElementOrder::P2).k_c();
         let tm = box_tm_like_mode(mesh, ElementOrder::P2, *a, 1.0).expect("TM-like mode");
         let (k_c, k_deep, k_shallow, share) = c.share_free().expect("share-free cutoff");
         let interim = c.opt3.margin_law_guard_k_c;
+        // Issue #955: the library's diagnostic is option 1 as measured.
+        section_vs_baseline(&c.section, &c.opt1, c.opt3.margin_law_guard_k_c, k_face)
+            .unwrap_or_else(|e| panic!("{label}: {e}"));
+        let (d_deep, d_shallow) = section_depths(&c.section).expect("two sections");
+        let diag = section_as_option1(&c.section, k_face).expect("the diagnostic solved");
         let guards = [
             ("interim", interim),
             ("option 1", c.opt1.guard),
             ("option 3", c.direct(k_face)),
             ("floor", c.floor()),
+            ("diagnostic", diag),
         ];
         let mut line = format!(
             "{label}: box TM-like {:.4} (share {:.3} sampled, {:.3} exact); share-free k_c {k_c:.4} \
-             (deep {k_deep:.4}, shallow {k_shallow:.4}, minimizer share {share:.3})",
-            tm.k, tm.share, tm.share_exact
+             (deep {k_deep:.4}, shallow {k_shallow:.4}, minimizer share {share:.3}); guide-section \
+             diagnostic {} (sections {d_deep:.4} and {d_shallow:.4})",
+            tm.k,
+            tm.share,
+            tm.share_exact,
+            section_class(&c.section)
         );
         for (name, g) in guards {
             line += &format!(
@@ -3816,6 +4342,21 @@ fn share_free_tm_guard_band_on_the_issue_guides() {
         assert!(
             tm.share_exact <= (tm.k / k_deep).powi(2) * (1.0 + 1e-6),
             "{label}"
+        );
+        // Issue #955: the diagnostic's value and the band it keeps.
+        assert!(
+            (diag - diag_want).abs() < 1e-3,
+            "{label}: diagnostic {diag}, {}",
+            section_class(&c.section)
+        );
+        assert!(
+            diag < tm.k,
+            "{label}: the diagnostic is above the box's TM-like mode"
+        );
+        assert!(
+            (band_lost(diag, *lo, *hi) - diag_lost).abs() < 1e-3,
+            "{label}: band lost {}",
+            band_lost(diag, *lo, *hi)
         );
     }
 }
@@ -3855,7 +4396,382 @@ fn share_free_tm_cutoff_is_tm11_and_bounds_every_mode_share() {
 }
 
 // ---------------------------------------------------------------------------
-// 12. Does a TE₁₀ drive excite the TM-like box modes the guards miss?
+// 12. The guide-section TM diagnostic (issue #955, option 1): the library
+//     entry point, its eligibility, its fallbacks and the option-1 baseline
+// ---------------------------------------------------------------------------
+
+/// `mesh` turned by the rotation that carries its `z` axis onto `x`
+/// (`(x, y, z) → (z, x, y)`), so that a port face on `z = 0` or `z = L` is
+/// normal to `x`. Every tet keeps its orientation.
+fn z_axis_on_x(mesh: &TetMesh) -> TetMesh {
+    TetMesh {
+        nodes: mesh.nodes.iter().map(|p| [p[2], p[0], p[1]]).collect(),
+        tets: mesh.tets.clone(),
+        physical_groups: mesh.physical_groups.clone(),
+    }
+}
+
+/// The face estimate at `order` of the port `faces` of `mesh`, with the
+/// axial spacing of [`guard_estimate_at`] read for that port:
+/// `(face, estimate, reach)`.
+fn face_estimate(
+    mesh: &TetMesh,
+    faces: &[[u32; 3]],
+    order: ElementOrder,
+) -> (PortFaceProjection, TmCutoffEstimate, f64) {
+    let face = project_port_face(mesh, faces).expect("port face");
+    let est = face
+        .tm_cutoff_estimate_at_order(None, order)
+        .expect("TM estimate");
+    let reach = tm_guard_axial_reach(est.k_c(), 0.0);
+    let spacing = face.guide_axial_spacing(mesh, reach);
+    (face, est.with_axial_spacing(spacing), reach)
+}
+
+/// Option 1 on the committed row `label` of
+/// `benchmarks/tm_guard_955/measurement_table.toml`: `(guard, source)`.
+fn committed_option1(label: &str) -> (f64, String) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../benchmarks/tm_guard_955/measurement_table.toml");
+    let doc: toml::Table = std::fs::read_to_string(&path)
+        .expect("measurement_table.toml")
+        .parse()
+        .expect("TOML");
+    let row = doc["data"]["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|r| r["label"].as_str() == Some(label))
+        .unwrap_or_else(|| panic!("no committed row {label}"));
+    (
+        row["option1"].as_float().expect("option1"),
+        row["option1_source"].as_str().expect("source").to_string(),
+    )
+}
+
+/// The fallbacks of the guide-section diagnostic are typed (issue #955),
+/// and each keeps the margin law bit for bit: at p=1 (untouched: the mesh
+/// is not even read), on an open rim, with no face cutoff, with no tet over
+/// the face, and on a guide that reaches beyond the section reach, where
+/// nothing is solved. The reach is the caller's: a window that covers the
+/// whole guide makes it eligible.
+#[test]
+fn guide_section_tm_diagnostic_falls_back_typed() {
+    let g = extruded_rect_waveguide_mesh(4, 2, 1, 2.0, 1.0, 1.0);
+    let fixture = geode_core::mesh::read_tagged_tet_mesh(include_bytes!(
+        "fixtures/guide_box_905_3x1x4p06_lc090.msh"
+    ))
+    .expect("msh")
+    .mesh;
+    // p=1: the interim guard, bit for bit, with no estimate and no note.
+    for mesh in [&g.mesh, &fixture] {
+        let face = z0_face(mesh);
+        let p1 = guard_estimate(mesh);
+        let reach = tm_guard_axial_reach(p1.k_c(), 0.0);
+        let d = face.guide_section_tm_diagnostic::<B>(mesh, &p1, None, reach, &device());
+        assert_eq!(
+            d.source,
+            SectionTmSource::MarginLaw {
+                reason: SectionTmFallback::ElementOrderP1
+            },
+            "{d:?}"
+        );
+        assert_eq!(d.margin_law_guard_k_c.to_bits(), p1.guard_k_c().to_bits());
+        assert!(!d.is_computed() && d.k_tm().is_none() && d.note().is_none());
+    }
+    let mut no_tets = g.mesh.clone();
+    no_tets.tets.clear();
+    let (face, p1, reach) = face_estimate(&g.mesh, &g.port1_faces, ElementOrder::P1);
+    let d = face.guide_section_tm_diagnostic::<B>(&no_tets, &p1, None, reach, &device());
+    assert_eq!(
+        d.source,
+        SectionTmSource::MarginLaw {
+            reason: SectionTmFallback::ElementOrderP1
+        }
+    );
+
+    let (face, p2, reach) = face_estimate(&g.mesh, &g.port1_faces, ElementOrder::P2);
+    // An open rim edge: the section cannot be closed with PEC.
+    let mut open = vec![false; face.edges.len()];
+    let rim = face.interior_edge_mask.iter().position(|&i| !i).unwrap();
+    open[rim] = true;
+    let d = face.guide_section_tm_diagnostic::<B>(&g.mesh, &p2, Some(&open), reach, &device());
+    assert_eq!(
+        d.source,
+        SectionTmSource::MarginLaw {
+            reason: SectionTmFallback::OpenRim
+        },
+        "{d:?}"
+    );
+    assert!(
+        d.note()
+            .expect("note")
+            .contains("not all on a conductor wall")
+    );
+    assert_eq!(d.margin_law_guard_k_c.to_bits(), p2.guard_k_c().to_bits());
+    // No face cutoff.
+    let none = TmCutoffEstimate::from_levels_at_order([f64::INFINITY; 3], ElementOrder::P2)
+        .with_element_order(ElementOrder::P2);
+    assert!(!none.k_c().is_finite());
+    let d = face.guide_section_tm_diagnostic::<B>(&g.mesh, &none, None, reach, &device());
+    assert_eq!(
+        d.source,
+        SectionTmSource::MarginLaw {
+            reason: SectionTmFallback::NoFaceCutoff
+        },
+        "{d:?}"
+    );
+    // No tet over the face.
+    let d = face.guide_section_tm_diagnostic::<B>(&no_tets, &p2, None, reach, &device());
+    assert_eq!(
+        d.source,
+        SectionTmSource::MarginLaw {
+            reason: SectionTmFallback::EmptySection
+        },
+        "{d:?}"
+    );
+    assert_eq!(d.margin_law_guard_k_c.to_bits(), p2.guard_k_c().to_bits());
+    // A guide beyond the reach: typed, with the guide's extent along the
+    // port normal, and the margin law bit for bit.
+    let long = extruded_rect_waveguide_mesh(4, 2, 8, 2.0, 1.0, 8.0);
+    let (face, p2, reach) = face_estimate(&long.mesh, &long.port1_faces, ElementOrder::P2);
+    let extent = face.guide_scan(&long.mesh).far_extent();
+    assert!(
+        (extent - 8.0).abs() < 1e-9 && reach < 8.0,
+        "extent {extent}, reach {reach}"
+    );
+    let d = face.guide_section_tm_diagnostic::<B>(&long.mesh, &p2, None, reach, &device());
+    assert_eq!(
+        d.source,
+        SectionTmSource::MarginLaw {
+            reason: SectionTmFallback::GuideBeyondReach { extent, reach }
+        },
+        "{d:?}"
+    );
+    assert_eq!(d.margin_law_guard_k_c.to_bits(), p2.guard_k_c().to_bits());
+    assert!(d.k_tm().is_none() && !d.is_computed());
+    let note = d.note().expect("note");
+    assert!(
+        note.contains("beyond the section reach")
+            && note.contains(&format!("reach {reach:.3}"))
+            && note.contains(&format!("{:.4}", p2.guard_k_c())),
+        "{note}"
+    );
+    let undefined =
+        face.guide_section_tm_diagnostic::<B>(&long.mesh, &p2, None, f64::NAN, &device());
+    assert_eq!(
+        undefined.source,
+        SectionTmSource::MarginLaw {
+            reason: SectionTmFallback::UndefinedReach
+        }
+    );
+    assert_eq!(
+        undefined.margin_law_guard_k_c.to_bits(),
+        p2.guard_k_c().to_bits()
+    );
+    // A reach that covers the guide: eligible, the same estimate as with
+    // the window of the guard, and a note that says it is not a bound.
+    let (face, p2, reach) = face_estimate(&g.mesh, &g.port1_faces, ElementOrder::P2);
+    let extent = face.guide_scan(&g.mesh).far_extent();
+    let d = face.guide_section_tm_diagnostic::<B>(&g.mesh, &p2, None, reach, &device());
+    let wide = face.guide_section_tm_diagnostic::<B>(&g.mesh, &p2, None, extent, &device());
+    assert!(d.is_computed() && wide.is_computed(), "{d:?}");
+    assert_eq!(d.source, wide.source);
+    let unbounded =
+        face.guide_section_tm_diagnostic::<B>(&g.mesh, &p2, None, f64::INFINITY, &device());
+    assert_eq!(d.source, unbounded.source);
+    assert_eq!(d.margin_law_guard_k_c.to_bits(), p2.guard_k_c().to_bits());
+    let note = d.note().expect("note");
+    assert!(
+        note.contains("a diagnostic, not a bound")
+            && note.contains(&format!("k_c {:.4}", d.k_tm().expect("estimate")))
+            && note.contains(&format!("margin-law guard is {:.4}", p2.guard_k_c())),
+        "{note}"
+    );
+}
+
+#[test]
+fn guide_section_tm_diagnostic_exhausts_physical_modes() {
+    // Both physical modes are below the face cutoff and neither is TM-like.
+    let mesh = TetMesh {
+        nodes: vec![
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0., 4., 0.],
+            [0., 0., 1.5],
+            [0., 0., -1.5],
+        ],
+        tets: vec![[0, 1, 2, 3], [0, 2, 1, 4]],
+        physical_groups: Default::default(),
+    };
+    let (face, est, _) = face_estimate(&mesh, &[[0, 1, 3], [0, 4, 1]], ElementOrder::P2);
+    let reach = tm_guard_axial_reach(est.k_c(), est.k_c() / 8.);
+    let d = face.guide_section_tm_diagnostic::<B>(&mesh, &est, None, reach, &device());
+    assert_eq!(
+        d.source,
+        SectionTmSource::MarginLaw {
+            reason: SectionTmFallback::NoTmLikeMode
+        }
+    );
+    assert_eq!(d.margin_law_guard_k_c.to_bits(), est.guard_k_c().to_bits());
+}
+
+/// The library's guide-section diagnostic is the option 1 the #955 tables
+/// measured, where it applies. On eligible guides it equals the
+/// reproduction from `1cae001f` bit for bit and the committed
+/// `measurement_table.toml` rows (structured meshes here, as recorded on
+/// macOS), class for class and to 1e-6: computed rows and depth-sensitive
+/// ones.
+#[test]
+fn guide_section_tm_diagnostic_matches_the_committed_option1_baseline() {
+    // (committed label, mesh): small structured guides, rows the library
+    // computes and rows whose two depths disagree. The slow structured
+    // rows (fine layers) are the ignored measurement table's, in release.
+    let cases: [(&str, TetMesh); 6] = [
+        (
+            "structured 2×1, face 4×2, 1 layer(s) over 1",
+            extruded_rect_waveguide_mesh(4, 2, 1, 2.0, 1.0, 1.0).mesh,
+        ),
+        (
+            "coarse face 3×1, face 3×1, 1 layer(s) over 1.5",
+            extruded_rect_waveguide_mesh(3, 1, 1, 3.0, 1.0, 1.5).mesh,
+        ),
+        (
+            "coarse face 2×1, face 2×1, 2 layer(s) over 2.5",
+            extruded_rect_waveguide_mesh(2, 1, 2, 2.0, 1.0, 2.5).mesh,
+        ),
+        (
+            "one element across 2×1, face 4×1, 1 layer(s) over 0.999",
+            extruded_rect_waveguide_mesh(4, 1, 1, 2.0, 1.0, 0.999).mesh,
+        ),
+        (
+            "coarse face over 2 layers, 1×1, face 1×1, over 1",
+            extruded_rect_waveguide_mesh(1, 1, 2, 1.0, 1.0, 1.0).mesh,
+        ),
+        (
+            "one element across 2×1, face 4×1, 2 layer(s) over 2",
+            extruded_rect_waveguide_mesh(4, 1, 2, 2.0, 1.0, 2.0).mesh,
+        ),
+    ];
+    let mut classes = [0usize; 2];
+    for (label, mesh) in &cases {
+        let t0 = std::time::Instant::now();
+        let (opt1, diag, est) = section_pair(mesh);
+        let (k_face, law) = (est.k_c(), est.guard_k_c());
+        section_vs_baseline(&diag, &opt1, law, k_face).unwrap_or_else(|e| panic!("{label}: {e}"));
+        let (committed, source) = committed_option1(label);
+        let class = section_class(&diag);
+        assert_eq!(
+            class,
+            if source == "Computed" {
+                "Computed3d"
+            } else {
+                "DepthSensitive"
+            },
+            "{label}: committed {source}"
+        );
+        let got = section_as_option1(&diag, k_face).expect("an eligible guide");
+        assert!(
+            (got / committed - 1.0).abs() < 1e-6,
+            "{label}: {got} against the committed {committed} ({source})"
+        );
+        classes[usize::from(class != "Computed3d")] += 1;
+        eprintln!(
+            "{label}: guide-section diagnostic {class} {got:.6} (committed {committed:.6}); interim \
+             {law:.6} ({} ms)",
+            t0.elapsed().as_millis()
+        );
+    }
+    assert_eq!(classes, [4, 2], "computed, depth-sensitive");
+}
+
+/// The diagnostic reads extent and axial field along the port's **own**
+/// normal (issue #955): the same guide turned so that its port is normal
+/// to `x` gives the estimate, section depths and axial share of the
+/// `z`-normal port, at either end of the guide, and a guide beyond the
+/// reach is beyond it whichever way it is turned.
+#[test]
+fn guide_section_tm_diagnostic_reads_the_port_normal() {
+    let g = extruded_rect_waveguide_mesh(4, 2, 2, 2.0, 1.0, 1.0);
+    let (face, est, reach) = face_estimate(&g.mesh, &g.port1_faces, ElementOrder::P2);
+    assert!(
+        (face.normal[2].abs() - 1.0).abs() < 1e-12,
+        "{:?}",
+        face.normal
+    );
+    let d = face.guide_section_tm_diagnostic::<B>(&g.mesh, &est, None, reach, &device());
+    let SectionTmSource::Computed3d {
+        k_c,
+        depth,
+        depth_shallow,
+        axial_share,
+        ..
+    } = d.source
+    else {
+        panic!("{d:?}")
+    };
+    assert!(depth > depth_shallow && depth_shallow > 0.0, "{d:?}");
+    let turned = z_axis_on_x(&g.mesh);
+    assert!(
+        g.port1_faces
+            .iter()
+            .flatten()
+            .all(|&n| turned.nodes[n as usize][0].abs() < 1e-12),
+        "the turned port lies on x = 0"
+    );
+    let (face_x, est_x, reach_x) = face_estimate(&turned, &g.port1_faces, ElementOrder::P2);
+    assert!(
+        (face_x.normal[0].abs() - 1.0).abs() < 1e-12
+            && face_x.normal[1].abs() < 1e-12
+            && face_x.normal[2].abs() < 1e-12,
+        "{:?}",
+        face_x.normal
+    );
+    let x = face_x.guide_section_tm_diagnostic::<B>(&turned, &est_x, None, reach_x, &device());
+    let SectionTmSource::Computed3d {
+        k_c: k_x,
+        depth: depth_x,
+        depth_shallow: shallow_x,
+        axial_share: share_x,
+        ..
+    } = x.source
+    else {
+        panic!("{x:?}")
+    };
+    assert!((k_x / k_c - 1.0).abs() < 1e-9, "{k_x} against {k_c}");
+    assert!(
+        (depth_x - depth).abs() < 1e-12 && (shallow_x - depth_shallow).abs() < 1e-12,
+        "{depth_x} / {shallow_x} against {depth} / {depth_shallow}"
+    );
+    assert!(
+        (share_x / axial_share - 1.0).abs() < 1e-9,
+        "{share_x} against {axial_share}"
+    );
+    // The other end of the guide.
+    let (face, est, reach) = face_estimate(&g.mesh, &g.port2_faces, ElementOrder::P2);
+    let far = face.guide_section_tm_diagnostic::<B>(&g.mesh, &est, None, reach, &device());
+    let k_far = far.k_tm().expect("the far port is eligible too");
+    assert!((k_far / k_c - 1.0).abs() < 1e-9, "{k_far} against {k_c}");
+    // Beyond the reach, on either port and either orientation.
+    let long = extruded_rect_waveguide_mesh(4, 2, 8, 2.0, 1.0, 8.0);
+    let turned = z_axis_on_x(&long.mesh);
+    let (face, est, reach) = face_estimate(&long.mesh, &long.port2_faces, ElementOrder::P2);
+    let z = face.guide_section_tm_diagnostic::<B>(&long.mesh, &est, None, reach, &device());
+    let (face_x, est_x, reach_x) = face_estimate(&turned, &long.port2_faces, ElementOrder::P2);
+    let x = face_x.guide_section_tm_diagnostic::<B>(&turned, &est_x, None, reach_x, &device());
+    for d in [&z, &x] {
+        let SectionTmSource::MarginLaw {
+            reason: SectionTmFallback::GuideBeyondReach { extent, reach },
+        } = &d.source
+        else {
+            panic!("{d:?}")
+        };
+        assert!((extent - 8.0).abs() < 1e-9 && *reach < 8.0, "{d:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 13. Does a TE₁₀ drive excite the TM-like box modes the guards miss?
 //     (issue #1032)
 // ---------------------------------------------------------------------------
 //
@@ -4873,9 +5789,8 @@ fn length_change(
     worst
 }
 
-/// One row of the long-guide table (`benchmarks/tm_guard_955/
-/// long_guide_table.toml`) as the excitation table reads it: the guide, and
-/// per guard its value and its committed verdict `(verdict, mode k)`.
+/// A guide from the archived Gmsh 4.15.2-git table, with the guard values
+/// and verdicts used by the excitation probe.
 #[derive(Debug, Clone)]
 struct LongGuideRecord {
     a: f64,
@@ -4885,12 +5800,12 @@ struct LongGuideRecord {
     guards: Vec<(&'static str, f64, String, f64)>,
 }
 
-/// The committed long-guide table's rows.
+/// Original long-guide measurements for the Gmsh 4.15.2-git excitation probe.
 fn long_guide_records() -> Vec<LongGuideRecord> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../benchmarks/tm_guard_955/long_guide_table.toml");
+        .join("../../benchmarks/tm_guard_955/long_guide_table_4.15.2-git.toml");
     let doc: toml::Value = std::fs::read_to_string(&path)
-        .expect("long_guide_table.toml")
+        .expect("archived Gmsh 4.15.2-git long-guide table")
         .parse::<toml::Table>()
         .map(toml::Value::Table)
         .expect("TOML");
@@ -4991,12 +5906,11 @@ fn excitation_rows() -> Vec<(LongGuideRecord, ElementOrder, &'static str)> {
 
 /// **Issue #1032: does a TE₁₀ drive excite the TM-like box modes the guards
 /// miss on long guides?** The long-guide table
-/// ([`tm_guard_p2_long_guide_table`]) finds, by the exact classifier, the
-/// interim law at or above the box's lowest TM-like mode on 3 rows, option
-/// 1 (reproduced) on 21, option 3 used directly on 173, and the report-only
-/// p=1 guard on 12 (with Gmsh 4.15.2). Under "guard below every TM-like box
-/// mode" each is a miss whether or not a TE₁₀ drive couples to the mode.
-/// This table measures the coupling.
+/// ([`tm_guard_p2_long_guide_table`]) on Gmsh 4.15.2-git found the interim
+/// law at or above the box's lowest TM-like mode on 3 rows by the exact
+/// classifier, option 1 on 21, option 3 on 173, and the p=1 guard on 12. Under "guard
+/// below every TM-like box mode" each is a miss whether or not a TE₁₀
+/// drive couples to the mode. This table measures the coupling.
 ///
 /// Rows ([`excitation_rows`]): every interim and option-1 miss and a sample
 /// of 10 option-3-only misses at p=2, every p=1 miss at p=1, and six
@@ -5037,7 +5951,8 @@ fn excitation_rows() -> Vec<(LongGuideRecord, ElementOrder, &'static str)> {
 /// moves only that control's verdict. Both verdicts are in the artifact
 /// and pinned.
 ///
-/// **Measured** (Gmsh 4.15.2, pinned; bracket as excited / weak / not):
+/// **Measured** on the 4.15.2 development build (`4.15.2-git`; see
+/// **Status** below), pinned; bracket as excited / weak / not:
 /// the interim law's 3 misses 3 / 0 / 0, option 1's 21 misses 20 / 1 / 0,
 /// option 3's 33 probed misses 32 / 1 / 0, the p=1 guard's 12 misses
 /// 11 / 0 / 1. The bracket verdict counts TM-like content within
@@ -5062,6 +5977,15 @@ fn excitation_rows() -> Vec<(LongGuideRecord, ElementOrder, &'static str)> {
 /// ports change the end condition), and its width at the 0.01 excess level
 /// is 1.5e-4 to 2.4e-2 of `k` (median 1e-2), apart from the weak row: wide
 /// enough for any ordinary sweep to land on.
+///
+/// **Status (issue #1916).** That run, the committed
+/// `benchmarks/tm_guard_955/excitation_table.toml` and every pin in the
+/// test body below (the row set `[33, 12, 6]`, the per-guard verdicts, the
+/// named rows) describe the long-guide table as the 4.15.2 development
+/// build meshed it. To reproduce the probe, use that Gmsh build.
+/// [`excitation_rows`] reads its archived long-guide table, including the
+/// original guard and mode reference values. Excitation on the release
+/// meshes remains unmeasured.
 #[test]
 #[ignore = "heavy: about 50 dense driven scans (thousands of solves each) on Gmsh guides 5.5-12 deep; needs gmsh; GEODE_BLESS_955=1 cargo test -p geode-core --release --test wave_port_p2 -- --ignored tm_guard_excitation_table --nocapture"]
 fn tm_guard_excitation_table() {
@@ -5628,7 +6552,9 @@ fn tm_guard_excitation_table() {
         "the re-meshed rows differ from the committed long-guide table (Gmsh {version}): \
          {mismatch:?}"
     );
-    // Pinned at Gmsh 4.15.2 (issue #1032): per guard, (probed misses,
+    // Pinned at the Gmsh 4.15.2 development build (`4.15.2-git`; issue
+    // #1032, not re-run on the release build: see the test's Status note):
+    // per guard, (probed misses,
     // bracket, bracket by the pre-registered rule, band up to the guard,
     // band by the pre-registered rule), each as (excited, weak, not
     // excited). The pre-registered rule agrees with the final one on every

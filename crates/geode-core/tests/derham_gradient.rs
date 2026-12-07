@@ -1,6 +1,7 @@
 //! Tests for the discrete gradient operator `d⁰` (`geode_core::derham`).
 //!
-//! Covers the four acceptance checks from issue #58:
+//! Covers the acceptance checks from issue #58 and the dense interior
+//! restriction of issue #1932:
 //!   1. Shape: `d⁰` is `n_edges × n_nodes`.
 //!   2. Sparsity: every row has exactly two nonzeros (one `+1`, one `−1`)
 //!      summing to zero.
@@ -8,10 +9,19 @@
 //!   4. Closed-loop consistency: the signed edge-gradient sum around any
 //!      triangular face of the cube fixture vanishes (precursor to the
 //!      Phase 2 `d¹ · d⁰ = 0` test).
+//!   5. Dense interior restriction (#1932): `restrict_gradient_dense` is
+//!      `gradient_map` sliced by the edge and node masks, keyed on the
+//!      edge list alone (one body for tetrahedral and 2-D triangular
+//!      meshes), and `rank_via_svd` applies the shared rank threshold.
 
 use std::collections::{BTreeMap, HashMap};
 
-use geode_core::derham::{apply_gradient, gradient_map};
+use faer::Mat;
+use geode_core::analytic::waveguide::{TriMesh, restrict_gradient_dense_2d};
+use geode_core::assembly::nedelec;
+use geode_core::derham::{
+    DERHAM_RANK_THRESHOLD_REL, apply_gradient, gradient_map, rank_via_svd, restrict_gradient_dense,
+};
 use geode_core::mesh::{TetMesh, cube_tet_mesh};
 
 /// A single tet on nodes 0..4. Connectivity is all that matters for `d⁰`;
@@ -195,4 +205,117 @@ fn closed_loop_signed_sum_vanishes_on_cube_faces() {
             );
         }
     }
+}
+
+/// Masks for the cube fixture that keep a non-trivial mix of rows and
+/// columns: edge `i` survives unless `i % 3 == 0`, node `j` iff `j % 2 == 0`.
+fn cube_masks(mesh: &TetMesh) -> (Vec<bool>, Vec<bool>) {
+    let edge_mask: Vec<bool> = (0..mesh.edges().len()).map(|i| i % 3 != 0).collect();
+    let node_mask: Vec<bool> = (0..mesh.n_nodes()).map(|j| j % 2 == 0).collect();
+    (edge_mask, node_mask)
+}
+
+/// Indices of the `true` entries of `mask`, in order.
+fn kept(mask: &[bool]) -> Vec<usize> {
+    mask.iter()
+        .enumerate()
+        .filter_map(|(i, &b)| b.then_some(i))
+        .collect()
+}
+
+/// Assert that `got` is `full` with the masked-out rows and columns
+/// dropped, in index order.
+fn assert_is_restriction(got: &Mat<f64>, full: &Mat<f64>, edge_mask: &[bool], node_mask: &[bool]) {
+    let edges = kept(edge_mask);
+    let nodes = kept(node_mask);
+    assert_eq!(got.nrows(), edges.len());
+    assert_eq!(got.ncols(), nodes.len());
+    for (r, &i) in edges.iter().enumerate() {
+        for (c, &j) in nodes.iter().enumerate() {
+            assert_eq!(
+                got[(r, c)],
+                full[(i, j)],
+                "d⁰[{r}, {c}] (edge {i}, node {j})"
+            );
+        }
+    }
+}
+
+#[test]
+fn restrict_gradient_dense_matches_sliced_gradient_map() {
+    let mesh = cube_tet_mesh(2, 1.0);
+    let (edge_mask, node_mask) = cube_masks(&mesh);
+    let full = gradient_map(&mesh).to_dense();
+
+    let d0 = restrict_gradient_dense(&mesh.edges(), mesh.n_nodes(), &edge_mask, &node_mask);
+    assert_is_restriction(&d0, &full, &edge_mask, &node_mask);
+
+    // All-true masks return the whole operator.
+    let all_edges = vec![true; edge_mask.len()];
+    let all_nodes = vec![true; node_mask.len()];
+    let whole = restrict_gradient_dense(&mesh.edges(), mesh.n_nodes(), &all_edges, &all_nodes);
+    assert_is_restriction(&whole, &full, &all_edges, &all_nodes);
+
+    // The tetrahedral wrapper in `assembly::nedelec` is the same operator.
+    let via_tet = nedelec::restrict_gradient_dense(&mesh, &edge_mask, &node_mask);
+    assert_is_restriction(&via_tet, &full, &edge_mask, &node_mask);
+}
+
+#[test]
+fn restrict_gradient_dense_is_keyed_on_the_edge_list_not_the_mesh() {
+    // A unit square split along its 1–2 diagonal; `TriMesh::edges` lists
+    // its five edges lower-tag-first.
+    let tri = TriMesh {
+        nodes: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+        tris: vec![[0, 1, 2], [1, 3, 2]],
+    };
+    let edges = tri.edges();
+    assert_eq!(edges, vec![[0, 1], [0, 2], [1, 2], [1, 3], [2, 3]]);
+
+    // Drop edges (0,2) and (2,3), and node 2 (the wall): the kept rows are
+    // (0,1), (1,2), (1,3) and the kept columns are nodes 0, 1, 3.
+    let edge_mask = [true, false, true, true, false];
+    let node_mask = [true, true, false, true];
+    let expected = [
+        [-1.0, 1.0, 0.0], // (0,1)
+        [0.0, -1.0, 0.0], // (1,2): node 2 is on the wall
+        [0.0, -1.0, 1.0], // (1,3)
+    ];
+    let d0 = restrict_gradient_dense(&edges, tri.n_nodes(), &edge_mask, &node_mask);
+    assert_eq!(d0.nrows(), 3);
+    assert_eq!(d0.ncols(), 3);
+    for (r, row) in expected.iter().enumerate() {
+        for (c, &want) in row.iter().enumerate() {
+            assert_eq!(d0[(r, c)], want, "d⁰[{r}, {c}]");
+        }
+    }
+
+    // The 2-D waveguide wrapper hands the same edge list to the same builder.
+    let via_tri = restrict_gradient_dense_2d(&tri, &edge_mask, &node_mask);
+    for r in 0..3 {
+        for c in 0..3 {
+            assert_eq!(via_tri[(r, c)], d0[(r, c)], "d⁰[{r}, {c}] via TriMesh");
+        }
+    }
+}
+
+#[test]
+fn rank_via_svd_counts_singular_values_above_the_relative_threshold() {
+    // σ = (1, 1e-13): the second sits below DERHAM_RANK_THRESHOLD_REL · σ_max
+    // and must count as a kernel direction.
+    let tiny = Mat::<f64>::from_fn(2, 2, |i, j| match (i, j) {
+        (0, 0) => 1.0,
+        (1, 1) => 1e-13,
+        _ => 0.0,
+    });
+    assert_eq!(rank_via_svd(&tiny, DERHAM_RANK_THRESHOLD_REL), 1);
+
+    // The reference tet's d⁰ has rank n_nodes − 1 = 3 (the constants span
+    // the kernel); masking node 0 as the wall leaves the same rank.
+    let mesh = reference_tet();
+    let full = restrict_gradient_dense(&mesh.edges(), mesh.n_nodes(), &[true; 6], &[true; 4]);
+    assert_eq!(rank_via_svd(&full, DERHAM_RANK_THRESHOLD_REL), 3);
+    let wall = [false, true, true, true];
+    let pec = restrict_gradient_dense(&mesh.edges(), mesh.n_nodes(), &[true; 6], &wall);
+    assert_eq!(rank_via_svd(&pec, DERHAM_RANK_THRESHOLD_REL), 3);
 }

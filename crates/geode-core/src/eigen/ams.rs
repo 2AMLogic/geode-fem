@@ -991,7 +991,8 @@ pub(super) fn lu_solve(lu: &Lu<usize, f64>, b: &[f64], out: &mut [f64]) {
 /// Few-sweep **symmetric Gauss–Seidel** approximate solver for an SPD coarse
 /// operator (issue #551), replacing the single-level direct LU factor.
 ///
-/// Holds a row-wise (CSR) copy of the coarse operator and its inverse-diagonal.
+/// Holds the coarse operator as a [`CsrOp`] (CSR rows plus the cached
+/// inverse-diagonal) — the same kernel as the SGS edge smoother.
 /// [`Self::solve`] runs `sweeps` symmetric sweeps (each = one forward GS sweep
 /// followed by one backward GS sweep) starting from a zero guess. For an SPD
 /// operator SGS converges, so a fixed number of symmetric SGS–Richardson
@@ -999,104 +1000,26 @@ pub(super) fn lu_solve(lu: &Lu<usize, f64>, b: &[f64], out: &mut [f64]) {
 /// — exactly the property that keeps the enclosing V-cycle a valid CG
 /// preconditioner. Each apply is `O(nnz)`; no global factor is stored.
 pub(crate) struct SgsCoarseSolver {
-    /// Operator dimension (`node_dim` for `C`, `3·node_dim` for `Πᵀ A Π`).
-    n: usize,
-    /// CSR row pointers (`n + 1`).
-    row_ptr: Vec<usize>,
-    /// CSR column indices (includes the diagonal entry).
-    col_idx: Vec<usize>,
-    /// CSR values, aligned with [`Self::col_idx`].
-    val: Vec<f64>,
-    /// Inverse main diagonal `1 / A_ii` (fallback `1.0` on a zero pivot).
-    inv_diag: Vec<f64>,
+    op: CsrOp,
     /// Symmetric sweep count (forward + backward per sweep).
     sweeps: usize,
 }
 
 impl SgsCoarseSolver {
-    /// Build the CSR + inverse-diagonal from a CSC coarse operator. The coarse
-    /// operator is symmetric, so its CSC columns are its CSR rows; we still
-    /// transpose explicitly (cheap, `O(nnz)`) rather than assume the layout.
+    /// Build from a CSC coarse operator ([`CsrOp::from_csc`] transposes it
+    /// into CSR and caches its inverse-diagonal).
     fn from_csc(a: SparseColMatRef<'_, usize, f64>, sweeps: usize) -> Self {
-        let n = a.ncols();
-        let col_ptr = a.col_ptr();
-        let row_idx = a.row_idx();
-        let val = a.val();
-        // Row buckets: rows[i] = list of (col, value) for row i of A.
-        let mut rows: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
-        for j in 0..n {
-            for k in col_ptr[j]..col_ptr[j + 1] {
-                rows[row_idx[k]].push((j, val[k]));
-            }
-        }
-        let nnz: usize = rows.iter().map(|r| r.len()).sum();
-        let mut row_ptr = Vec::with_capacity(n + 1);
-        let mut col_idx = Vec::with_capacity(nnz);
-        let mut vals = Vec::with_capacity(nnz);
-        let mut inv_diag = vec![1.0_f64; n];
-        row_ptr.push(0);
-        for (i, row) in rows.iter().enumerate() {
-            let mut dii = 0.0;
-            for &(j, v) in row {
-                col_idx.push(j);
-                vals.push(v);
-                if j == i {
-                    dii += v;
-                }
-            }
-            if dii.abs() > 0.0 {
-                inv_diag[i] = 1.0 / dii;
-            }
-            row_ptr.push(col_idx.len());
-        }
         Self {
-            n,
-            row_ptr,
-            col_idx,
-            val: vals,
-            inv_diag,
+            op: CsrOp::from_csc(a),
             sweeps,
         }
-    }
-
-    /// One Gauss–Seidel update of row `i` in place: `y_i ← D_ii⁻¹ (b_i − Σ_{j≠i} A_ij y_j)`.
-    #[inline]
-    fn update_row(&self, i: usize, b: &[f64], y: &mut [f64]) {
-        let mut s = b[i];
-        for k in self.row_ptr[i]..self.row_ptr[i + 1] {
-            let j = self.col_idx[k];
-            if j != i {
-                s -= self.val[k] * y[j];
-            }
-        }
-        y[i] = self.inv_diag[i] * s;
     }
 
     /// Approximately solve `A y = b` with `sweeps` symmetric GS sweeps from a
     /// zero start. `y` is overwritten (length `n`).
     fn solve(&self, b: &[f64], y: &mut [f64]) {
-        y.iter_mut().for_each(|v| *v = 0.0);
-        for _ in 0..self.sweeps {
-            for i in 0..self.n {
-                self.update_row(i, b, y);
-            }
-            for i in (0..self.n).rev() {
-                self.update_row(i, b, y);
-            }
-        }
-    }
-
-    /// `y = A · x` for the stored coarse operator (used by the coarse-solver
-    /// residual/SPD unit tests).
-    #[cfg(test)]
-    fn spmv(&self, x: &[f64], y: &mut [f64]) {
-        for (i, out) in y.iter_mut().enumerate() {
-            let mut s = 0.0;
-            for k in self.row_ptr[i]..self.row_ptr[i + 1] {
-                s += self.val[k] * x[self.col_idx[k]];
-            }
-            *out = s;
-        }
+        y.fill(0.0);
+        self.op.smooth(b, y, self.sweeps);
     }
 }
 

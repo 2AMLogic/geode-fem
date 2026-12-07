@@ -117,6 +117,8 @@ pub use wave_p2::{
     wave_port_from_faces_on_space, waveguide_mode_reduce_on_space,
 };
 pub use wave_tm_guide::{
-    GuideTmGuard, ShareFreeCutoff, ShareFreeError, TM_GUIDE_SHALLOW_FRACTION, TM_LIKE_AXIAL_SHARE,
-    TmCutoffSource, TmMarginLawReason, share_free_tm_cutoff,
+    GuideSectionTm, GuideTmGuard, MAX_SECTION_MODES, SectionTmFallback, SectionTmMode,
+    SectionTmSource, ShareFreeCutoff, ShareFreeError, TM_GUIDE_SHALLOW_FRACTION,
+    TM_LIKE_AXIAL_SHARE, TM_SECTION_MARGIN, TmCutoffSource, TmMarginLawReason,
+    guide_section_tm_cutoff, share_free_tm_cutoff,
 };
