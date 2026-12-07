@@ -43,7 +43,9 @@
 //!   [`solve_wave_port_spec_sweep_on_space`],
 //!   [`solve_mixed_port_spec_sweep_on_space`]) — geometric wave ports on an
 //!   order-pluggable H(curl) space, including p=2 (Epic #836 Phase 3a, issue
-//!   #884); the TE-only TM guard takes its P2 face estimate from
+//!   #884), and since issue #1908 the **hybrid** ones at p=2 too, through the
+//!   p=2 hybrid face pencil with the Phase 2 tracking, reports and warnings;
+//!   the TE-only TM guard takes its P2 face estimate from
 //!   [`PortFaceProjection::tm_cutoff_estimate_at_order`] and the same margin
 //!   law at every order ([`tm_guard_margin`], issue #905).
 //!

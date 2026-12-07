@@ -432,6 +432,38 @@ fn p2_level(
     opts: &HybridPortOpts,
 ) -> Result<MatchedLevelP2, HybridPortError> {
     let r = UniformRefinement::new(face.mesh, eps, face.interior_edge_mask, face.free_node_mask);
+    let RefinedLevel { modes, matches } = p2_matched_level(face.mesh, &r, face.k0, coarse, opts)?;
+    Ok(MatchedLevelP2 {
+        refinement: r,
+        modes,
+        matches,
+    })
+}
+
+/// A refined (`h/2`) solve of the accuracy estimate with the matches of the
+/// coarse modes onto it (issue #1908: the p=2 hybrid wave port evaluates the
+/// matched refined modes and their line quantities on the same level).
+pub(crate) struct RefinedLevel {
+    /// The mode set of the refined face.
+    pub(crate) modes: HybridPortModeSet,
+    /// Per coarse mode: the matched refined index and B-pairing overlap
+    /// (`None` below [`MATCH_MIN_OVERLAP`]).
+    pub(crate) matches: Vec<Option<(usize, f64)>>,
+}
+
+/// The refined solve and matches of [`p2_level`] on a refinement the caller
+/// already holds: the p=2 modes of `refinement` (built from `coarse_mesh`)
+/// at `k0` and, per coarse mode, the index and B-pairing overlap of its
+/// counterpart — the p=2 twin of [`solve_refined`] followed by
+/// [`match_refined_modes`].
+pub(crate) fn p2_matched_level(
+    coarse_mesh: &TriMesh,
+    refinement: &UniformRefinement,
+    k0: f64,
+    coarse: &[&HybridPortMode],
+    opts: &HybridPortOpts,
+) -> Result<RefinedLevel, HybridPortError> {
+    let r = refinement;
     let masks =
         HybridPecMasksP2::from_free_masks(&r.mesh, &r.interior_edge_mask, &r.free_node_mask);
     let refined = solve_hybrid_port_modes_p2(
@@ -439,7 +471,7 @@ fn p2_level(
         &r.eps_r,
         &masks.interior_dof_mask,
         &masks.free_node_mask,
-        face.k0,
+        k0,
         &HybridPortOpts {
             carry_complex_pairs: true,
             ..*opts
@@ -454,7 +486,7 @@ fn p2_level(
     let matches = coarse
         .iter()
         .map(|m| {
-            let prolonged = prolong_p2(face.mesh, &r.mesh, &m.e_t);
+            let prolonged = prolong_p2(coarse_mesh, &r.mesh, &m.e_t);
             best_match(
                 m,
                 &refined,
@@ -463,8 +495,7 @@ fn p2_level(
             )
         })
         .collect();
-    Ok(MatchedLevelP2 {
-        refinement: r,
+    Ok(RefinedLevel {
         modes: refined,
         matches,
     })

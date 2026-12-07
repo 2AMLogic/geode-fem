@@ -2962,10 +2962,12 @@ Order 2 runs for **`eigen`** specs (lossless and lossy, isotropic or
 diagonal-anisotropic) and **`driven`** specs with lumped ports, the direct
 solver and a dense sweep. Everything else is rejected with `invalid_spec`
 naming the feature, never solved at order 1: `extract`, `capacitance`,
-`inductance`, `wave_ports` (hybrid ports need #836 Phase 3b), `sensitivity`
-(Phase 4), `absorbing_regions`, dispersive materials, `solver.mode =
-"iterative"` (matrix-free / AMS), `sweep.adaptive` and `--outdir`. The
-single support table is `problem::p2_support` / `validate_element_order`.
+`inductance`, `wave_ports` (the wave-port sweep is not wired to the order-2
+CLI path; the library runs order-2 geometric and hybrid wave ports through
+its `*_spec_sweep_on_space` entry points), `sensitivity` (Phase 4),
+`absorbing_regions`, dispersive materials, `solver.mode = "iterative"`
+(matrix-free / AMS), `sweep.adaptive` and `--outdir`. The single support
+table is `problem::p2_support` / `validate_element_order`.
 
 The report's `mesh` block records `element_order` and `n_dofs` (global DOFs
 before PEC elimination); `n_interior` is the order-2 system size. At order 2

@@ -219,8 +219,9 @@ pub fn validate_element_order(spec: &ProblemSpec) -> Result<(), CliError> {
         if !spec.wave_ports.is_empty() {
             return no(
                 "`wave_ports`",
-                "hybrid ports at p=2 are Epic #836 Phase 3b, and the geometric wave-port sweep is \
-                 not wired to the CLI yet",
+                "the wave-port sweep is not wired to the order-2 CLI path (the library runs \
+                 geometric and hybrid wave ports at order 2 through the \
+                 `*_spec_sweep_on_space` entry points)",
             );
         }
         if spec.sweep.as_ref().is_some_and(|s| s.adaptive.is_some()) {

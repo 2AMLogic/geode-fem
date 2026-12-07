@@ -38,6 +38,15 @@
 //! for an `8h × 5h` box at `w/h = 1.9`, `ε_r = 4.4`). That is physics, so
 //! no refinement removes it and this estimate does not flag it.
 //!
+//! # p=2 (Epic #836 Phase 3b, issue #1908)
+//!
+//! [`LineGeom::new_p2`] is the same operators on the p=2 face layout, for the
+//! line-impedance estimate of a p=2 hybrid wave port: the p=2 blocks and
+//! matched gradient, each conductor at its P2-Lagrange nodes and each
+//! voltage path as the Whitney line integrals of its mesh-edge steps. The
+//! localisation below and the lossy evaluation read the P1 layout and stay
+//! p=1.
+//!
 //! # Localisation (Epic #835 Phase 5b, issue #1898)
 //!
 //! The same two line evaluations also say **where** on the coarse face the
@@ -75,10 +84,12 @@ use super::hybrid_report::{
 use crate::analytic::lossy_port_modes::{LossyHybridMode, dot_u, lossy_pairing_vector, rmatvec};
 use crate::analytic::port_mode_accuracy::UniformRefinement;
 use crate::analytic::port_modes::{
-    HybridBlocks, HybridPortMode, assemble_hybrid_blocks, discrete_gradient, sparse_matvec,
+    HybridBlocks, HybridPortMode, assemble_hybrid_blocks, assemble_hybrid_blocks_p2,
+    conductor_nodes_p2, discrete_gradient, discrete_gradient_p2, n_dof_2d_p2_lagrange,
+    sparse_matvec,
 };
 use crate::analytic::waveguide::{
-    TRI_LOCAL_EDGES, TriMesh, tri_bary_grads, tri_nedelec_local, tri_p1_local,
+    TRI_LOCAL_EDGES, TriMesh, n_dof_2d_nedelec2, tri_bary_grads, tri_nedelec_local, tri_p1_local,
 };
 
 const ZERO: c64 = c64 { re: 0.0, im: 0.0 };
@@ -354,6 +365,10 @@ pub(super) struct LineGeom {
     d: SparseColMat<usize, f64>,
     conductors: Vec<Vec<bool>>,
     paths: Vec<Vec<(usize, f64)>>,
+    /// `true` on the p=2 layout ([`Self::new_p2`]): P2-Lagrange conductor
+    /// masks and the localisation / lossy evaluations, which read the P1
+    /// layout, are unavailable.
+    p2: bool,
 }
 
 impl LineGeom {
@@ -380,17 +395,63 @@ impl LineGeom {
             blocks,
             conductors: level.conductors.clone(),
             paths,
+            p2: false,
         })
     }
 
-    /// `true` when `m` lives on this level's lossless P1 layout: one `ẽ_t`
-    /// coefficient per mesh edge and one `ẽ_z` coefficient per node. A
-    /// quadratic ([`solve_hybrid_port_modes_p2`]) mode has more of both and
-    /// would index past the P1 operators.
-    ///
-    /// [`solve_hybrid_port_modes_p2`]: crate::analytic::port_modes::solve_hybrid_port_modes_p2
+    /// [`Self::new`] on the **p=2** layout of `level` (issue #1908): the
+    /// p=2 blocks and matched gradient, each conductor at its P2-Lagrange
+    /// nodes ([`conductor_nodes_p2`]: its vertices and the midpoints of the
+    /// PEC edges `!pec_edges` with both ends on it) and each voltage path as
+    /// the Whitney DOFs of its mesh-edge steps — the line integrals of the
+    /// p=2 field, exact on every mesh edge, so the refined level's path
+    /// through the edge midpoints is read the same way. `None` if the blocks
+    /// do not assemble or a path step is not a mesh edge.
+    pub(super) fn new_p2(
+        mesh: &TriMesh,
+        eps_r: &[f64],
+        level: &LineLevel,
+        pec_edges: &[bool],
+    ) -> Option<Self> {
+        let blocks = assemble_hybrid_blocks_p2(mesh, eps_r).ok()?;
+        let idx: HashMap<(u32, u32), usize> = mesh
+            .edges()
+            .iter()
+            .enumerate()
+            .map(|(i, e)| ((e[0], e[1]), i))
+            .collect();
+        let paths = level
+            .paths
+            .iter()
+            .map(|p| signed_path_at(p, &idx, 2))
+            .collect::<Option<Vec<_>>>()?;
+        let conductors = level
+            .conductors
+            .iter()
+            .map(|c| conductor_nodes_p2(mesh, c, pec_edges))
+            .collect();
+        Some(Self {
+            mesh: mesh.clone(),
+            eps_r: eps_r.to_vec(),
+            d: discrete_gradient_p2(mesh),
+            blocks,
+            conductors,
+            paths,
+            p2: true,
+        })
+    }
+
+    /// `true` when `m` lives on this level's lossless layout: at p=1 one
+    /// `ẽ_t` coefficient per mesh edge and one `ẽ_z` coefficient per node;
+    /// at p=2 the Nédélec-2 trace layout and the P2-Lagrange nodes. A mode
+    /// of the other order would index past these operators.
     pub(super) fn fits(&self, m: &HybridPortMode) -> bool {
-        m.e_t.len() == self.mesh.edges().len() && m.e_z.len() == self.mesh.n_nodes()
+        if self.p2 {
+            m.e_t.len() == n_dof_2d_nedelec2(&self.mesh)
+                && m.e_z.len() == n_dof_2d_p2_lagrange(&self.mesh)
+        } else {
+            m.e_t.len() == self.mesh.edges().len() && m.e_z.len() == self.mesh.n_nodes()
+        }
     }
 
     /// [`line_real`] on this level.
@@ -399,12 +460,17 @@ impl LineGeom {
     }
 
     /// [`line_complex`] on this level with per-triangle complex `eps`.
+    ///
+    /// # Panics
+    ///
+    /// Panics in debug builds on a p=2 level (the lossy path is p=1).
     pub(super) fn line_lossy(
         &self,
         m: &LossyHybridMode,
         k0: f64,
         eps: &[c64],
     ) -> Option<HybridComplexLineReport> {
+        debug_assert!(!self.p2, "the lossy line evaluation reads the P1 layout");
         line_complex(
             &self.blocks,
             &self.d,
@@ -419,9 +485,10 @@ impl LineGeom {
 
     /// The per-triangle shares of `m`'s line quantities on this level
     /// ([`TriangleLines`]), which add up to the quantities of [`Self::line`].
-    /// `None` as there: without conductors or for `β² ≤ 0`.
+    /// `None` as there: without conductors or for `β² ≤ 0`; also `None` on a
+    /// p=2 level (the shares are evaluated on the P1 layout).
     pub(super) fn triangle_lines(&self, m: &HybridPortMode, k0: f64) -> Option<TriangleLines> {
-        if self.conductors.is_empty() || !m.is_propagating() {
+        if self.p2 || self.conductors.is_empty() || !m.is_propagating() {
             return None;
         }
         let beta = m.beta.re;
@@ -588,11 +655,21 @@ pub(super) fn signed_path(
     p: &[u32],
     idx: &HashMap<(u32, u32), usize>,
 ) -> Option<Vec<(usize, f64)>> {
+    signed_path_at(p, idx, 1)
+}
+
+/// [`signed_path`] with the Whitney DOF of an edge at `stride · e` (the p=2
+/// transverse layout puts it at `2e`): the line integral over the edge.
+fn signed_path_at(
+    p: &[u32],
+    idx: &HashMap<(u32, u32), usize>,
+    stride: usize,
+) -> Option<Vec<(usize, f64)>> {
     p.windows(2)
         .map(|w| {
             let (a, b) = (w[0], w[1]);
             let e = *idx.get(&(a.min(b), a.max(b)))?;
-            Some((e, if a < b { 1.0 } else { -1.0 }))
+            Some((stride * e, if a < b { 1.0 } else { -1.0 }))
         })
         .collect()
 }

@@ -905,9 +905,35 @@ fn p2_wave_port_errors_are_typed() {
         run(&other, &mask2, &p2, SolverMode::Direct),
         Err(DrivenError::SpaceMeshMismatch { .. })
     ));
-    // Hybrid ports at p=2 are Phase 3b.
+    // A hybrid port at p=2 runs the spec driver (issue #1908; the goldens
+    // are `hybrid_strip_line_p2.rs`): one hybrid report, two channels.
     let hybrid: WavePortSpec = HybridWavePort::new(
         HybridPortFace::from_volume(&g.mesh, &g.port1_faces, &eps_re).expect("hybrid face"),
+        vec![one()],
+    )
+    .into();
+    let specs = [hybrid, WavePortSpec::from(p2[1].clone())];
+    let out = solve_wave_port_spec_sweep_on_space::<B>(
+        &s2,
+        &g.mesh,
+        DrivenMaterials::Scalar(&eps),
+        None,
+        &DrivenBcs {
+            pec_interior_mask: &mask2,
+        },
+        &specs,
+        &[],
+        &[2.0],
+        SolverMode::Direct,
+        &device(),
+    )
+    .expect("a hybrid port at p=2");
+    assert_eq!(out.hybrid.len(), 1);
+    assert_eq!(out.points[0].beta.len(), 2);
+    // A lossy hybrid face at p=2 is still refused, by type, naming the
+    // open work (its p=2 pencil) rather than the driven path.
+    let hybrid: WavePortSpec = HybridWavePort::new(
+        HybridPortFace::from_volume_lossy(&g.mesh, &g.port1_faces, &eps).expect("lossy face"),
         vec![one()],
     )
     .into();
@@ -928,7 +954,12 @@ fn p2_wave_port_errors_are_typed() {
     ) {
         Err(DrivenError::UnsupportedAtOrder { order, feature }) => {
             assert_eq!(order, ElementOrder::P2);
-            assert!(feature.contains("Phase 3b"), "{feature}");
+            println!("lossy hybrid face at p=2: {feature}");
+            assert!(feature.contains("#1905"), "{feature}");
+            assert!(
+                !feature.contains("Phase 3b") && !feature.contains("P3b"),
+                "{feature}"
+            );
         }
         other => panic!("expected UnsupportedAtOrder, got {other:?}"),
     }
