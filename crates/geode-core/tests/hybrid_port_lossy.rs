@@ -22,6 +22,8 @@
 //!
 //! Run: `cargo test -p geode-core --release --test hybrid_port_lossy -- --nocapture`.
 
+#[path = "common/slab_port_fixture.rs"]
+mod slab_port_fixture;
 use faer::{Mat, c64};
 use geode_core::analytic::loaded_guide::{LsFamily, SlabLoadedGuide};
 use geode_core::analytic::lossy_port_modes::{
@@ -35,16 +37,11 @@ use geode_core::analytic::microstrip::{
 use geode_core::analytic::port_modes::{
     HybridPortOpts, assemble_hybrid_blocks, discrete_gradient, solve_hybrid_port_modes,
 };
-use geode_core::analytic::waveguide::{
-    TriMesh, rect_pec_interior_edges, rect_pec_interior_nodes, rect_tri_mesh,
-};
+use geode_core::analytic::waveguide::{TriMesh, rect_pec_interior_edges, rect_pec_interior_nodes};
 use geode_core::eigen::complex::{ComplexEigenSolver, FaerComplexEigensolver};
+use slab_port_fixture::{A, B as BH, D, slab_port_face};
 
-const A: f64 = 2.0;
-const BH: f64 = 1.0;
-const D: f64 = 0.5;
-
-/// Structured slab face (`nx = 2·ny`), its masks, and the slab flags.
+/// The shared slab-loaded port face (`nx = 2·ny`), its masks, and the slab flags.
 struct SlabFace {
     mesh: TriMesh,
     edge_mask: Vec<bool>,
@@ -53,19 +50,14 @@ struct SlabFace {
 }
 
 fn slab_face(ny: usize) -> SlabFace {
-    let mesh = rect_tri_mesh(2 * ny, ny, A, BH);
-    let (_, edge_mask) = rect_pec_interior_edges(&mesh, A, BH);
-    let node_mask = rect_pec_interior_nodes(&mesh, A, BH);
-    let in_slab = mesh
-        .tris
-        .iter()
-        .map(|t| t.iter().map(|&v| mesh.nodes[v as usize][1]).sum::<f64>() / 3.0 < D)
-        .collect();
+    let face = slab_port_face(ny);
+    let (_, edge_mask) = rect_pec_interior_edges(&face.mesh, A, BH);
+    let node_mask = rect_pec_interior_nodes(&face.mesh, A, BH);
     SlabFace {
-        mesh,
+        mesh: face.mesh,
         edge_mask,
         node_mask,
-        in_slab,
+        in_slab: face.in_slab,
     }
 }
 
