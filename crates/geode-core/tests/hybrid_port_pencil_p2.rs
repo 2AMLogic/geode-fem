@@ -14,15 +14,18 @@
 //! 5. degenerate clusters (#817) on the homogeneous two-strip, three-strip
 //!    and square-coax faces.
 //!
-//! Fixtures: the slab-loaded guide of `hybrid_port_modes_p2.rs` (PEC box
-//! `a = 2`, `b = 1`, slab `0 ≤ y ≤ d = b/2`, structured [`rect_tri_mesh`] with
-//! `nx = 2·ny`) for 1–4, the conductor faces of `hybrid_port_microstrip.rs`
-//! for 5. The dispersion oracle is [`SlabLoadedGuide`].
+//! Fixtures: the shared slab-loaded port face of
+//! `common/slab_port_fixture.rs` (PEC box `a = 2`, `b = 1`, slab
+//! `0 ≤ y ≤ d = b/2`, structured mesh with `nx = 2·ny`) for 1–4, the
+//! conductor faces of `hybrid_port_microstrip.rs` for 5. The dispersion
+//! oracle is [`SlabLoadedGuide`].
 //!
 //! Run: `cargo test -p geode-core --release --test hybrid_port_pencil_p2 -- --nocapture`.
 //! The numbers recorded in each test's doc comment are the measured values
 //! (release, linux x86_64, main `390bf491` + this change).
 
+#[path = "common/slab_port_fixture.rs"]
+mod slab_port_fixture;
 use faer::Mat;
 use faer::c64;
 use faer::linalg::solvers::Solve;
@@ -37,11 +40,8 @@ use geode_core::analytic::port_modes::{
     assemble_hybrid_blocks_p2, assemble_hybrid_pencil, discrete_gradient_p2,
     solve_hybrid_port_modes_p2, sparse_matvec, transverse_pairing_vector_p2,
 };
-use geode_core::analytic::waveguide::{TriMesh, rect_tri_mesh};
-
-const A: f64 = 2.0;
-const B: f64 = 1.0;
-const D: f64 = 0.5;
+use geode_core::analytic::waveguide::TriMesh;
+use slab_port_fixture::{A, B, D, slab_port_face};
 
 struct Slab {
     mesh: TriMesh,
@@ -49,24 +49,21 @@ struct Slab {
     masks: HybridPecMasksP2,
 }
 
-/// The slab-loaded guide of `hybrid_port_modes_p2.rs` at `h = b/ny`:
-/// `eps_slab` below `y = d`, `eps_top` above (equal values for a uniform fill).
+/// The shared slab-loaded port face at `h = b/ny`: `eps_slab` below `y = d`,
+/// `eps_top` above (equal values for a uniform fill).
 fn slab(ny: usize, eps_slab: f64, eps_top: f64) -> Slab {
-    assert!(
-        ny.is_multiple_of(2),
-        "ny must be even so y = d is a grid line"
-    );
-    let mesh = rect_tri_mesh(2 * ny, ny, A, B);
-    let eps_r = mesh
-        .tris
+    let face = slab_port_face(ny);
+    let eps_r = face
+        .in_slab
         .iter()
-        .map(|t| {
-            let yc = t.iter().map(|&v| mesh.nodes[v as usize][1]).sum::<f64>() / 3.0;
-            if yc < D { eps_slab } else { eps_top }
-        })
+        .map(|&s| if s { eps_slab } else { eps_top })
         .collect();
-    let masks = HybridPecMasks::from_mesh(&mesh, None).p2_masks(&mesh);
-    Slab { mesh, eps_r, masks }
+    let masks = HybridPecMasks::from_mesh(&face.mesh, None).p2_masks(&face.mesh);
+    Slab {
+        mesh: face.mesh,
+        eps_r,
+        masks,
+    }
 }
 
 fn try_slab(
