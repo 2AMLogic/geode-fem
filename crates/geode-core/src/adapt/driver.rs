@@ -22,9 +22,11 @@
 //!    [`crate::adapt::refine`]).
 //!
 //! [`adapt_driven`] and [`adapt_eigen`] are the two built-in problems.
-//! [`adapt_with`] runs the same loop around any [`LevelSolver`], which is
-//! the extension point for solvers the built-ins do not cover (wave/hybrid
-//! ports and their port-driven marking, Phase 4's goal-oriented weights).
+//! [`adapt_driven`] takes hybrid wave ports (tagged faces classified
+//! [`FaceBc::HybridPort`]), whose port-accuracy marks it reports on every
+//! level. [`adapt_with`] runs the same loop around any [`LevelSolver`],
+//! which is the extension point for solvers the built-ins do not cover
+//! (geometric wave ports, Phase 4's goal-oriented weights).
 //!
 //! # Combined indicator
 //!
@@ -100,6 +102,16 @@
 //!   incomplete. A face **without** an estimate (no refined counterpart
 //!   matched, the refined solve failed) is not reported there and stays
 //!   uncovered, and [`StopReason::TargetMetIncomplete`] says so.
+//!
+//! **The built-in driven solver** ([`adapt_driven`]) reports them for its
+//! hybrid wave ports ([`DrivenAdaptSpec::hybrid_ports`]): on every level it
+//! rebuilds each port from the tagged face triangles of the level's mesh
+//! ([`HybridPortFace::from_volume_with_pec`], so the refined port face is
+//! the level's own face) and marks it from the port's `β` and `Z₀` estimates
+//! against the thresholds of its [`HybridWavePortOpts::accuracy`]
+//! ([`PortMarks::mark_hybrid_face`]). The volume Dörfler fraction θ is the
+//! bulk fraction on the face. **The port is marked, not terminated**: see
+//! "Honest limits".
 //!
 //! # Stopping
 //!
@@ -179,10 +191,11 @@
 //!   their faces are [`BoundaryFaceKind::Robin`] with the coefficient
 //!   `iω/Z_s(ω)` and the port drive of the frequency being estimated, so a
 //!   driven spec with PEC, natural, impedance and lumped-port faces has a
-//!   COMPLETE estimate. Wave/hybrid port faces (a custom [`LevelSolver`])
-//!   are not estimated by `eta`; a solver that reports them through
-//!   [`LevelSolver::port_level`] covers them with its port accuracy estimate
-//!   (see "Port-accuracy marks").
+//!   COMPLETE estimate. Hybrid port faces are not estimated by `eta` (they
+//!   are [`BoundaryFaceKind::Uncovered`]); [`adapt_driven`] covers them with
+//!   the port's own accuracy estimate through [`LevelSolver::port_level`]
+//!   (see "Port-accuracy marks"). A geometric wave port needs a custom
+//!   [`LevelSolver`] that does the same.
 //! - **p=2** runs (driven, non-periodic; lumped ports and impedance
 //!   surfaces at p=2 come from #836 Phase 1b), but the estimator's
 //!   effectivity is validated at p=1 only
@@ -191,14 +204,21 @@
 //! - **Eigen** is the lossless p=1 PEC / natural cavity.
 //! - **Curved boundaries are not followed** by bisection
 //!   ([`crate::adapt::refine`]): the faceting error is a floor.
-//! - **Port-accuracy-driven refinement** of wave/hybrid port faces is Epic
-//!   #835 Phase 5: a [`LevelSolver`] reports the marks and the estimated
-//!   faces of each level through [`LevelSolver::port_level`], and the loop
-//!   joins them to the volume marks ("Port-accuracy marks"). The built-in
-//!   driven and eigen solvers have no such ports. Tagged port faces are
-//!   refined compatibly (tags kept, planar faces stay planar), so a
-//!   [`LevelSolver`] that builds wave ports from the tags works on every
-//!   level.
+//! - **A hybrid port is marked, not terminated** (Epic #835 Phase 5, issue
+//!   #1898). [`adapt_driven`] rebuilds a hybrid port on every level and
+//!   refines its face from the port's `β` / `Z₀` estimates, but the **volume
+//!   solve of the level does not terminate the port**: the face carries no
+//!   modal boundary condition in the level's operator, so the volume
+//!   solution near the port is not the field of the terminated guide, and
+//!   `η` is the estimate of the problem as assembled. The port's own error
+//!   (the 2-D face solve, independent of the volume solution) is what drives
+//!   the marks. Wiring the rank-N modal termination of the spec sweeps into
+//!   the driven level solve is a separate slice. Hybrid ports are lossless
+//!   (a face tet with `Im ε ≠ 0` is rejected) and p=1, and their conductors
+//!   must be boundary faces (`classify` does not eliminate an interior
+//!   PEC sheet: a strip is carved out of the mesh, as a `geode mesh` layout
+//!   produces it). Tagged port faces are refined compatibly (tags kept,
+//!   planar faces stay planar) on every level.
 
 use crate::vec3::sorted3;
 use std::collections::{BTreeMap, HashMap};
@@ -221,7 +241,7 @@ use crate::adapt::refine::{BisectionMesh, RefineError, RefineOpts, Refined, mesh
 use crate::assembly::hcurl_space::HcurlSpace;
 use crate::assembly::periodic::{PeriodicConstraint, PeriodicError};
 use crate::driven::periodic::PeriodicDrivenOperator;
-use crate::driven::ports::LumpedPort;
+use crate::driven::ports::{HybridPortFace, HybridWavePortOpts, LumpedPort};
 use crate::driven::solve::{
     DrivenBcs, DrivenError, DrivenMaterials, DrivenOperator, DrivenSolution, DrivenSource,
     IterativeSettings, SolverMode, SurfaceImpedanceBc, SurfaceImpedanceModel,
@@ -246,6 +266,11 @@ pub const MODE_TRACKING_MIN_OVERLAP: f64 = 0.5;
 
 /// Upper bound on the trial refinements one budget-capped step may run.
 const MAX_BUDGET_TRIALS: usize = 24;
+
+/// The name a hybrid port face of [`adapt_driven`] is counted under, as an
+/// uncovered face of the volume estimate and as a covered one of
+/// [`PortLevel::covered`].
+const HYBRID_PORT_KIND: &str = "hybrid_port";
 
 // ---------------------------------------------------------------------------
 // Options, report, errors
@@ -1052,7 +1077,9 @@ pub trait LevelSolver {
     }
     /// The port-accuracy marks of the level just solved, called by the loop
     /// right after [`LevelSolver::solve_level`]. The default has none, so a
-    /// solver without wave / hybrid ports is unaffected.
+    /// solver without wave / hybrid ports is unaffected; the solver behind
+    /// [`adapt_driven`] reports the marks of its hybrid ports
+    /// ([`DrivenAdaptSpec::hybrid_ports`]).
     ///
     /// A [`PortLevel`] with marks keeps the loop refining even once the
     /// volume target is met (a port estimate over its threshold is not),
@@ -1660,6 +1687,14 @@ pub enum FaceBc {
     /// Estimated as a [`BoundaryFaceKind::Robin`] face with
     /// `c = iω/(R w / l)` and the drive `2c (V_inc / l) ê`.
     LumpedPort(usize),
+    /// Hybrid wave port `i` of [`DrivenAdaptSpec::hybrid_ports`]: a tagged
+    /// planar boundary face whose modes are re-solved on the level's own
+    /// mesh. Driven only. The volume estimate leaves the face uncovered
+    /// (`"hybrid_port"`): the port's own `β` / `Z₀` accuracy estimates cover
+    /// it ([`LevelSolver::port_level`]) and mark the tets behind it (see
+    /// "Port-accuracy marks" in the [module docs](self)). Lossless, p=1;
+    /// the volume solve does not terminate the port ("Honest limits").
+    HybridPort(usize),
 }
 
 /// A lumped port of [`DrivenAdaptSpec`]: the geometry comes from the faces
@@ -1732,19 +1767,23 @@ struct Classified {
     pec: Vec<[u32; 3]>,
     impedance: Vec<Vec<[u32; 3]>>,
     ports: Vec<Vec<[u32; 3]>>,
+    hybrid: Vec<Vec<[u32; 3]>>,
     kinds: BoundaryKinds,
 }
 
 /// Classify the boundary faces of a level. Impedance surface `i` is the
-/// estimator's [`BoundaryFaceKind::Robin`]`(i)` and lumped port `j` is
+/// estimator's [`BoundaryFaceKind::Robin`]`(i)`, lumped port `j` is
 /// `Robin(n_surfaces + j)` (the order of the per-frequency
-/// [`RobinBoundary`] table, see [`robin_table`]).
+/// [`RobinBoundary`] table, see [`robin_table`]), and every hybrid port is
+/// the uncovered kind `"hybrid_port"`: its error is the port's own accuracy
+/// estimate's, which a [`PortLevel`] covers.
 fn classify(
     mesh: &TaggedTetMesh,
     map: Option<&PeriodicMap>,
     boundary: &(dyn Fn(&FaceCtx) -> FaceBc + Sync),
     n_surfaces: usize,
     n_ports: usize,
+    n_hybrid: usize,
 ) -> Result<Classified, AdaptError> {
     let m = &mesh.mesh;
     let tags: HashMap<[u32; 3], i32> = mesh
@@ -1758,6 +1797,7 @@ fn classify(
         pec: Vec::new(),
         impedance: vec![Vec::new(); n_surfaces],
         ports: vec![Vec::new(); n_ports],
+        hybrid: vec![Vec::new(); n_hybrid],
         kinds: BoundaryKinds::new(BoundaryFaceKind::Natural),
     };
     let mut pec = Vec::new();
@@ -1791,6 +1831,15 @@ fn classify(
                     return Err(AdaptError::InvalidSpec(format!(
                         "face {f:?} is classified LumpedPort({i}), but only {n_ports} ports are \
                          defined"
+                    )));
+                };
+                list.push(f);
+            }
+            FaceBc::HybridPort(i) => {
+                let Some(list) = out.hybrid.get_mut(i) else {
+                    return Err(AdaptError::InvalidSpec(format!(
+                        "face {f:?} is classified HybridPort({i}), but only {n_hybrid} hybrid \
+                         ports are defined"
                     )));
                 };
                 list.push(f);
@@ -1840,6 +1889,9 @@ fn classify(
     for (list, kind) in &robin {
         kinds = kinds.with(list, *kind);
     }
+    for list in &out.hybrid {
+        kinds = kinds.with(list, BoundaryFaceKind::Uncovered(HYBRID_PORT_KIND));
+    }
     out.kinds = kinds;
     out.pec = pec;
     Ok(out)
@@ -1862,8 +1914,8 @@ pub type EigenObserver<'a> = dyn Fn(&LevelContext<'_>, &[TrackedMode]) + Sync + 
 
 /// A driven problem for [`adapt_driven`]:
 /// `∇×∇×E − ω² ε E = iωJ` (the production [`crate::driven::solve`]
-/// convention, `μ_r = 1`, natural units), with PEC, natural, impedance and
-/// lumped-port boundaries classified per face.
+/// convention, `μ_r = 1`, natural units), with PEC, natural, impedance,
+/// lumped-port and hybrid-port boundaries classified per face.
 #[derive(Clone)]
 pub struct DrivenAdaptSpec<'a> {
     /// The initial mesh.
@@ -1886,6 +1938,19 @@ pub struct DrivenAdaptSpec<'a> {
     pub surfaces: Vec<SurfaceImpedanceModel>,
     /// Lumped ports, indexed by [`FaceBc::LumpedPort`].
     pub lumped_ports: Vec<LumpedPortSpec>,
+    /// Hybrid wave ports, indexed by [`FaceBc::HybridPort`] (Epic #835
+    /// Phase 5, issue #1898): each is rebuilt on every level from the
+    /// tagged face triangles classified as its faces, with the fill and the
+    /// PEC set the level's volume operator sees, and marked from its own
+    /// `β` / `Z₀` accuracy estimates against the thresholds of its
+    /// [`HybridWavePortOpts::accuracy`] (see "Port-accuracy marks" in the
+    /// [module docs](self)). With `accuracy` off a port has no estimate:
+    /// its face stays uncovered and nothing is marked. The options of the
+    /// spec sweeps that only a sweep reads (`n_termination_evanescent`,
+    /// `min_track_overlap`, `transverse_only_flux`) have no effect here.
+    /// Lossless and p=1; the volume solve does not terminate the port
+    /// ("Honest limits").
+    pub hybrid_ports: Vec<HybridWavePortOpts>,
     /// The current density `J(tet, x)`.
     pub current: &'a (dyn Fn(&TetCtx, [f64; 3]) -> [c64; 3] + Sync),
     /// Its divergence `∇·J(tet, x)` (for the estimator's divergence term).
@@ -1911,6 +1976,7 @@ impl std::fmt::Debug for DrivenAdaptSpec<'_> {
             .field("omegas", &self.omegas)
             .field("surfaces", &self.surfaces.len())
             .field("lumped_ports", &self.lumped_ports.len())
+            .field("hybrid_ports", &self.hybrid_ports.len())
             .field("solver", &self.solver)
             .finish_non_exhaustive()
     }
@@ -1937,6 +2003,7 @@ impl<'a> DrivenAdaptSpec<'a> {
             boundary,
             surfaces: Vec::new(),
             lumped_ports: Vec::new(),
+            hybrid_ports: Vec::new(),
             current,
             current_div,
             solver: SolverMode::Direct,
@@ -1963,6 +2030,13 @@ impl<'a> DrivenAdaptSpec<'a> {
         if self.order != ElementOrder::P1 && self.periodic.is_some() {
             return Err(AdaptError::Unsupported(
                 "periodic boundaries at p=2 (the p=2 face-block pairing is Epic #836)".into(),
+            ));
+        }
+        if !self.hybrid_ports.is_empty() && self.order != ElementOrder::P1 {
+            return Err(AdaptError::Unsupported(
+                "hybrid ports at p=1 only (the port face's accuracy estimate is the P1 layout of \
+                 the face)"
+                    .into(),
             ));
         }
         if let Some(g) = &self.goal {
@@ -2036,6 +2110,11 @@ pub struct DrivenAdaptResult {
     pub solutions: Vec<DrivenSolution>,
     /// The final estimate per adaptation frequency.
     pub estimates: Vec<ErrorEstimate>,
+    /// The port-accuracy marks of the final level ([`PortLevel`]): the
+    /// outcome of every mode and channel of every hybrid port at every
+    /// adaptation frequency, and the faces the estimates cover. `None`
+    /// without a hybrid port.
+    pub port: Option<PortLevel>,
 }
 
 struct DrivenLevelSolver<'s, 'a, B: Backend> {
@@ -2046,6 +2125,13 @@ struct DrivenLevelSolver<'s, 'a, B: Backend> {
     last: Vec<DrivenSolution>,
     last_estimates: Vec<ErrorEstimate>,
     last_goal: Option<GoalLevel>,
+    /// The Dörfler bulk fraction of the volume marking, applied to a hybrid
+    /// port face's indicators ([`PortMarks::new`]).
+    port_theta: f64,
+    /// The level's port marks, handed to the loop by [`Self::port_level`].
+    last_port: Option<PortLevel>,
+    /// The final level's port marks, for [`DrivenAdaptResult::port`].
+    port: Option<PortLevel>,
 }
 
 fn surface_kind(model: &SurfaceImpedanceModel) -> &'static str {
@@ -2191,6 +2277,73 @@ struct IterativeOutcome {
     warm_residual_rel: Option<f64>,
 }
 
+impl<B: Backend> DrivenLevelSolver<'_, '_, B> {
+    /// The port-accuracy marks of the level ([`PortLevel`]): `None` without
+    /// a hybrid port. Every port is rebuilt from the triangles classified as
+    /// its faces on this mesh, with the level's fill and PEC set, and marked
+    /// at every adaptation frequency from its own estimates
+    /// ([`PortMarks::mark_hybrid_face`]). A port whose estimate is available
+    /// at every frequency covers its faces ([`PortLevel::covered`]); one
+    /// without an estimate does not, and the coverage record says so.
+    ///
+    /// # Errors
+    ///
+    /// [`AdaptError::InvalidSpec`] for a port with no face, a face the
+    /// hybrid port cannot be built from, or a failed face solve;
+    /// [`AdaptError::Unsupported`] for a face tet with `Im ε ≠ 0` (hybrid
+    /// ports are lossless).
+    fn hybrid_port_level(
+        &self,
+        mesh: &TetMesh,
+        eps: &[c64],
+        mask: &[bool],
+        cls: &Classified,
+    ) -> Result<Option<PortLevel>, AdaptError> {
+        let ports = &self.spec.hybrid_ports;
+        if ports.is_empty() {
+            return Ok(None);
+        }
+        let eps_re: Vec<f64> = eps.iter().map(|e| e.re).collect();
+        let invalid = |m: String| AdaptError::InvalidSpec(m);
+        let mut marks =
+            PortMarks::new(self.port_theta).map_err(|e| invalid(format!("the port marks: {e}")))?;
+        let mut covered = BTreeMap::new();
+        for (i, (faces, opts)) in cls.hybrid.iter().zip(ports).enumerate() {
+            if faces.is_empty() {
+                return Err(invalid(format!(
+                    "hybrid port {i} has no face classified HybridPort({i})"
+                )));
+            }
+            let face = HybridPortFace::from_volume_with_pec(mesh, faces, &eps_re, mask)
+                .map_err(|e| invalid(format!("hybrid port {i}: {e}")))?;
+            if let Some((tri, &t)) = face
+                .tet_of_tri
+                .iter()
+                .flatten()
+                .enumerate()
+                .find(|(_, t)| eps[**t].im != 0.0)
+            {
+                return Err(AdaptError::Unsupported(format!(
+                    "hybrid port {i}: face triangle {tri} bounds tet {t} with ε = {}; hybrid \
+                     ports of the adaptive loop are lossless (the lossy face is a later Phase 5 \
+                     slice)",
+                    eps[t]
+                )));
+            }
+            let mut estimated = true;
+            for &w in &self.spec.omegas {
+                estimated &= marks
+                    .mark_hybrid_face(mesh, &face, w, opts)
+                    .map_err(|e| invalid(format!("hybrid port {i} at ω = {w}: {e}")))?;
+            }
+            if estimated {
+                *covered.entry(HYBRID_PORT_KIND).or_insert(0) += faces.len();
+            }
+        }
+        Ok(Some(PortLevel { marks, covered }))
+    }
+}
+
 impl<B: Backend> LevelSolver for DrivenLevelSolver<'_, '_, B> {
     fn order(&self) -> ElementOrder {
         self.spec.order
@@ -2218,7 +2371,9 @@ impl<B: Backend> LevelSolver for DrivenLevelSolver<'_, '_, B> {
             spec.boundary,
             spec.surfaces.len(),
             spec.lumped_ports.len(),
+            spec.hybrid_ports.len(),
         )?;
+        self.last_port = None;
         let space = HcurlSpace::build(mesh, spec.order);
         let mask = space.pec_interior_mask(mesh, &[&cls.pec])?;
         let mut ports = Vec::with_capacity(spec.lumped_ports.len());
@@ -2386,6 +2541,10 @@ impl<B: Backend> LevelSolver for DrivenLevelSolver<'_, '_, B> {
             });
             estimates.push(est);
         }
+        // Port-accuracy marks of the level: every hybrid port rebuilt on
+        // this mesh and marked from its own estimates.
+        self.last_port = self.hybrid_port_level(mesh, &eps, &mask, &cls)?;
+        self.port.clone_from(&self.last_port);
         let estimate_s = t1.elapsed().as_secs_f64();
         self.last = sols.into_iter().map(|(s, ..)| s).collect();
         if let Some(obs) = spec.observer {
@@ -2406,6 +2565,10 @@ impl<B: Backend> LevelSolver for DrivenLevelSolver<'_, '_, B> {
 
     fn goal_level(&mut self, _level: usize) -> Option<GoalLevel> {
         self.last_goal.take()
+    }
+
+    fn port_level(&mut self, _level: usize) -> Option<PortLevel> {
+        self.last_port.take()
     }
 
     fn prolong(&mut self, coarse: &TetMesh, step: &Refined) -> Result<(), AdaptError> {
@@ -2440,6 +2603,13 @@ pub fn adapt_driven<B: Backend>(
         ));
     }
     let bm = bisection_mesh(spec.mesh.clone(), spec.periodic.as_ref())?;
+    // The Dörfler fraction of the volume marking is the bulk fraction on a
+    // hybrid port face; under `Marking::Uniform` the whole face bulk set is
+    // taken (every tet is marked anyway).
+    let port_theta = match opts.marking {
+        Marking::Dorfler { theta } | Marking::Goal { theta } => theta,
+        Marking::Uniform => 1.0,
+    };
     let mut solver = DrivenLevelSolver::<B> {
         spec,
         device,
@@ -2448,6 +2618,9 @@ pub fn adapt_driven<B: Backend>(
         last: Vec::new(),
         last_estimates: Vec::new(),
         last_goal: None,
+        port_theta,
+        last_port: None,
+        port: None,
     };
     let (report, bm) = adapt_with(bm, opts, &mut solver)?;
     let periodic_map = bm.periodic_map().cloned();
@@ -2457,6 +2630,7 @@ pub fn adapt_driven<B: Backend>(
         periodic_map,
         solutions: solver.last,
         estimates: solver.last_estimates,
+        port: solver.port,
     })
 }
 
@@ -2567,7 +2741,7 @@ impl<B: Backend> LevelSolver for EigenLevelSolver<'_, '_, B> {
         let mesh = &ctx.mesh.mesh;
         let tets = tet_contexts(ctx.mesh);
         let eps: Vec<f64> = tets.iter().map(|t| (spec.eps)(t)).collect();
-        let cls = classify(ctx.mesh, ctx.periodic_map, spec.boundary, 0, 0)?;
+        let cls = classify(ctx.mesh, ctx.periodic_map, spec.boundary, 0, 0, 0)?;
         let space = HcurlSpace::build(mesh, ElementOrder::P1);
         let mask = space.pec_interior_mask(mesh, &[&cls.pec])?;
         let materials = PecCavityMaterials::Isotropic(&eps);
@@ -2787,7 +2961,7 @@ pub fn adapt_eigen<B: Backend>(
     validate_settings(&spec.settings)?;
     let bm = bisection_mesh(spec.mesh.clone(), spec.periodic.as_ref())?;
     // Reject lossy / port faces up front, on the initial mesh.
-    let probe = classify(bm.mesh(), bm.periodic_map(), spec.boundary, 0, 0);
+    let probe = classify(bm.mesh(), bm.periodic_map(), spec.boundary, 0, 0, 0);
     if let Err(AdaptError::InvalidSpec(msg)) = probe {
         return Err(AdaptError::Unsupported(format!(
             "the eigen loop is the lossless PEC / natural cavity: {msg}"
