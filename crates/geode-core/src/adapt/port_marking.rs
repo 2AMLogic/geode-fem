@@ -32,11 +32,21 @@
 //! measurement stays distinct from a measured zero error, which is a mode
 //! at or below the threshold.
 //!
-//! Not yet wired into [`super::driver`]: the union with the volume marks,
-//! the Z₀ estimate and the lossy twin are the remaining Phase 5 slices,
-//! and so is the CLI key for the grading depth.
+//! The line impedance is marked the same way, on its own estimate
+//! ([`PortMarks::mark_impedance`], issue #1898): the `β` estimate is the
+//! wrong proxy for `Z₀` (`ε_eff` is a ratio, so the strip-edge error cancels
+//! in it), so a channel is marked for its selected impedance's relative
+//! estimate against the port's impedance threshold, **where** the error
+//! lives ([`impedance_local_indicator`]), and **whom** as above. The two
+//! estimates mark independently and share one mark set, so a face is refined
+//! for whichever of them is over its threshold, and its feed is graded once.
+//!
+//! Not yet wired into [`super::driver`]: the union with the volume marks and
+//! the lossy twin are the remaining Phase 5 slices, and so is the CLI key for
+//! the grading depth.
 //!
 //! [`mode_local_indicator`]: crate::analytic::port_mode_accuracy::mode_local_indicator
+//! [`impedance_local_indicator`]: crate::driven::ports::impedance_local_indicator
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -44,7 +54,7 @@ use std::collections::hash_map::Entry;
 use crate::adapt::driver::dorfler_mark;
 use crate::analytic::port_mode_accuracy::ModeAccuracy;
 use crate::assembly::electrostatic::face_to_tet_map;
-use crate::driven::ports::PortFaceError;
+use crate::driven::ports::{ImpedanceEstimate, PortFaceError};
 use crate::mesh::{TET_LOCAL_FACES, TetMesh};
 use crate::vec3::sorted3;
 
@@ -231,6 +241,80 @@ pub enum ModeMarking {
     },
 }
 
+impl ModeMarking {
+    /// The marked face triangles of an [`Self::AboveThreshold`] marking.
+    fn tris(&self) -> Option<&[usize]> {
+        match self {
+            Self::AboveThreshold { tris, .. } => Some(tris),
+            _ => None,
+        }
+    }
+}
+
+/// What the line-impedance accuracy says about one channel of a port face,
+/// as [`ImpedanceMarkInput`] carries it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ImpedanceStatus<'a> {
+    /// The channel has no line impedance: no conductor, not propagating, or
+    /// no net conductor current. Nothing to estimate.
+    NotApplicable,
+    /// The channel has a line impedance but no usable estimate, and why (no
+    /// refined counterpart, a degenerate cluster, the selected impedance
+    /// needs a voltage path, ...). A missing measurement, not a measured
+    /// zero error ([`Self::Measured`] at or below the threshold); nothing
+    /// is marked.
+    Unavailable(&'a str),
+    /// The selected impedance's estimate of the channel.
+    Measured(&'a ImpedanceEstimate),
+}
+
+/// One channel of a port face, as [`PortMarks::mark_impedance`] reads it.
+#[derive(Debug, Clone, Copy)]
+pub struct ImpedanceMarkInput<'a> {
+    /// The channel's line-impedance accuracy.
+    pub status: ImpedanceStatus<'a>,
+    /// The per-triangle localisation `η_T` of the selected impedance's error,
+    /// in face-triangle order. Read only for a measured estimate above the
+    /// threshold.
+    pub eta_t: &'a [f64],
+}
+
+/// What the line-impedance accuracy says about one channel (module docs).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ImpedanceMarking {
+    /// No line impedance: the estimate never drives marking.
+    NotApplicable,
+    /// A line impedance **without** an estimate, and why; nothing is marked.
+    Unavailable {
+        /// Why there is no estimate.
+        reason: String,
+    },
+    /// The estimate is at or below the threshold: nothing to mark.
+    WithinThreshold {
+        /// The estimate.
+        estimate: f64,
+    },
+    /// The estimate exceeds the threshold. `tris` is the Dörfler bulk set of
+    /// the localisation in rank order (largest `η_T` first), empty when the
+    /// localisation is identically zero.
+    AboveThreshold {
+        /// The estimate.
+        estimate: f64,
+        /// Marked face triangles.
+        tris: Vec<usize>,
+    },
+}
+
+impl ImpedanceMarking {
+    /// The marked face triangles of an [`Self::AboveThreshold`] marking.
+    fn tris(&self) -> Option<&[usize]> {
+        match self {
+            Self::AboveThreshold { tris, .. } => Some(tris),
+            _ => None,
+        }
+    }
+}
+
 /// Why port-accuracy-driven marking could not run.
 #[derive(Debug, thiserror::Error)]
 pub enum PortMarkingError {
@@ -250,6 +334,18 @@ pub enum PortMarkingError {
         /// The offending mode, in the order given to [`PortMarks::mark_face`].
         mode: usize,
         /// Indicator entries given.
+        n: usize,
+        /// Triangles of the face.
+        n_tris: usize,
+    },
+    /// The localisation of an over-threshold channel does not have one entry
+    /// per face triangle.
+    #[error("channel {channel}: {n} localisation entries for {n_tris} face triangles")]
+    ImpedanceIndicatorLength {
+        /// The offending channel, in the order given to
+        /// [`PortMarks::mark_impedance`].
+        channel: usize,
+        /// Localisation entries given.
         n: usize,
         /// Triangles of the face.
         n_tris: usize,
@@ -283,6 +379,9 @@ pub struct PortMarks {
     pub tets: Vec<usize>,
     /// One outcome per mode, in the order the faces were marked.
     pub modes: Vec<ModeMarking>,
+    /// One outcome per channel whose impedance was marked, in the order the
+    /// faces were marked.
+    pub impedances: Vec<ImpedanceMarking>,
 }
 
 impl PortMarks {
@@ -299,6 +398,7 @@ impl PortMarks {
             theta,
             tets: Vec::new(),
             modes: Vec::new(),
+            impedances: Vec::new(),
         })
     }
 
@@ -336,22 +436,61 @@ impl PortMarks {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let marked: Vec<usize> = markings
-            .iter()
-            .filter_map(|marking| match marking {
-                ModeMarking::AboveThreshold { tris, .. } => Some(tris),
-                _ => None,
-            })
-            .flatten()
-            .map(|&t| owners.tet_of_tri[t])
-            .collect();
+        self.mark_owners(owners, marked_tris(&markings, |m| m.tris()));
         self.modes.extend(markings);
+        Ok(())
+    }
+
+    /// Apply this port's relative line-impedance threshold to the channels of
+    /// its face, on the selected impedance's estimate (module docs).
+    /// `owners` and `channels` are as for [`Self::mark_face`]; a channel's
+    /// localisation `η_T` is read only when its estimate is over the
+    /// threshold. The outcomes are appended to [`Self::impedances`] and the
+    /// owners of the marked triangles join [`Self::tets`], where they meet
+    /// the mode marks: each tet once, graded together by [`Self::graded`].
+    /// On an error nothing is marked.
+    ///
+    /// # Errors
+    ///
+    /// [`PortMarkingError::InvalidThreshold`] unless the threshold is finite and positive.
+    /// [`PortMarkingError::ImpedanceIndicatorLength`] when an over-threshold
+    /// channel's localisation does not have one entry per face triangle.
+    pub fn mark_impedance(
+        &mut self,
+        owners: &PortFaceOwners,
+        threshold: f64,
+        channels: &[ImpedanceMarkInput<'_>],
+    ) -> Result<(), PortMarkingError> {
+        if !(threshold.is_finite() && threshold > 0.0) {
+            return Err(PortMarkingError::InvalidThreshold(threshold));
+        }
+        let markings = channels
+            .iter()
+            .enumerate()
+            .map(|(c, channel)| {
+                impedance_marking(channel, threshold, self.theta, owners.n_tris()).map_err(|n| {
+                    PortMarkingError::ImpedanceIndicatorLength {
+                        channel: c,
+                        n,
+                        n_tris: owners.n_tris(),
+                    }
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        self.mark_owners(owners, marked_tris(&markings, |c| c.tris()));
+        self.impedances.extend(markings);
+        Ok(())
+    }
+
+    /// Add the owners of face triangles `tris` to the marks, ascending, each
+    /// tet once.
+    fn mark_owners(&mut self, owners: &PortFaceOwners, tris: impl IntoIterator<Item = usize>) {
+        let mut marked: Vec<usize> = tris.into_iter().map(|t| owners.tet_of_tri[t]).collect();
         if !marked.is_empty() {
-            self.tets.extend(marked);
+            self.tets.append(&mut marked);
             self.tets.sort_unstable();
             self.tets.dedup();
         }
-        Ok(())
     }
 
     /// These marks extended `depth` layers along the feed: ascending, each
@@ -414,10 +553,49 @@ fn mode_marking(
     })
 }
 
+/// The face triangles the over-threshold `markings` selected (`tris`: the
+/// marked triangles of one marking, `None` when it marked none).
+fn marked_tris<'a, M>(
+    markings: &'a [M],
+    tris: impl Fn(&'a M) -> Option<&'a [usize]> + 'a,
+) -> impl Iterator<Item = usize> + 'a {
+    markings.iter().filter_map(tris).flatten().copied()
+}
+
+/// The outcome for one channel (module docs). The `Err` is the localisation
+/// length when an over-threshold channel's localisation does not fit the
+/// face.
+fn impedance_marking(
+    channel: &ImpedanceMarkInput<'_>,
+    threshold: f64,
+    theta: f64,
+    n_tris: usize,
+) -> Result<ImpedanceMarking, usize> {
+    Ok(match channel.status {
+        ImpedanceStatus::NotApplicable => ImpedanceMarking::NotApplicable,
+        ImpedanceStatus::Unavailable(why) => ImpedanceMarking::Unavailable {
+            reason: why.to_string(),
+        },
+        ImpedanceStatus::Measured(e) if e.estimate > threshold => {
+            if channel.eta_t.len() != n_tris {
+                return Err(channel.eta_t.len());
+            }
+            ImpedanceMarking::AboveThreshold {
+                estimate: e.estimate,
+                tris: dorfler_mark(channel.eta_t, theta, None),
+            }
+        }
+        ImpedanceStatus::Measured(e) => ImpedanceMarking::WithinThreshold {
+            estimate: e.estimate,
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::analytic::port_mode_accuracy::NOMINAL_RATE;
+    use crate::driven::ports::DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD;
     use faer::c64;
 
     /// Two tets, `[0, 1, 2, 3]` and `[1, 2, 3, 4]`, sharing the face
@@ -701,6 +879,164 @@ mod tests {
         }
     }
 
+    /// `Z_PI` measured on the coarse and refined face: at the singular rate
+    /// `p = 1` the estimate is twice the relative change.
+    fn impedance(z: f64, z_refined: f64) -> ImpedanceEstimate {
+        ImpedanceEstimate::new(c64::new(z, 0.0), c64::new(z_refined, 0.0), None)
+    }
+
+    /// The estimate of `e` as the marking reads it, with localisation `eta_t`.
+    fn measured<'a>(e: &'a ImpedanceEstimate, eta_t: &'a [f64]) -> ImpedanceMarkInput<'a> {
+        ImpedanceMarkInput {
+            status: ImpedanceStatus::Measured(e),
+            eta_t,
+        }
+    }
+
+    /// The same `dorfler_mark` example as for the modes: a `Z_PI` estimate
+    /// of 10 % against the 1 % default marks triangles 1 and 3, whose owners
+    /// are tets 0 and 1. Together with the mode marks of triangle 0 (tet 0)
+    /// every tet is still listed once, and each kind keeps its own outcomes.
+    #[test]
+    fn over_threshold_impedance_marks_the_owners_of_its_localisation() {
+        let e = impedance(52.5, 50.0);
+        assert!((e.estimate - 0.1).abs() < 1e-12, "estimate {}", e.estimate);
+        let mut marks = PortMarks::new(0.5).unwrap();
+        marks
+            .mark_impedance(
+                &owners(),
+                DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD,
+                &[measured(&e, &[1.0, 4.0, 0.5, 4.0])],
+            )
+            .unwrap();
+        assert_eq!(
+            marks.impedances,
+            vec![ImpedanceMarking::AboveThreshold {
+                estimate: e.estimate,
+                tris: vec![1, 3]
+            }]
+        );
+        assert_eq!(marks.tets, [0, 1], "triangles 1 and 3 are owned by 0 and 1");
+
+        marks
+            .mark_face(
+                &owners(),
+                0.005,
+                &[matched(&accuracy(0.05), &[4.0, 1.0, 1.0, 0.0])],
+            )
+            .unwrap();
+        assert_eq!(marks.tets, [0, 1]);
+        assert_eq!(marks.modes.len(), 1);
+        assert_eq!(
+            marks
+                .graded(&TetAdjacency::new(&two_tets()).unwrap(), 0)
+                .unwrap(),
+            [0, 1]
+        );
+    }
+
+    /// Against the 1 % default, estimates of 4 %, 1 % and 0 are over, at and
+    /// below the threshold; only the first marks, whatever localisation the
+    /// others carry. A channel with no usable estimate keeps its reason and a
+    /// channel with no line impedance stays inapplicable: neither marks, and
+    /// neither is a measured zero.
+    #[test]
+    fn impedance_threshold_gates_marking_and_a_missing_estimate_keeps_its_reason() {
+        let (over, at, zero) = (
+            impedance(51.0, 50.0),
+            impedance(50.25, 50.0),
+            impedance(50.0, 50.0),
+        );
+        assert_eq!(over.estimate, 0.04);
+        assert_eq!(at.estimate, DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD);
+        assert_eq!(zero.estimate, 0.0);
+
+        let mut marks = PortMarks::new(0.5).unwrap();
+        marks
+            .mark_impedance(
+                &owners(),
+                DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD,
+                &[
+                    measured(&over, &[4.0, 1.0, 1.0, 0.0]),
+                    measured(&at, &[4.0, 1.0, 1.0, 0.0]),
+                    measured(&zero, &[]),
+                    ImpedanceMarkInput {
+                        status: ImpedanceStatus::Unavailable(
+                            "no refined (h/2) counterpart matched",
+                        ),
+                        eta_t: &[],
+                    },
+                    ImpedanceMarkInput {
+                        status: ImpedanceStatus::NotApplicable,
+                        eta_t: &[],
+                    },
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            marks.impedances,
+            vec![
+                ImpedanceMarking::AboveThreshold {
+                    estimate: 0.04,
+                    tris: vec![0]
+                },
+                ImpedanceMarking::WithinThreshold {
+                    estimate: DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD
+                },
+                ImpedanceMarking::WithinThreshold { estimate: 0.0 },
+                ImpedanceMarking::Unavailable {
+                    reason: "no refined (h/2) counterpart matched".into()
+                },
+                ImpedanceMarking::NotApplicable,
+            ]
+        );
+        assert_eq!(marks.tets, [0]);
+    }
+
+    /// A misfit localisation leaves the marks untouched and names the
+    /// channel, and the threshold is checked like the mode's.
+    #[test]
+    fn a_misfit_impedance_localisation_leaves_the_marks_untouched() {
+        let mut marks = PortMarks::new(0.5).unwrap();
+        let err = marks
+            .mark_impedance(
+                &owners(),
+                DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD,
+                &[
+                    measured(&impedance(50.0, 50.0), &[]),
+                    measured(&impedance(52.0, 50.0), &[1.0, 4.0]),
+                ],
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                PortMarkingError::ImpedanceIndicatorLength {
+                    channel: 1,
+                    n: 2,
+                    n_tris: 4
+                }
+            ),
+            "{err}"
+        );
+        assert!(marks.impedances.is_empty() && marks.is_empty());
+
+        let owners = owners();
+        let e = impedance(52.0, 50.0);
+        let channels = [measured(&e, &[4.0; 4])];
+        marks
+            .mark_impedance(&owners, f64::MIN_POSITIVE, &channels)
+            .unwrap();
+        let before = marks.clone();
+        for threshold in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(matches!(
+                marks.mark_impedance(&owners, threshold, &channels),
+                Err(PortMarkingError::InvalidThreshold(t)) if t == threshold || t.is_nan()
+            ));
+            assert_eq!(marks, before);
+        }
+    }
+
     /// A chain of three tets, `[0, 1, 2, 3]`, `[1, 2, 3, 4]` and
     /// `[2, 3, 4, 5]`: consecutive tets share a face, the first and the
     /// last only the edge `{2, 3}`.
@@ -725,6 +1061,7 @@ mod tests {
             theta: 0.5,
             tets: tets.to_vec(),
             modes: Vec::new(),
+            impedances: Vec::new(),
         }
     }
 
