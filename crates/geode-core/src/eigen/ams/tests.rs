@@ -842,7 +842,7 @@ fn sgs_coarse_solve_is_spd_and_reduces_residual() {
 
         // Residual ‖b − K y‖ strictly below ‖b‖ (the sweep makes progress).
         let mut ky = vec![0.0; n];
-        sgs.spmv(&y, &mut ky);
+        spmv_into(k.as_ref(), &y, &mut ky);
         let resid: f64 = b
             .iter()
             .zip(ky.iter())
@@ -863,7 +863,7 @@ fn sgs_coarse_solve_is_spd_and_reduces_residual() {
         let mut y = vec![0.0; n];
         s.solve(&b, &mut y);
         let mut ky = vec![0.0; n];
-        s.spmv(&y, &mut ky);
+        spmv_into(k.as_ref(), &y, &mut ky);
         b.iter()
             .zip(ky.iter())
             .map(|(a, c)| (a - c) * (a - c))
