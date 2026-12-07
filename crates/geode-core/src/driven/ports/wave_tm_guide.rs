@@ -53,46 +53,55 @@
 //! reached by a pure TM mode) and on every resolved mode of the `3 × 1`
 //! fixture.
 //!
-//! # Measured (`tests/wave_port_p2.rs`, Gmsh 4.15.2)
+//! # Measured (`tests/wave_port_p2.rs`, Gmsh 4.15.2, the release build)
 //!
 //! The reference is the box's lowest p=2 mode whose **exact** `E_z` share
 //! (volume-integrated) is at least 0.4 (issue #1041). Both tables are in
-//! `benchmarks/tm_guard_955/`.
+//! `benchmarks/tm_guard_955/`. They were regenerated on the release build
+//! by issue #1916, which supersedes the numbers of the 4.15.2 development
+//! build (`4.15.2-git`).
 //!
 //! - **The cutoff used directly is unsafe.** As `0.98·min(k_TM,h, k_face)`
-//!   (the margin of option 1) it is at or above the reference on 213 of the
-//!   815 rows of `tm_guard_p2_measurement_table` (worst 8.45 % above,
-//!   `gmsh 3×1×4.13`, `lc` 0.9), and on 173 of the 216 long guides of
-//!   `tm_guard_p2_long_guide_table` (37 modes within reach, 100 straddling
-//!   the cut, 36 beyond it). The reference modes it misses on the 815-row
+//!   (the margin of option 1) it is at or above the reference on 206 of the
+//!   815 rows of `tm_guard_p2_measurement_table` (worst 23.21 % above,
+//!   `gmsh 3×1×4.25`, `lc` 0.9), and on 173 of the 216 long guides of
+//!   `tm_guard_p2_long_guide_table` (26 modes within reach, 109 straddling
+//!   the cut, 38 beyond it). The reference modes it misses on the 815-row
 //!   table carry 0.43 to 0.95 of their energy in `E_z`, and the bound above
 //!   lets a mode of share 0.43 sit up to 34 % below the cutoff. The lowest
-//!   reference there is at `0.895·k_TM,h`.
-//! - **The floor `√0.4·k_TM,h` is safe on both tables but loses band.** It
-//!   is below the reference on every row of both, including the rows where
-//!   the interim law fails (`3 × 1`, `lc` 0.9) and the modes that option 1
-//!   misses. But it is below the interim guard on all 130 rows with
-//!   `k_c·h_n` in `[1.41, 2.5]` (median margin below the face 36.7 %
-//!   against 21.2 %). On the guides of the issue's band table it gives up
+//!   reference there is at `0.795·k_TM,h`.
+//! - **The floor `√0.4·k_TM,h` holds on the measurement table, misses two
+//!   long guides, and loses band.** It is below the reference on every row
+//!   of the 815-row table, including the three rows where the interim law
+//!   fails (`3 × 1`, `lc` 0.9, 3.65 to 4.3 deep), but above the box's
+//!   TM-like mode on 2 of the 216 long guides (`2×1×11.75` and `3×1×11.5`
+//!   at `lc` 0.9, by 166.7 % and 14.7 %), both beyond the reach. It is
+//!   below the interim guard on all 130 rows with `k_c·h_n` in `[1.41, 2.5]`
+//!   (median margin below the face 36.7 % against 21.3 %). On the guides of
+//!   the issue's band table it gives up
 //!   58.0 % of the single-mode band on the `2 × 1` guide with `h_n = b`
 //!   (interim 45.4 %), 74.2 % on the `1.5 × 1` fixture at `lc` 0.92
 //!   (interim 64.1 %), and 6.8 % on the `3 × 1` fixture (interim none).
 //!
 //! The floor is a theorem only for the exact share and for the modes of the
 //! section. On a long guide the box has modes the section does not, so the
-//! floor's safety on the long-guide table is measured, not proved.
+//! floor's safety on the long-guide table is measured, not proved: on the
+//! two rows it misses, the mode lies entirely beyond the reach (none of its
+//! `E_z` energy within it).
 //!
 //! Before issue #1041 the tables classified by a share sampled at five
 //! points per tet without volume weights, which reads modes both above and
-//! below their exact share. Rerun with both classifiers from the same
-//! eigensolves, the 815-row table does not change: the reference moves up
-//! on 2 rows, down on none, and every guard misses the same rows. On the
-//! long guides the sampled share had hidden misses. It read a lower mode
-//! of exact share 0.41 to 0.70 at 0.07 to 0.38 on 21 `1.5 × 1` and
-//! `2.3 × 1` boxes, and option 1 (which selects its own section mode by
-//! the sampled share) misses 21 rows, not 8. It also over-read two modes
-//! (`3×1×8`, `3×1×11.75`: 0.50 and 0.68 sampled, 0.11 and 0.35 exact), so
-//! the interim law fails on 3 rows, not 5. The floor misses none by either.
+//! below their exact share. On the release build, with both classifiers
+//! from the same eigensolves, the 815-row table changes little: the
+//! reference moves up on 1 row (`coarse face over 4 layers, 2×1, face 32×1,
+//! over 0.999`), down on none, and every guard misses the same rows. On
+//! the long guides the sampled share both hides and adds misses. It reads a
+//! lower mode of exact share 0.42 to 0.68 at 0.07 to 0.38 on 8 `1.5 × 1`
+//! boxes, so option 1 (which selects its own section mode by the sampled
+//! share) misses 18 rows by the exact share and 11 by the sampled one; the
+//! one row only the sampled share misses is `2×1×9.75` at `lc` 0.7`. The
+//! interim law fails on 3 rows by the exact share and 4 by the sampled one,
+//! which adds `3×1×10`. The floor misses the same 2 rows by either.
 //!
 //! # The share-free guard
 //!
@@ -102,7 +111,8 @@
 //! and returns the floor `√`[`TM_LIKE_AXIAL_SHARE`]` · k_c` as
 //! [`GuideTmGuard::guard_k_c`], with the cutoff itself in
 //! [`TmCutoffSource::ShareFree3d`]. The two depths agree to a median 0.20 %
-//! on the 815-row table (at most 10.7 %).
+//! on the 815-row table (second-largest spread 10.7 %, maximum 23.9 % on `gmsh 3×1×4.25` at
+//! `lc` 0.9, one of the three rows where the interim law fails).
 //!
 //! Wherever the computation does not apply, the guard is the interim
 //! [`TmCutoffEstimate::guard_k_c`] and [`TmCutoffSource::MarginLaw`] says
@@ -153,8 +163,8 @@
 //! `tm_guard_p2_measurement_table` are all boxes shorter than the reach,
 //! so all eligible. There the estimate is below the box's lowest p=2
 //! TM-like mode (exact `E_z` share at least 0.4, issue #1041) on every
-//! row: tightest 2.00 points, median margin below the face 3.92 % against
-//! 21.20 % for the interim guard (the estimate on the 718 rows where it is
+//! row: tightest 2.00 points, median margin below the face 3.91 % against
+//! 21.34 % for the interim guard (the estimate on the 718 rows where it is
 //! computed, the interim guard on the 97 depth-sensitive rows). Where the
 //! depths agree it recovers band the interim law gives up: on the `2 × 1`
 //! guide with `h_n = b` none is lost (interim 45.4 %), and none on the
@@ -167,13 +177,13 @@
 //! the eligibility rule on the 216 long coarse Gmsh guides of
 //! `tm_guard_p2_long_guide_table` (5.5 to 12 deep, against a reach of 5.0
 //! to 5.7), the same estimate is at or above the whole box's lowest p=2
-//! TM-like mode on **21 rows**: on 4 the mode lies within the reach, on 7
-//! it straddles the cut and on 10 it lies beyond it (worst 36.1 % above,
-//! `2×1×9.5` at `lc` 0.7). A TE₁₀ drive excites 20 of those 21 modes
-//! (issue #1032, `excitation_table.toml`). A PEC-capped section of a
+//! TM-like mode on **18 rows** on the Gmsh 4.15.2 release build. On 6 the
+//! mode straddles the cut and on 12 it lies beyond it (worst 301.4 % above,
+//! `2×1×11.75` at `lc` 0.9). The TE₁₀ excitation study used the
+//! 4.15.2-git meshes (issue #1032, `excitation_table.toml`). A PEC-capped section of a
 //! longer guide does not contain the modes beyond or across the cut, and
 //! its cap raises the ones it does contain, so the two depths can agree on
-//! a value the guide does not have. All 21 rows lie beyond the reach, so
+//! a value the guide does not have. All 18 rows lie beyond the reach, so
 //! eligibility keeps them out, and the long-guide table asserts that it
 //! does; 2 of its 216 rows are eligible. The interim law fails on 3 of the
 //! same guides, all beyond the reach as well.
