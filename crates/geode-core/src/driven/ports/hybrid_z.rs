@@ -383,6 +383,16 @@ impl LineGeom {
         })
     }
 
+    /// `true` when `m` lives on this level's lossless P1 layout: one `ẽ_t`
+    /// coefficient per mesh edge and one `ẽ_z` coefficient per node. A
+    /// quadratic ([`solve_hybrid_port_modes_p2`]) mode has more of both and
+    /// would index past the P1 operators.
+    ///
+    /// [`solve_hybrid_port_modes_p2`]: crate::analytic::port_modes::solve_hybrid_port_modes_p2
+    pub(super) fn fits(&self, m: &HybridPortMode) -> bool {
+        m.e_t.len() == self.mesh.edges().len() && m.e_z.len() == self.mesh.n_nodes()
+    }
+
     /// [`line_real`] on this level.
     pub(super) fn line(&self, m: &HybridPortMode, k0: f64) -> Option<HybridLineReport> {
         line_real(&self.blocks, &self.d, &self.conductors, &self.paths, m, k0)
@@ -969,8 +979,10 @@ impl ImpedanceLocalisation {
     /// the pair on the coarse (`h`) and refined (`r`) level, with the
     /// estimate at `rate` ([`ImpedanceEstimate`]). `None` when either mode
     /// carries no net conductor current (#953), when `which` needs a voltage
-    /// a conductor of either level lacks, or when an impedance is not a
-    /// finite positive number.
+    /// a conductor of either level lacks, when the refined impedance or a
+    /// denominator is not a finite positive number, or when the coarse
+    /// impedance is not finite and non-negative. A coarse impedance of
+    /// exactly zero is kept, as [`impedance_accuracy`] keeps it.
     fn new(
         which: LineImpedance,
         coarse: (&HybridLineReport, &TriangleLines),
@@ -986,9 +998,8 @@ impl ImpedanceLocalisation {
         let r_r = ratio(which, l_r, t_r, &density)?;
         let (z_h, z_r) = (r_h.z, r_r.z);
         let positive = |x: f64| x.is_finite() && x > 0.0;
-        if ![z_h, z_r, r_h.d, r_r.d, density.total]
-            .into_iter()
-            .all(positive)
+        if !(z_h.is_finite() && z_h >= 0.0)
+            || ![z_r, r_h.d, r_r.d, density.total].into_iter().all(positive)
         {
             return None;
         }
@@ -1078,8 +1089,11 @@ fn ratio(
 /// operators do not assemble (or a voltage path leaves its mesh), a mode is
 /// not propagating, the face has no conductor, a mode carries no net
 /// conductor current (#953), or `which` needs a voltage path a conductor of
-/// either level does not have.
+/// either level does not have, or either mode is not on the lossless **P1**
+/// layout of the face (a [`solve_hybrid_port_modes_p2`] mode has more edge
+/// and node coefficients than the P1 line operators index).
 ///
+/// [`solve_hybrid_port_modes_p2`]: crate::analytic::port_modes::solve_hybrid_port_modes_p2
 /// [`match_refined_modes`]: crate::analytic::port_mode_accuracy::match_refined_modes
 pub fn impedance_local_indicator(
     which: LineImpedance,
@@ -1111,6 +1125,9 @@ pub(super) fn impedance_indicator(
     k0: f64,
 ) -> Option<ImpedanceLocalisation> {
     let ((g_h, m_h), (g_r, m_r)) = (coarse, refined);
+    if !g_h.fits(m_h) || !g_r.fits(m_r) {
+        return None;
+    }
     let l_h = g_h.line(m_h, k0)?;
     let l_r = g_r.line(m_r, k0)?;
     let t_h = g_h.triangle_lines(m_h, k0)?;

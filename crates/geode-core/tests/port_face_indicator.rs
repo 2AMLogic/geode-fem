@@ -1494,6 +1494,73 @@ fn over_threshold_impedance_marks_the_tets_behind_its_localisation() {
     }
 }
 
+/// A coarse line impedance of exactly zero is a finite estimate, which the
+/// estimator keeps when the refined one is nonzero: `Z_PV = V²/2P` and
+/// `Z_VI = V²/I²` of a mode whose coarse voltage path integral vanishes. Both
+/// selectors must still localise it (the refined denominators stay positive).
+#[test]
+fn zero_coarse_voltage_still_localises_both_voltage_impedances() {
+    let f = impedance_face();
+    let (m, _) = f.quasi_tem();
+    let k0 = Z_GEOMETRY.4;
+    let (j, _) = f.solved.matched[m].expect("the quasi-TEM mode is matched");
+    let refined = &f.solved.set_h2.modes[j];
+    // Zero the coarse field on the edges of the voltage path.
+    let mut tem = f.solved.coarse.modes[m].clone();
+    let edges = f.port.projection.tri_mesh.edges();
+    let path = &f.port.conductors[0].voltage_path;
+    for w in path.windows(2) {
+        let e = edges
+            .iter()
+            .position(|e| *e == [w[0].min(w[1]), w[0].max(w[1])])
+            .expect("a path step is a mesh edge");
+        tem.e_t[e] = 0.0;
+    }
+    for which in [LineImpedance::PowerVoltage, LineImpedance::VoltageCurrent] {
+        let loc =
+            impedance_local_indicator(which, None, &f.port, &tem, &f.solved.refined, refined, k0)
+                .unwrap_or_else(|| panic!("{which:?} with a zero coarse voltage must localise"));
+        assert!(loc.eta_t.iter().all(|e| e.is_finite() && *e >= 0.0));
+        assert!(
+            loc.eta_t.iter().sum::<f64>() > 0.0,
+            "{which:?}: no error located"
+        );
+        assert!(loc.estimate.estimate.is_finite(), "{which:?}");
+    }
+}
+
+/// The indicator evaluates P1 line operators: a mode with the quadratic
+/// layout (more edge and node coefficients than the P1 face has) gets `None`
+/// instead of indexing past them.
+#[test]
+fn quadratic_layout_modes_are_not_localised() {
+    let f = impedance_face();
+    let (m, _) = f.quasi_tem();
+    let k0 = Z_GEOMETRY.4;
+    let (j, _) = f.solved.matched[m].expect("the quasi-TEM mode is matched");
+    let (tem, refined) = (&f.solved.coarse.modes[m], &f.solved.set_h2.modes[j]);
+    let grow = |mode: &HybridPortMode| {
+        let mut q = mode.clone();
+        q.e_t.extend(std::iter::repeat_n(0.0, q.e_t.len()));
+        q.e_z.extend(std::iter::repeat_n(0.0, q.e_z.len()));
+        q
+    };
+    let p = |c: &HybridPortMode, r: &HybridPortMode| {
+        impedance_local_indicator(
+            LineImpedance::PowerCurrent,
+            None,
+            &f.port,
+            c,
+            &f.solved.refined,
+            r,
+            k0,
+        )
+    };
+    assert!(p(tem, refined).is_some(), "the P1 pair localises");
+    assert!(p(&grow(tem), refined).is_none(), "quadratic coarse mode");
+    assert!(p(tem, &grow(refined)).is_none(), "quadratic refined mode");
+}
+
 /// At the threshold, and above it, nothing is marked and the outcome says the
 /// channel was measured. A channel without a usable line estimate contributes
 /// no marks and keeps its status: an evanescent mode has no line impedance,
