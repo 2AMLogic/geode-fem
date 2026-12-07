@@ -46,10 +46,6 @@
 //! the mesh-distortion budget the length morph hit, and the passivity bound).
 //! Both are complete deliverables; the number is reported as measured.
 
-#[path = "../tests/common/transmon_util.rs"]
-mod transmon_util;
-use transmon_util::signed_det6;
-
 use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
@@ -69,6 +65,7 @@ use geode_core::mesh::patch::{FR4_MATERIALS, PHYS_UPML};
 use geode_core::mesh::{
     PatchFixture, pec_interior_mask_from_triangles, read_patch_fixture, read_patch_smoke_fixture,
 };
+use geode_core::shape::min_tet_volume_ratio;
 use geode_core::testing::{TestBackend, test_device as device};
 use geode_util::units::ghz_to_omega_mm as ghz_to_omega;
 
@@ -120,7 +117,6 @@ struct Step {
 struct Model {
     base: PatchFixture,
     base_nodes: Vec<[f64; 3]>,
-    base_det6: Vec<f64>,
     eps_tensor: Vec<[[c64; 3]; 3]>,
     nu_tensor: Vec<[[c64; 3]; 3]>,
     mask: Vec<bool>,
@@ -161,15 +157,7 @@ impl Model {
     /// guard. A negative ratio (sign flip = inverted tet) is returned as-is so
     /// the caller can reject it.
     fn min_det_ratio(&self, mesh: &geode_core::mesh::TetMesh) -> f64 {
-        let mut worst = f64::INFINITY;
-        for (t, tet) in mesh.tets.iter().enumerate() {
-            let v: [[f64; 3]; 4] = std::array::from_fn(|k| mesh.nodes[tet[k] as usize]);
-            let d = signed_det6(&v);
-            let d0 = self.base_det6[t];
-            let ratio = if d0 != 0.0 { d / d0 } else { 1.0 };
-            worst = worst.min(ratio);
-        }
-        worst
+        min_tet_volume_ratio(&self.base.mesh, mesh)
     }
 
     fn objective(&self) -> impl Fn(&[c64]) -> (f64, Vec<c64>) {
@@ -319,22 +307,10 @@ fn build_model(base: PatchFixture, pml_thick: f64) -> Model {
         j_tet: vec![[c64::new(0.0, 0.0); 3]; base.mesh.n_tets()],
     };
 
-    // Base per-tet signed volumes for the distortion guard.
-    let base_det6: Vec<f64> = base
-        .mesh
-        .tets
-        .iter()
-        .map(|tet| {
-            let v: [[f64; 3]; 4] = std::array::from_fn(|k| base.mesh.nodes[tet[k] as usize]);
-            signed_det6(&v)
-        })
-        .collect();
-
     let base_nodes = base.mesh.nodes.clone();
     Model {
         base,
         base_nodes,
-        base_det6,
         eps_tensor,
         nu_tensor,
         mask,

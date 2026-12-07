@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.95",
-  "loom_commit": "e28b3fad8de0844f39df0ec15ce85dfb8162da5a",
+  "loom_version": "0.20.103",
+  "loom_commit": "93013fd8792fb57b65b3a90e80e0ce12c91ccea4",
   "install_date": "2026-10-06",
   "loom_source_remote": "https://github.com/2AMLogic/loom.git",
   "installed_files": [
@@ -858,8 +858,12 @@
     ".loom/scripts/tests/fixtures/champion-workflows/ci-workflow-run-trigger.yml",
     ".loom/scripts/tests/lib/guide-docs-pr-fixture.sh",
     ".loom/scripts/tests/test-dco-gate-routing.sh",
-    ".loom/scripts/tests/test-resync-migrate-project-owned.sh"
+    ".loom/scripts/tests/test-resync-migrate-project-owned.sh",
+    ".loom/scripts/lib/install-metadata-json.sh",
+    ".loom/scripts/tests/lib/macos-readlink.sh",
+    ".loom/scripts/tests/test-verify-install-newline-paths.sh",
+    ".loom/scripts/tests/test-loom-tools-lease.sh"
   ],
-  "last_resync": "2026-12-06",
-  "requires_daemon": "0.20.92"
+  "last_resync": "2026-12-07",
+  "requires_daemon": "0.20.99"
 }

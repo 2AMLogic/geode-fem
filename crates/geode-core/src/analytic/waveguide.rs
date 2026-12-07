@@ -74,6 +74,7 @@ use faer::Mat;
 use faer::c64;
 use faer::sparse::{SparseColMat, SparseColMatRef, Triplet};
 
+use crate::derham::{DERHAM_RANK_THRESHOLD_REL, rank_via_svd, restrict_gradient_dense};
 use crate::eigen::complex::{CheckedComplexEigenpairs, SparseComplexShiftInvertLanczos};
 use crate::eigen::dense::{EigenError, EigenPair};
 use crate::eigen::lanczos::{CheckedEigenpairs, ConvergenceCheck, SparseShiftInvertLanczos};
@@ -1778,6 +1779,42 @@ pub fn tri_nedelec2_local(coords: &[[f64; 2]; 3]) -> ([[f64; 8]; 8], [[f64; 8]; 
     (k_local, m_local, area)
 }
 
+/// Evaluate the six P2-Lagrange basis **values and gradients** at the
+/// barycentric point `lam = (λ₀, λ₁, λ₂)` of an affine triangle with
+/// barycentric gradients `grad = ∇λ_p` ([`tri_bary_grads`]) — the single
+/// evaluator behind [`tri_p2_local`] and every kernel that pairs a P2 scalar
+/// with a vector basis (the p=2 hybrid coupling block,
+/// [`crate::analytic::port_modes`]).
+///
+/// Ordering: `[v0, v1, v2, e0, e1, e2]`, the edges following
+/// [`TRI_LOCAL_EDGES`]. With
+///
+/// ```text
+///   vertex p:   φ_p   = λ_p (2 λ_p − 1) ,   ∇φ_p  = (4 λ_p − 1) ∇λ_p
+///   edge (a,b): φ_ab  = 4 λ_a λ_b ,         ∇φ_ab = 4 (λ_a ∇λ_b + λ_b ∇λ_a)
+/// ```
+pub(crate) fn tri_p2_basis(grad: &[[f64; 2]; 3], lam: [f64; 3]) -> ([f64; 6], [[f64; 2]; 6]) {
+    let mut val = [0.0_f64; 6];
+    let mut gr = [[0.0_f64; 2]; 6];
+    // Vertex DOFs.
+    for p in 0..3 {
+        let lp = lam[p];
+        val[p] = lp * (2.0 * lp - 1.0);
+        let c = 4.0 * lp - 1.0;
+        gr[p] = [c * grad[p][0], c * grad[p][1]];
+    }
+    // Edge-midpoint DOFs, in TRI_LOCAL_EDGES order.
+    for (e, &(a, b)) in TRI_LOCAL_EDGES.iter().enumerate() {
+        let (la, lb) = (lam[a], lam[b]);
+        val[3 + e] = 4.0 * la * lb;
+        gr[3 + e] = [
+            4.0 * (la * grad[b][0] + lb * grad[a][0]),
+            4.0 * (la * grad[b][1] + lb * grad[a][1]),
+        ];
+    }
+    (val, gr)
+}
+
 /// Closed-form local **quadratic (P2) scalar Lagrange** stiffness and mass
 /// matrices for an affine triangle — the second-order element kernel of the
 /// 2-D scalar-Poisson operator `−∇·(ν∇u) = f`.
@@ -1814,36 +1851,12 @@ pub fn tri_nedelec2_local(coords: &[[f64; 2]; 3]) -> ([[f64; 8]; 8], [[f64; 8]; 
 pub fn tri_p2_local(coords: &[[f64; 2]; 3]) -> ([[f64; 6]; 6], [[f64; 6]; 6], f64) {
     let (grad, _gram, signed_area, area_abs) = tri_bary_grads(coords);
 
-    // Evaluate the six P2 basis values and gradients at a barycentric point
-    // `lam = (λ0, λ1, λ2)`. Ordering: [v0, v1, v2, e0, e1, e2].
-    let eval = |lam: [f64; 3]| -> ([f64; 6], [[f64; 2]; 6]) {
-        let mut val = [0.0_f64; 6];
-        let mut gr = [[0.0_f64; 2]; 6];
-        // Vertex DOFs.
-        for p in 0..3 {
-            let lp = lam[p];
-            val[p] = lp * (2.0 * lp - 1.0);
-            let c = 4.0 * lp - 1.0;
-            gr[p] = [c * grad[p][0], c * grad[p][1]];
-        }
-        // Edge-midpoint DOFs, in TRI_LOCAL_EDGES order.
-        for (e, &(a, b)) in TRI_LOCAL_EDGES.iter().enumerate() {
-            let (la, lb) = (lam[a], lam[b]);
-            val[3 + e] = 4.0 * la * lb;
-            gr[3 + e] = [
-                4.0 * (la * grad[b][0] + lb * grad[a][0]),
-                4.0 * (la * grad[b][1] + lb * grad[a][1]),
-            ];
-        }
-        (val, gr)
-    };
-
     let mut k_local = [[0.0_f64; 6]; 6];
     let mut m_local = [[0.0_f64; 6]; 6];
     for row in TRI_QUAD_DEG4.iter() {
         let lam = [row[0], row[1], row[2]];
         let w = row[3] * area_abs; // physical-area quadrature weight
-        let (val, gr) = eval(lam);
+        let (val, gr) = tri_p2_basis(&grad, lam);
         for i in 0..6 {
             for j in 0..6 {
                 k_local[i][j] += w * (gr[i][0] * gr[j][0] + gr[i][1] * gr[j][1]);
@@ -2807,7 +2820,7 @@ pub fn disk_pec_interior_dofs2(mesh: &TriMesh, outer_radius: f64) -> Vec<bool> {
 /// into the full p=2 interior-DOF mask: each edge contributes both of its
 /// DOFs with the edge's interior status, and all `2·n_tris` interior bubble
 /// DOFs are interior.
-fn interior_dofs2_from_edge_mask(mesh: &TriMesh, edge_interior: &[bool]) -> Vec<bool> {
+pub(crate) fn interior_dofs2_from_edge_mask(mesh: &TriMesh, edge_interior: &[bool]) -> Vec<bool> {
     let n_edges = edge_interior.len();
     debug_assert_eq!(n_edges, mesh.edges().len());
     let mut mask = Vec::with_capacity(2 * n_edges + 2 * mesh.n_tris());
@@ -2884,73 +2897,29 @@ pub fn apply_pec_2d(
 /// identity `kernel(K) = image(d⁰)` holds in the 2-D Whitney pair too,
 /// so this is exactly the count of near-zero eigenvalues of the
 /// generalized pencil `(K_int, M_int)`. Mirrors
-/// `nedelec_assembly::spurious_dim_from_derham` for the 3-D case.
+/// `nedelec_assembly::spurious_dim_from_derham` for the 3-D case, and
+/// shares its rank threshold, `DERHAM_RANK_THRESHOLD_REL`.
 pub fn spurious_dim_2d(
     mesh: &TriMesh,
     interior_edge_mask: &[bool],
     interior_node_mask: &[bool],
 ) -> usize {
     let d0 = restrict_gradient_dense_2d(mesh, interior_edge_mask, interior_node_mask);
-    rank_via_svd_2d(&d0, 1e-12)
+    rank_via_svd(&d0, DERHAM_RANK_THRESHOLD_REL)
 }
 
 /// Build the dense interior×interior restriction of the de-Rham `d⁰`
-/// operator (discrete gradient) directly from the 2-D edge list.
+/// operator (discrete gradient) from the 2-D edge list.
 ///
-/// Each edge contributes `±1` at its two endpoint columns, filtered to
-/// `edge_mask[i] && node_mask[a] && node_mask[b]`.
+/// The `TriMesh` form of [`crate::derham::restrict_gradient_dense`], which
+/// owns the body and the sign convention; see there for the masks and the
+/// returned layout.
 pub fn restrict_gradient_dense_2d(
     mesh: &TriMesh,
     edge_mask: &[bool],
     node_mask: &[bool],
 ) -> Mat<f64> {
-    let mut node_to_interior: Vec<Option<usize>> = Vec::with_capacity(node_mask.len());
-    let mut n_interior_nodes = 0usize;
-    for &b in node_mask {
-        if b {
-            node_to_interior.push(Some(n_interior_nodes));
-            n_interior_nodes += 1;
-        } else {
-            node_to_interior.push(None);
-        }
-    }
-    let mut edge_to_interior: Vec<Option<usize>> = Vec::with_capacity(edge_mask.len());
-    let mut n_interior_edges = 0usize;
-    for &b in edge_mask {
-        if b {
-            edge_to_interior.push(Some(n_interior_edges));
-            n_interior_edges += 1;
-        } else {
-            edge_to_interior.push(None);
-        }
-    }
-    let edges = mesh.edges();
-    assert_eq!(edges.len(), edge_mask.len());
-    assert_eq!(node_mask.len(), mesh.n_nodes());
-
-    let mut d0 = Mat::<f64>::zeros(n_interior_edges, n_interior_nodes);
-    for (edge_idx, &[a, b]) in edges.iter().enumerate() {
-        let Some(row) = edge_to_interior[edge_idx] else {
-            continue;
-        };
-        if let Some(col) = node_to_interior[a as usize] {
-            d0[(row, col)] = -1.0;
-        }
-        if let Some(col) = node_to_interior[b as usize] {
-            d0[(row, col)] = 1.0;
-        }
-    }
-    d0
-}
-
-fn rank_via_svd_2d(d0: &Mat<f64>, threshold_rel: f64) -> usize {
-    let sigmas = d0
-        .as_ref()
-        .singular_values()
-        .expect("dense SVD of d⁰_interior failed");
-    let sigma_max = sigmas.first().copied().unwrap_or(0.0);
-    let threshold = threshold_rel * sigma_max;
-    sigmas.iter().filter(|&&s| s > threshold).count()
+    restrict_gradient_dense(&mesh.edges(), mesh.n_nodes(), edge_mask, node_mask)
 }
 
 mod cladding_bc;

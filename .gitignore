@@ -30,6 +30,8 @@ Cargo.lock.bak
 !benchmarks/patch_antenna_conformal/logs/*.log
 # #1146 Meep harness-v2 run records (cgroup memory samples, run logs; listed in SHA256SUMS)
 !benchmarks/fdtd_density_baseline/meep_runs/v2/**/*.log
+# #1428 Meep harness-v3 fleet records (run logs, memory samples, job envelopes; listed in SHA256SUMS)
+!benchmarks/fdtd_density_baseline/meep_runs/v3/**/*.log
 # #1187 L3 many-mode harmonic-coupling benchmark evidence (Spot job toolchain, build and run logs)
 !benchmarks/motor_reference/forward_harmonic/many_modes/results/**/*.log
 # #1092 DeviceLayout cross-check: Palace run logs (cited by provenance.txt) and geode solve logs
@@ -196,6 +198,11 @@ papers/**/*.vision/pages/
 
 # #1084: flat companions of bent patch fixtures are regenerated, not committed
 crates/geode-core/tests/fixtures/*.flat.msh
+
+# #1288: outputs of scripts/ihp-inductor/run_flow.py (layout, mesh, reports)
+# derive from a GDS this repository does not carry; only the recorded numbers
+# are committed.
+scripts/ihp-inductor/out/
 
 # #1410: cargo ignores a dependency's own Cargo.lock (the root Cargo.lock is
 # authoritative) but rewrites one inside vendored crates whenever it resolves

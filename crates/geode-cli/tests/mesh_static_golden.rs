@@ -66,7 +66,7 @@
 //! `GEODE_REQUIRE_GMSH=1` (set in CI), which turns a missing Gmsh into a
 //! failure.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Output;
 
 const EPS0: f64 = 8.8541878128e-12;
@@ -76,16 +76,11 @@ const MU0: f64 = 1.25663706212e-6;
 mod cli_support;
 #[path = "support/gmsh.rs"]
 mod gmsh;
+#[path = "support/scratch.rs"]
+mod scratch_support;
 use cli_support::{geode, json, ok_status};
 use gmsh::gmsh_or_skip;
-
-/// Fresh scratch dir for one test.
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("mesh_static-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
+use scratch_support::Scratch;
 
 fn assert_error(out: &Output, code: &str) -> String {
     assert!(!out.status.success(), "expected failure");
@@ -221,7 +216,7 @@ fn guard_ring_capacitance_matches_kelvin_and_exports_spice() {
     if !gmsh_or_skip("guard_ring_capacitance_matches_kelvin_and_exports_spice") {
         return;
     }
-    let dir = scratch("guard-ring");
+    let dir = Scratch::new("geode-mesh-static-", "guard-ring");
     let layout = dir.join("guard.json");
     write_json(&layout, &guard_ring_layout(0.1));
     let (mesh, spec) = (dir.join("guard.msh"), dir.join("guard.spec.json"));
@@ -337,7 +332,7 @@ fn guard_ring_capacitance_converges_to_kelvin() {
     if !gmsh_or_skip("guard_ring_capacitance_converges_to_kelvin") {
         return;
     }
-    let dir = scratch("guard-ring-convergence");
+    let dir = Scratch::new("geode-mesh-static-", "guard-ring-convergence");
     let mut errors = Vec::new();
     for (k, size) in [0.1, 0.05, 0.025].into_iter().enumerate() {
         let (rel, nodes) = guard_ring_relative_error(&dir, &format!("gr{k}"), size);
@@ -589,7 +584,7 @@ fn shielded_microstrip_inductance_matches_2d_reference() {
     if !gmsh_or_skip("shielded_microstrip_inductance_matches_2d_reference") {
         return;
     }
-    let dir = scratch("microstrip");
+    let dir = Scratch::new("geode-mesh-static-", "microstrip");
     let reference = reference_l_per_length() * MS_LEN * 1e-3;
     let (l, nodes) = mesh_and_extract(&dir, "ms", &shielded_microstrip_layout(0.1, 0.25, 0.3));
     let rel = l / reference - 1.0;
@@ -619,7 +614,7 @@ fn shielded_microstrip_inductance_converges_to_2d_reference() {
     if !gmsh_or_skip("shielded_microstrip_inductance_converges_to_2d_reference") {
         return;
     }
-    let dir = scratch("microstrip-convergence");
+    let dir = Scratch::new("geode-mesh-static-", "microstrip-convergence");
     let reference = reference_l_per_length() * MS_LEN * 1e-3;
     let mut errors = Vec::new();
     for (k, (trace, shield, max)) in [(0.1, 0.25, 0.3), (0.07, 0.15, 0.2), (0.05, 0.1, 0.15)]
@@ -663,7 +658,7 @@ fn default_analysis_is_driven_byte_for_byte() {
     if !gmsh_or_skip("default_analysis_is_driven_byte_for_byte") {
         return;
     }
-    let dir = scratch("default-driven");
+    let dir = Scratch::new("geode-mesh-static-", "default-driven");
     let layout = dir.join("pads.json");
     write_json(
         &layout,
@@ -715,7 +710,7 @@ fn default_analysis_is_driven_byte_for_byte() {
 
 #[test]
 fn static_layout_errors_fail_before_gmsh() {
-    let dir = scratch("static-errors");
+    let dir = Scratch::new("geode-mesh-static-", "static-errors");
     let bogus = dir.join("no-such-gmsh");
     let run = |name: &str, layout: &serde_json::Value, analysis: &str| {
         let path = dir.join(name);

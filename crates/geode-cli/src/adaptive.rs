@@ -15,6 +15,13 @@
 //! so the report's S-parameters / modes are, by construction, those of an
 //! ordinary run on the exported mesh (the writer round-trips exactly).
 //! Nothing here re-implements the loop (Phase 3, #868).
+//!
+//! `goal = {"s_param": [i, j]}` (Epic #835 Phase 4) steers a driven run
+//! by a lumped-port S-parameter instead: the loop marks by the core's
+//! goal-oriented DWR estimate of `S_ij` ([`Marking::Goal`]), its levels
+//! solve for the excitation of the input port alone, and the history
+//! reports each level's `S_ij` and the estimator that ranked the tets.
+//! The final-mesh sweep is the ordinary one, with the spec's excitations.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -22,8 +29,9 @@ use std::path::{Path, PathBuf};
 use burn::tensor::backend::BackendTypes;
 use faer::c64;
 use geode_core::adapt::driver::{
-    AdaptError, AdaptOptions, AdaptReport, DrivenAdaptSpec, EigenAdaptSpec, FaceBc, FaceCtx,
-    LevelQuantities, LumpedPortSpec, Marking, StopReason, TetCtx, adapt_driven, adapt_eigen,
+    AdaptError, AdaptIteration, AdaptOptions, AdaptReport, DrivenAdaptSpec, DrivenGoal,
+    EigenAdaptSpec, FaceBc, FaceCtx, GoalLevelData, LevelQuantities, LumpedPortSpec, Marking,
+    StopReason, TetCtx, WallTimes, adapt_driven, adapt_eigen,
 };
 use geode_core::constants::{C_M_PER_S, ETA_0_OHM};
 use geode_core::driven::solve::SurfaceImpedanceModel;
@@ -59,9 +67,7 @@ pub fn load(
         target_rel_error: am.target_error,
         max_iterations: am.max_iterations,
         max_dofs: am.max_dofs,
-        marking: Marking::Dorfler {
-            theta: am.marking_fraction,
-        },
+        marking: marking_of(&am),
         ..AdaptOptions::default()
     };
     let final_eta: Option<Vec<f64>>;
@@ -69,7 +75,11 @@ pub fn load(
         Analysis::Driven => {
             let r = run_driven(&p0, &am, &opts)?;
             final_eta = per_tet_eta(&r.estimates);
-            (r.report, r.mesh, "energy", GoalValue::EtaRel)
+            let name = match s_param_goal(&am) {
+                Some(g) => s_param_name(&r.report, g),
+                None => "energy".to_string(),
+            };
+            (r.report, r.mesh, name, GoalValue::EtaRel)
         }
         Analysis::Eigen => {
             let r = run_eigen(&p0, &am, &opts)?;
@@ -84,7 +94,7 @@ pub fn load(
                 AdaptiveGoal::Eigenfrequency => "eigenfrequency",
                 _ => "energy",
             };
-            (r.report, r.mesh, name, goal)
+            (r.report, r.mesh, name.to_string(), goal)
         }
         other => unreachable!("validated: adaptive_mesh on a `{}` spec", other.name()),
     };
@@ -165,6 +175,69 @@ pub fn load(
     Ok((p, Some(out)))
 }
 
+/// The S-parameter goal of an [`AdaptiveMeshSpec`], when it is one (Epic
+/// #835 Phase 4): `S_{i+1,j+1}` of the lumped ports for
+/// `goal = {"s_param": [i, j]}`.
+fn s_param_goal(am: &AdaptiveMeshSpec) -> Option<DrivenGoal> {
+    match am.goal {
+        AdaptiveGoal::SParam([i, j]) => Some(DrivenGoal {
+            output_port: i,
+            input_port: j,
+        }),
+        _ => None,
+    }
+}
+
+/// The marking strategy of an [`AdaptiveMeshSpec`], with its bulk fraction
+/// θ: goal-oriented Dörfler marking on an S-parameter goal's estimate,
+/// energy-norm Dörfler marking otherwise.
+fn marking_of(am: &AdaptiveMeshSpec) -> Marking {
+    let theta = am.marking_fraction;
+    if s_param_goal(am).is_some() {
+        Marking::Goal { theta }
+    } else {
+        Marking::Dorfler { theta }
+    }
+}
+
+/// The core's name of the S goal `g` of `report` (for example `"s21"`),
+/// as every level's goal data records it.
+fn s_param_name(report: &AdaptReport, g: DrivenGoal) -> String {
+    report
+        .history
+        .iter()
+        .rev()
+        .find_map(|it| it.goal.as_ref().map(|goal| goal.name.clone()))
+        .unwrap_or_else(|| format!("s{}{}", g.output_port + 1, g.input_port + 1))
+}
+
+/// The per-tag relative permittivity the adaptation operators assemble.
+///
+/// The core's adaptation material callback carries `ε_r` only, so a
+/// conducting region's bulk loss (`materials[].conductivity_s_m`, which the
+/// final sweep applies through `Problem::sigma`) is folded in as the
+/// equivalent complex permittivity `ε_r − jσ/k₀` (`σ` in natural units, as
+/// `Problem::sigma_tet`) at the adaptation frequency. That is exact for a
+/// single adaptation frequency, which is every S goal; with several
+/// frequencies one frequency-independent value cannot represent the
+/// conduction term, so `ε_r` is used as written (the previous behaviour).
+fn adaptation_eps_by_tag(p: &Problem, omegas: &[f64]) -> BTreeMap<i32, c64> {
+    let mut eps_by_tag: BTreeMap<i32, c64> = p.regions.iter().map(|r| (r.tag, r.eps_r)).collect();
+    if let ([k0], Some(sigma)) = (omegas, p.sigma()) {
+        let mut sigma_by_tag: BTreeMap<i32, f64> = BTreeMap::new();
+        for (tag, &s) in p.tagged.tet_physical_tags.iter().zip(sigma) {
+            sigma_by_tag.entry(*tag).or_insert(s);
+        }
+        for (tag, s) in sigma_by_tag {
+            if s > 0.0 {
+                let e = eps_by_tag.entry(tag).or_insert(c64::new(1.0, 0.0));
+                *e -= c64::new(0.0, s / k0);
+            }
+        }
+    }
+    eps_by_tag
+}
+
 fn run_driven(
     p: &Problem,
     am: &AdaptiveMeshSpec,
@@ -180,7 +253,7 @@ fn run_driven(
             .collect(),
         None => p.frequencies.iter().map(|f| f.k0).collect(),
     };
-    let eps_by_tag: BTreeMap<i32, c64> = p.regions.iter().map(|r| (r.tag, r.eps_r)).collect();
+    let eps_by_tag = adaptation_eps_by_tag(p, &omegas);
     let eps = move |t: &TetCtx| {
         eps_by_tag
             .get(&t.tag)
@@ -212,6 +285,7 @@ fn run_driven(
     let zero_j = |_: &TetCtx, _: [f64; 3]| [c64::new(0.0, 0.0); 3];
     let zero_div = |_: &TetCtx, _: [f64; 3]| c64::new(0.0, 0.0);
 
+    let goal = s_param_goal(am);
     let mut spec = DrivenAdaptSpec::new(
         p.tagged.clone(),
         omegas.first().copied().unwrap_or(0.0),
@@ -228,14 +302,24 @@ fn run_driven(
     spec.lumped_ports = p
         .ports
         .iter()
-        .map(|port| LumpedPortSpec {
+        .enumerate()
+        .map(|(k, port)| LumpedPortSpec {
             e_hat: port.e_hat,
             resistance: port.resistance_ohm / ETA_0_OHM,
             width: port.width,
             length: port.length,
-            v_inc: port.v_inc,
+            // An S goal's level solution is the excitation of its input
+            // port alone; every other port is a passive termination. This
+            // is the adaptation spec only: the final sweep below loads
+            // the spec as written, with every `v_inc`.
+            v_inc: if goal.is_some_and(|g| g.input_port != k) {
+                c64::new(0.0, 0.0)
+            } else {
+                port.v_inc
+            },
         })
         .collect();
+    spec.goal = goal;
     spec.solver = solver_mode(p);
     let device = <B as BackendTypes>::Device::default();
     adapt_driven::<B>(&spec, opts, &device).map_err(adapt_error)
@@ -307,37 +391,49 @@ enum GoalValue {
     EigenfrequencyHz { length_unit_m: f64 },
 }
 
+/// One solved level of the report. An S goal's level carries its goal
+/// data: `goal_value` is the linear magnitude of `S_ij`,
+/// `goal_value_complex` the pair and `estimator` the label the core
+/// reports for it. Every other level reports `goal_of` and omits both.
+fn iteration_of(it: &AdaptIteration, goal_of: GoalValue) -> AdaptiveIteration {
+    let s = it.goal.as_ref();
+    let goal_value = match s {
+        Some(g) => g.value.norm(),
+        None => match (goal_of, &it.quantities) {
+            (GoalValue::EigenfrequencyHz { length_unit_m }, LevelQuantities::Eigen(modes)) => {
+                modes.first().map_or(f64::NAN, |m| {
+                    m.lambda.max(0.0).sqrt() * C_M_PER_S
+                        / (2.0 * std::f64::consts::PI * length_unit_m)
+                })
+            }
+            _ => it.eta_rel,
+        },
+    };
+    AdaptiveIteration {
+        level: it.level,
+        n_tets: it.n_tets,
+        n_dofs: it.n_dofs,
+        estimate: it.eta_rel,
+        goal_value,
+        goal_value_complex: s.map(|g| [g.value.re, g.value.im]),
+        estimator: s.map(|g| g.estimator),
+        marked_fraction: it.refinement.as_ref().map(|s| s.marked_fraction),
+        min_dihedral_deg: it.min_dihedral_deg,
+        pre_asymptotic: it.pre_asymptotic,
+        wall_s: it.wall.total_s,
+    }
+}
+
 fn build_report(
     r: &AdaptReport,
-    goal: &'static str,
+    goal: String,
     goal_of: GoalValue,
     final_p: &Problem,
 ) -> AdaptiveMeshReport {
     let history: Vec<AdaptiveIteration> = r
         .history
         .iter()
-        .map(|it| {
-            let goal_value = match (goal_of, &it.quantities) {
-                (GoalValue::EigenfrequencyHz { length_unit_m }, LevelQuantities::Eigen(modes)) => {
-                    modes.first().map_or(f64::NAN, |m| {
-                        m.lambda.max(0.0).sqrt() * C_M_PER_S
-                            / (2.0 * std::f64::consts::PI * length_unit_m)
-                    })
-                }
-                _ => it.eta_rel,
-            };
-            AdaptiveIteration {
-                level: it.level,
-                n_tets: it.n_tets,
-                n_dofs: it.n_dofs,
-                estimate: it.eta_rel,
-                goal_value,
-                marked_fraction: it.refinement.as_ref().map(|s| s.marked_fraction),
-                min_dihedral_deg: it.min_dihedral_deg,
-                pre_asymptotic: it.pre_asymptotic,
-                wall_s: it.wall.total_s,
-            }
-        })
+        .map(|it| iteration_of(it, goal_of))
         .collect();
     let mut warnings: Vec<String> = Vec::new();
     if r.stop_reason != StopReason::TargetMet {
@@ -361,5 +457,99 @@ fn build_report(
         final_n_dofs: final_p.edges.len(),
         mesh_file: None,
         warnings,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mesh_spec(goal: AdaptiveGoal) -> AdaptiveMeshSpec {
+        AdaptiveMeshSpec {
+            target_error: 0.1,
+            max_iterations: 2,
+            max_dofs: 1_000,
+            marking_fraction: 0.3,
+            goal,
+            adapt_frequencies: None,
+            export_mesh: None,
+        }
+    }
+
+    #[test]
+    fn s_param_goal_marks_by_the_goal_estimate_with_the_requested_fraction() {
+        let am = mesh_spec(AdaptiveGoal::SParam([1, 0]));
+        assert_eq!(
+            s_param_goal(&am),
+            Some(DrivenGoal {
+                output_port: 1,
+                input_port: 0,
+            })
+        );
+        assert_eq!(marking_of(&am), Marking::Goal { theta: 0.3 });
+    }
+
+    #[test]
+    fn other_goals_mark_by_the_energy_norm() {
+        for goal in [
+            AdaptiveGoal::Energy,
+            AdaptiveGoal::Eigenfrequency,
+            AdaptiveGoal::Z0("port".into()),
+        ] {
+            let am = mesh_spec(goal.clone());
+            assert_eq!(s_param_goal(&am), None, "{goal:?}");
+            assert_eq!(marking_of(&am), Marking::Dorfler { theta: 0.3 }, "{goal:?}");
+        }
+    }
+
+    fn level(goal: Option<GoalLevelData>) -> AdaptIteration {
+        AdaptIteration {
+            level: 0,
+            n_tets: 324,
+            n_dofs: 525,
+            eta: 0.5,
+            eta_rel: 0.5,
+            eta_rel_bracket: None,
+            pre_asymptotic: false,
+            min_points_per_wavelength: 10.0,
+            coverage_complete: true,
+            min_dihedral_deg: 60.0,
+            quantities: LevelQuantities::Driven(Vec::new()),
+            goal,
+            refinement: None,
+            wall: WallTimes::default(),
+        }
+    }
+
+    fn goal_data(estimator: &'static str) -> GoalLevelData {
+        GoalLevelData {
+            name: "s21".to_string(),
+            estimator,
+            heuristic: estimator == "dwr-product",
+            value: c64::new(-3.0, 4.0),
+            signed: None,
+            eta_sum: 0.1,
+        }
+    }
+
+    #[test]
+    fn s_goal_levels_report_the_magnitude_the_pair_and_the_estimator() {
+        for estimator in ["dwr-p2", "dwr-product"] {
+            let it = iteration_of(&level(Some(goal_data(estimator))), GoalValue::EtaRel);
+            assert!(
+                (it.goal_value - 5.0).abs() < 1e-12,
+                "{estimator}: {}",
+                it.goal_value
+            );
+            assert_eq!(it.goal_value_complex, Some([-3.0, 4.0]), "{estimator}");
+            assert_eq!(it.estimator, Some(estimator));
+        }
+    }
+
+    #[test]
+    fn levels_without_goal_data_carry_no_s_goal_fields() {
+        let it = iteration_of(&level(None), GoalValue::EtaRel);
+        assert_eq!(it.goal_value, 0.5);
+        assert_eq!((it.goal_value_complex, it.estimator), (None, None));
     }
 }

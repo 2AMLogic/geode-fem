@@ -59,6 +59,15 @@
 //!   between levels, the primal DOF budget measured after conformity
 //!   closure, honest stopping reasons and a per-level history
 //!   ([`peak_field_loop::adapt_peak_field`]).
+//! - [`port_marking`]: port-accuracy-driven marking of the tets behind a
+//!   wave / hybrid port face (Phase 5, issue #1898): a propagating mode whose
+//!   `β` estimate exceeds the port's threshold marks the Dörfler bulk set of
+//!   its per-triangle indicator, and a channel whose line-impedance estimate
+//!   exceeds the impedance threshold marks the bulk set of where that error
+//!   lives on the face; the tets behind those triangles are the marks, and
+//!   they are graded from there along the feed over the face adjacency of the
+//!   mesh ([`port_marking::TetAdjacency`]). Not yet joined to the volume
+//!   marks in [`driver`].
 
 pub mod driver;
 pub mod dwr;
@@ -69,4 +78,5 @@ pub mod estimator;
 pub mod goal;
 pub mod goal_peak_field;
 pub mod peak_field_loop;
+pub mod port_marking;
 pub mod refine;

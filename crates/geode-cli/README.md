@@ -629,16 +629,23 @@ So `δ = max(5 %, 0.025·(k_c·h_n)²)`: 5 % up to `k_c·h_n ≈ 1.41`, about
 resolution. The 16 × 8 face over layers of 0.5 gets 7.7 %, a limit of
 3.24, below its 3-D 3.318.
 
-**Boxes shorter than the guard's window only.** Every mesh behind these
-numbers is a box shorter than the window (`3·2π/k_c`, above). On a coarse guide
-longer than it, the limit is **not** a bound: on the 216 long Gmsh
-guides (5.5 to 12 deep) of `geode-core`'s `tm_guard_p2_long_guide_table`,
-the p=1 limit is at or above a TM-like mode of the 3-D p=1 model on 12
-(20 by the sampled share),
-by up to 198.7 % (`3 × 1 × 9.75`, about 3×; issues #990, #1005). These
-are coarse-mesh defect modes, some below TE₁₀, and whether a TE₁₀ drive
-excites them is not measured. `check` and `driven` warn on that regime
-(below) and do not reject it.
+**Boxes shorter than the guard's window only, and not all of those.** Every
+mesh behind these numbers is a box shorter than the window (`3·2π/k_c`,
+above). On a coarse guide longer than it, the limit is **not** a bound: on
+the 216 long Gmsh guides (5.5 to 12 deep) of `geode-core`'s
+`tm_guard_p2_long_guide_table` (Gmsh 4.15.2, the release build), the p=1
+limit is at or above a TM-like mode of the 3-D p=1 model on 10 guides
+(17 by the sampled share),
+by up to 530 % (`2 × 1 × 11.75`, about 6×; issues #990, #1005, #1916).
+These are coarse-mesh defect modes, some below TE₁₀, and whether a TE₁₀
+drive excites the release-build ones is not measured (on the rows of the
+earlier Gmsh build nearly every one was excited; issue #1032). A short
+box is not covered
+either: on three `3 × 1` guides 3.65 to 4.3 deep, inside the window, the
+p=2 limit is above a TM-like mode of the 3-D p=2 model, and the p=1 limit
+is above that same mode (the 3-D p=1 mode there was not measured; issue
+#1916). `check` and `driven` warn on the long-guide regime (below) and do
+not reject it.
 
 `h_n` has to be read over the guide, not only at the face. The 3-D
 cutoff is set by the guide's coarsest cells. A 2 × 1 guide with a layer
@@ -708,12 +715,14 @@ over the port face extends beyond the guard's window. The sweep still
 runs. The warning says the TM limit is not a bound there and gives the
 fix: refine the whole guide to `h ≤ 2.5/k_c` along its axis, or shorten
 it to within the window. The threshold marks a regime, not a predicted
-failure. All 12 long-guide misses (20 by the sampled share) have `k_c·h_n` ≥ 2.532, and the 5
+failure. The minimum p=1 `k_c·h_n` is 2.622 across the 10 exact-classifier misses
+and 2.563 across the 17 sampled-classifier misses. The 5
 long guides at or below 2.5 have none. But 211 of the 216 long guides
-are above 2.5 and only 12 of them miss (20 by the sampled share), and no fine long guide was
+are above 2.5 and only 10 of them miss (17 by the sampled share), and no fine long guide was
 measured, so how often the warning fires on a guide whose limit does
-hold is unknown. The headroom is thin, 1.3 % below the lowest failing
-row; issue #1041 re-checked the 2.5 threshold under the exact classifier and it held.
+hold is unknown. The headroom is thin, 4.65 % below the lowest failing row
+(2.45 % by the sampled share); issue #1041 re-checked the 2.5 threshold
+under the exact classifier and it held on both Gmsh builds.
 A guide footprint can include a device region behind the port, so the
 warning says "if the guide continues" that far.
 
@@ -3314,6 +3323,7 @@ the m1 underpass and the vias):
 | `dielectrics[].name` | `[A-Za-z0-9_.-]+` | volume group name (unique across every group; `outer_boundary` is reserved) |
 | `dielectrics[].z_bottom`, `.thickness` | length, thickness > 0 | slab extent |
 | `dielectrics[].eps_r` | `[re, im]`, `im ≤ 0`, default `[1, 0]` | complex permittivity (spec convention) |
+| `dielectrics[].conductivity_s_m` | optional, > 0 (additive, issue #1288) | volumetric σ in S/m, e.g. a semiconductor substrate; carried into the **driven** starter spec's `materials[].conductivity_s_m`, and left out of the static and eigen starters, which have no conduction term |
 | `conductors[]` | | conductor layers, all modelled as **PEC** |
 | `conductors[].name` | name | surface group name |
 | `conductors[].z_bottom` | length | strictly inside the stack |
@@ -3379,19 +3389,44 @@ klayout -b -r scripts/gds2geode-layout.py -rd gds=cell.gds -rd cell=TOP \
 geode mesh layout.json --analysis capacitance --mesh-out m.msh --spec-out s.json
 ```
 
-`mesh_cmd::stackup::parse` reads an XML layer stackup (named materials plus a
-z-ordered layer list; see `tests/fixtures/stackup_example.xml` and the module
-docs) into dielectric layers (z, thickness, ε) and conductor layers (z,
-thickness, σ), with one named `StackupError` per failure class.
+`mesh_cmd::stackup::parse` reads an XML layer stackup in the **public
+gds2palace stackup format** into dielectric slabs (z, thickness, complex
+εr, and a semiconductor's σ) and conductor layers (z, thickness, σ), with
+one named `StackupError` per failure class. The element and attribute names
+are the ones of that format's public reference
+(`doc/XML_stackup_format/XML_stackup_format.md` in the gds2palace
+repository, re-read 2026-12-06 against its `schemaVersion` "3.2"
+description); no gds2palace code or stackup file is copied, linked or
+vendored (GPL-3.0), and the fixtures are self-authored
+(`tests/fixtures/stackup_example.xml`, and `sg13g2_becol.stackup.xml` for
+the IHP run in `scripts/ihp-inductor/`). What is read:
+
+- `<Materials>/<Material>`: `Type` `Conductor` (`Conductivity` `> 0`),
+  `Dielectric` or `Semiconductor` (`Permittivity`, default `1`;
+  `DielectricLossTangent`, default `0`, as `eps_r = [εr, −εr·tan δ]`; a
+  `Semiconductor` also carries `Conductivity` into the slab's
+  `conductivity_s_m`). An undeclared `Material="AIR"` is the format's
+  built-in vacuum.
+- `<ELayers>/<Dielectrics>/<Dielectric>`: absolute `Zmin`/`Zmax`, or
+  `Thickness` alone, stacked upward from `z = 0` at the bottom of the last
+  such entry (file order is top to bottom).
+- `<Layers>`: `<Substrate Offset>` shifts every `<Layer>`; a `<Layer>` is
+  `Type` `conductor` / `via` (a volume) or `sheet` (`Zmin == Zmax`), with a
+  `Conductor` material or the reserved `Material="PEC"` (an ideal
+  conductor).
+- Refused by name rather than misread: `Variables` / `DerivedLayers` /
+  `Tables`, `Reference`-relative positioning, `Resistor` materials, drawn
+  `Type="dielectric"` layers, bounded dielectrics (`Boundary` /
+  `BoundaryDatatype`, which GEODE would otherwise fill across the whole
+  domain) and a `LengthUnit` other than microns.
+
 `geode mesh layout.json --stackup stackup.xml` fills what the layout omits
 from it (values the layout states win): `dielectrics` when absent or empty,
 and for conductors matched by `name` the `z_bottom`, `thickness` and
 `conductivity_s_m`. Stackup z values are converted to the layout's
-`length_unit_m`. The element names are this crate's own, written from the
-shape of the public gds2palace stackup format and only partly cross-checked
-against it (a separate `Dielectrics` block, `ELayers` and `schemaVersion`
-appear in public examples and are not read); no gds2palace file or code is
-vendored (GPL-3.0).
+`length_unit_m` (microns unless `<Stackup Unit="…">`, a geode extension,
+says otherwise). `scripts/ihp-inductor/README.md` records the flow run on
+the real IHP example layout (issue #1288).
 
 
 ## Report, schema v1

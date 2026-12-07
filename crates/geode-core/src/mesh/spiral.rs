@@ -77,7 +77,10 @@ use std::collections::BTreeSet;
 
 use faer::c64;
 
-use super::{MeshError, TaggedTetMesh, TetMesh, read_tagged_tet_mesh};
+use super::{
+    MeshError, TaggedTetMesh, TetMesh, lumped_port_geometry, permittivity_by_tag,
+    read_tagged_tet_mesh, tets_with_tag, triangles_with_tag,
+};
 use crate::driven::ports::LumpedPort;
 
 /// Physical-group tag for the silicon substrate (3D).
@@ -220,11 +223,7 @@ pub struct SpiralFixture {
 impl SpiralFixture {
     /// Triangles carrying the given 2D physical tag.
     pub fn triangles_with_tag(&self, tag: i32) -> Vec<[u32; 3]> {
-        self.boundary_triangles
-            .iter()
-            .zip(self.triangle_physical_tags.iter())
-            .filter_map(|(tri, &t)| if t == tag { Some(*tri) } else { None })
-            .collect()
+        triangles_with_tag(&self.boundary_triangles, &self.triangle_physical_tags, tag)
     }
 
     /// Lumped-port faces (tag [`PHYS_PORT`]).
@@ -248,11 +247,7 @@ impl SpiralFixture {
     /// 0-based tet indices (into `mesh.tets`) carrying the given 3D
     /// physical tag.
     pub fn tets_with_tag(&self, tag: i32) -> Vec<u32> {
-        self.tet_physical_tags
-            .iter()
-            .enumerate()
-            .filter_map(|(i, &t)| if t == tag { Some(i as u32) } else { None })
-            .collect()
+        tets_with_tag(&self.tet_physical_tags, tag)
     }
 
     /// Tets of the UPML-reserved top air slab (tag
@@ -265,7 +260,7 @@ impl SpiralFixture {
 
     /// Per-tet complex relative permittivity from a tag → ε map.
     pub fn epsilon_r_by_tag(&self, f: impl Fn(i32) -> c64) -> Vec<c64> {
-        self.tet_physical_tags.iter().map(|&t| f(t)).collect()
+        permittivity_by_tag(&self.tet_physical_tags, f)
     }
 
     /// Per-tet permittivity for a given fixture material set
@@ -305,28 +300,11 @@ impl SpiralFixture {
             !faces.is_empty(),
             "spiral fixture carries no port-tagged triangles"
         );
-
-        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        let mut area = 0.0_f64;
-        for tri in &faces {
-            let v: [[f64; 3]; 3] = std::array::from_fn(|k| self.mesh.nodes[tri[k] as usize]);
-            for p in &v {
-                let along = p[0] * PORT_E_HAT[0] + p[1] * PORT_E_HAT[1] + p[2] * PORT_E_HAT[2];
-                lo = lo.min(along);
-                hi = hi.max(along);
-            }
-            let e1 = [v[1][0] - v[0][0], v[1][1] - v[0][1], v[1][2] - v[0][2]];
-            let e2 = [v[2][0] - v[0][0], v[2][1] - v[0][1], v[2][2] - v[0][2]];
-            let cx = e1[1] * e2[2] - e1[2] * e2[1];
-            let cy = e1[2] * e2[0] - e1[0] * e2[2];
-            let cz = e1[0] * e2[1] - e1[1] * e2[0];
-            area += 0.5 * (cx * cx + cy * cy + cz * cz).sqrt();
-        }
-        let length = hi - lo;
+        let (length, width) = lumped_port_geometry(&self.mesh, &faces, PORT_E_HAT);
         SpiralPort {
             faces,
             e_hat: PORT_E_HAT,
-            width: area / length,
+            width,
             length,
         }
     }

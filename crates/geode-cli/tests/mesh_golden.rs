@@ -22,6 +22,10 @@
 //!   1 GHz within a coarse sanity band (a Gmsh-generated mesh is not
 //!   node-identical to the committed fixture, so the per-point 1 % bands
 //!   of `spiral_golden.rs` do not apply).
+//! * **IHP inductor flow** (needs `python3`, no Gmsh): the Spot-job
+//!   driver `scripts/ihp-inductor/run_flow.py` (issue #1288) passes only
+//!   on a full GDS → layout → `geode mesh --stackup` → `geode check` run
+//!   whose edge DOF count is recorded; checked with stub tools.
 //! * **Benchmark** (`#[ignore]`d): the generic 3.5-turn spiral
 //!   (`spiral_layout_benchmark.json`, the `spiral_3p5_generic.yaml`
 //!   geometry) held to the issue-#211 oracle bands — within 10 % of the
@@ -48,19 +52,14 @@ use geode_core::analytic::spiral::{SquareSpiral, mohan_current_sheet_l};
 mod cli_support;
 #[path = "support/gmsh.rs"]
 mod gmsh;
+#[path = "support/scratch.rs"]
+mod scratch_support;
 use cli_support::{geode, json, manifest_dir, ok_status};
 use gmsh::gmsh_or_skip;
+use scratch_support::Scratch;
 
 fn fixtures() -> PathBuf {
     manifest_dir().join("tests/fixtures")
-}
-
-/// Fresh scratch dir for one test.
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("mesh_golden-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
 }
 
 fn assert_error(out: &Output, code: &str) -> String {
@@ -108,7 +107,7 @@ fn s(p: &Path) -> &str {
 
 #[test]
 fn missing_gmsh_is_a_clear_actionable_error() {
-    let dir = scratch("missing-gmsh");
+    let dir = Scratch::new("geode-mesh-", "missing-gmsh");
     let layout = dir.join("layout.json");
     write_json(&layout, &tiny_layout());
     let mesh = dir.join("m.msh");
@@ -150,7 +149,7 @@ fn missing_gmsh_is_a_clear_actionable_error() {
 #[test]
 fn hung_gmsh_times_out_with_gmsh_failed() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = scratch("gmsh-timeout");
+    let dir = Scratch::new_in("geode-mesh-", "gmsh-timeout", env!("CARGO_TARGET_TMPDIR"));
     let layout = dir.join("layout.json");
     write_json(&layout, &tiny_layout());
     let mesh = dir.join("m.msh");
@@ -184,7 +183,7 @@ fn hung_gmsh_times_out_with_gmsh_failed() {
 
 #[test]
 fn invalid_layouts_fail_before_gmsh_with_codes() {
-    let dir = scratch("invalid");
+    let dir = Scratch::new("geode-mesh-", "invalid");
     let bogus = dir.join("no-such-gmsh");
     let run = |name: &str, edit: &dyn Fn(&mut serde_json::Value)| {
         let mut v = tiny_layout();
@@ -243,7 +242,7 @@ fn invalid_layouts_fail_before_gmsh_with_codes() {
 #[cfg(unix)]
 fn geo_script_of(layout: &Path, analysis: &str, tag: &str) -> String {
     use std::os::unix::fs::PermissionsExt;
-    let dir = scratch(tag);
+    let dir = Scratch::new_in("geode-mesh-", tag, env!("CARGO_TARGET_TMPDIR"));
     let mesh = dir.join("m.msh");
     let stub = dir.join("fake-gmsh");
     std::fs::write(
@@ -347,7 +346,7 @@ fn octagon_ring_with_hole_meshes_and_tags_by_footprint() {
     if !gmsh_or_skip("octagon_ring_with_hole_meshes_and_tags_by_footprint") {
         return;
     }
-    let dir = scratch("hole45");
+    let dir = Scratch::new("geode-mesh-", "hole45");
     let (mesh, spec) = (dir.join("h.msh"), dir.join("h.spec.json"));
     let report = ok_status(
         &geode(&[
@@ -405,7 +404,7 @@ fn edge_radius_emits_arcs_and_rejects_oversized_radius() {
     assert_eq!(geo.matches("Circle(").count(), 4, "{geo}");
     assert!(geo.contains("Plane Surface(s_c1_0)"), "{geo}");
 
-    let dir = scratch("rounded-too-big");
+    let dir = Scratch::new("geode-mesh-", "rounded-too-big");
     let mut layout: serde_json::Value = serde_json::from_slice(
         &std::fs::read(fixtures().join("mesh_rounded_plate.layout.json")).unwrap(),
     )
@@ -440,7 +439,7 @@ fn rounded_plate_meshes_with_the_exact_rounded_area() {
     if !gmsh_or_skip("rounded_plate_meshes_with_the_exact_rounded_area") {
         return;
     }
-    let dir = scratch("rounded-plate");
+    let dir = Scratch::new("geode-mesh-", "rounded-plate");
     let mesh = dir.join("r.msh");
     ok_status(
         &geode(&[
@@ -470,7 +469,7 @@ fn via_stack_on_one_net_meshes_as_one_conductor_group() {
     if !gmsh_or_skip("via_stack_on_one_net_meshes_as_one_conductor_group") {
         return;
     }
-    let dir = scratch("viastack");
+    let dir = Scratch::new("geode-mesh-", "viastack");
     let (mesh, spec) = (dir.join("v.msh"), dir.join("v.spec.json"));
     let report = ok_status(
         &geode(&[
@@ -516,7 +515,7 @@ fn tiny_upml_layout_meshes_checks_and_drives_unedited() {
     if !gmsh_or_skip("tiny_upml_layout_meshes_checks_and_drives_unedited") {
         return;
     }
-    let dir = scratch("tiny");
+    let dir = Scratch::new("geode-mesh-", "tiny");
     let layout = dir.join("layout.json");
     write_json(&layout, &tiny_layout());
     let (mesh, spec) = (dir.join("tiny.msh"), dir.join("tiny.spec.json"));
@@ -633,7 +632,7 @@ fn thick_conductors_are_hollow_without_interface_faces() {
     if !gmsh_or_skip("thick_conductors_are_hollow_without_interface_faces") {
         return;
     }
-    let dir = scratch("hollow");
+    let dir = Scratch::new("geode-mesh-", "hollow");
     let layout = dir.join("layout.json");
     write_json(&layout, &hollow_layout());
     let mesh = dir.join("hollow.msh");
@@ -809,7 +808,7 @@ fn sheet_pierced_by_thick_via_is_cut_and_drives_with_leontovich() {
     if !gmsh_or_skip("sheet_pierced_by_thick_via_is_cut_and_drives_with_leontovich") {
         return;
     }
-    let dir = scratch("pierced");
+    let dir = Scratch::new("geode-mesh-", "pierced");
     let pads = serde_json::json!([
         {"name": "a", "outer": rect_json(0.0, 0.0, 10.0, 4.0)},
         {"name": "b", "outer": rect_json(0.0, 6.0, 10.0, 10.0)}
@@ -991,8 +990,8 @@ fn leontovich_variant_of(spec: &Path, out: &Path, expect: &[&str]) {
 }
 
 /// Mesh a spiral layout fixture; return (report, spec path, dir).
-fn mesh_spiral(fixture: &str, tag: &str) -> (serde_json::Value, PathBuf, PathBuf) {
-    let dir = scratch(tag);
+fn mesh_spiral(fixture: &str, tag: &str) -> (serde_json::Value, PathBuf, Scratch) {
+    let dir = Scratch::new("geode-mesh-", tag);
     let (mesh, spec) = (dir.join("spiral.msh"), dir.join("spiral.spec.json"));
     let report = ok_status(
         &geode(&[
@@ -1236,7 +1235,7 @@ fn gds_script_emits_a_layout_geode_mesh_accepts() {
     }
     let root = manifest_dir().join("../..");
     let gds = fixtures().join("gds");
-    let dir = scratch("gds-script");
+    let dir = Scratch::new("geode-mesh-", "gds-script");
     let layout = dir.join("layout.json");
     let run = Command::new("klayout")
         .args(["-b", "-r"])
@@ -1293,6 +1292,196 @@ fn gds_script_emits_a_layout_geode_mesh_accepts() {
     assert_error(&out, "gmsh_not_found");
 }
 
+/// `scripts/ihp-inductor/run_flow.py` (issue #1288): the IHP inductor
+/// verification flow's contract, driven with stub tools. A run passes only
+/// when the GDS identity check, the KLayout conversion, `geode mesh` and
+/// `geode check` all succeed and the check report's edge DOF count reaches
+/// `dof.txt` and `summary.json`; a GDS of another hash, or a failing
+/// `geode`, is never a pass. Skips loudly without `python3`
+/// (`GEODE_REQUIRE_PYTHON=1` turns the skip into a failure).
+#[test]
+fn ihp_inductor_flow_records_the_dof_and_never_passes_a_failed_step() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        assert!(
+            std::env::var_os("GEODE_REQUIRE_PYTHON").is_none(),
+            "python3 required (GEODE_REQUIRE_PYTHON) but not on PATH"
+        );
+        eprintln!(
+            "SKIPPED ihp_inductor_flow_records_the_dof_and_never_passes_a_failed_step: no \
+             `python3` on PATH"
+        );
+        return;
+    }
+    let dir = Scratch::new_in("geode-mesh-", "ihp-flow", env!("CARGO_TARGET_TMPDIR"));
+    let stub = |name: &str, body: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/usr/bin/env python3\n{body}")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    };
+    let klayout = stub(
+        "klayout",
+        r#"
+import json, sys
+a = sys.argv[1:]
+if "-v" in a:
+    print("KLayout stub")
+    sys.exit(0)
+out = [x[4:] for x in a if x.startswith("out=")][0]
+json.dump({
+    "schema_version": 1, "length_unit_m": 1e-6, "margin": 5.0,
+    "mesh": {"size_max": 5.0, "size_conductor": 1.0},
+    "description": "STUBCELL flattened from stub.gds by gds2geode-layout.py",
+    "conductors": [{"name": "Metal1", "polygons": [
+        {"name": "Metal1_0", "outer": [[0, 0], [10, 0], [10, 2], [0, 2]]}]}]},
+    open(out, "w"))
+"#,
+    );
+    let geode_stub = stub(
+        "geode",
+        r#"
+import json, os, sys
+a = sys.argv[1:]
+def value(flag):
+    return a[a.index(flag) + 1]
+if a == ["--version"]:
+    print("geode stub")
+    sys.exit(0)
+if a[0] == "mesh":
+    open(value("--mesh-out"), "w").write("stub mesh\n")
+    json.dump({"schema_version": 1, "mesh": {"path": "inductor.msh", "length_unit_m": 1e-6}},
+              open(value("--spec-out"), "w"))
+    json.dump({"kind": "mesh", "status": "ok",
+               "mesh": {"n_nodes": 7, "n_tets": 5, "n_triangles": 3, "sha256": "stub"}},
+              open(value("-o"), "w"))
+    sys.exit(0)
+if a[0] == "check":
+    if os.environ.get("STUB_CHECK_FAIL"):
+        sys.exit(3)
+    n = int(os.environ.get("STUB_DOF", "4242"))
+    json.dump({"kind": "check", "status": "ok", "mesh": {"n_edges": n, "n_dofs": n}},
+              open(value("-o"), "w"))
+    sys.exit(0)
+sys.exit(9)
+"#,
+    );
+    let gmsh_stub = stub("gmsh", "import sys\nprint('0.0.0-stub')\n");
+    let gds = fixtures().join("gds").join("two_bars.gds");
+    let gds_sha = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(std::fs::read(&gds).unwrap())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let flow = |out: &str, extra: &[(&str, &str)], env: &[(&str, &str)]| {
+        let mut cmd = Command::new("python3");
+        cmd.arg(
+            manifest_dir()
+                .join("../..")
+                .join("scripts/ihp-inductor/run_flow.py"),
+        )
+        .arg("--out")
+        .arg(dir.join(out))
+        .arg("--gds")
+        .arg(&gds)
+        .arg("--cell")
+        .arg("STUBCELL")
+        .arg("--klayout")
+        .arg(&klayout)
+        .arg("--geode")
+        .arg(&geode_stub)
+        .arg("--gmsh")
+        .arg(&gmsh_stub);
+        for (flag, value) in extra {
+            cmd.arg(flag).arg(value);
+        }
+        for (key, value) in env {
+            cmd.env(key, value);
+        }
+        cmd.output().expect("spawn python3")
+    };
+    let summary = |out: &str| {
+        let bytes = std::fs::read(dir.join(out).join("summary.json")).unwrap();
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+    };
+
+    let pinned = [("--sha256", gds_sha.as_str())];
+    let run = flow("ok", &pinned, &[]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("ok").join("dof.txt")).unwrap(),
+        "4242\n"
+    );
+    let v = summary("ok");
+    assert_eq!(v["status"], "ok");
+    assert_eq!(v["dof"], 4242);
+    assert_eq!(v["mesh"]["n_tets"], 5);
+    assert_eq!(v["gds"]["sha256"], gds_sha.as_str());
+    assert_eq!(v["gds"]["top_cell"], "STUBCELL");
+    let commands = std::fs::read_to_string(dir.join("ok").join("commands.txt")).unwrap();
+    for needle in [
+        "klayout -b -r",
+        "gds2geode-layout.py",
+        "cell=STUBCELL",
+        "inductor_500pH.layermap",
+        "geode mesh ",
+        "--stackup",
+        "sg13g2_becol.stackup.xml",
+        "--analysis capacitance",
+        "--mesh-out",
+        "geode check ",
+    ] {
+        assert!(
+            commands.contains(needle),
+            "commands.txt lacks {needle:?}:\n{commands}"
+        );
+    }
+
+    // The DOF count is the check report's, whatever it says.
+    let run = flow("seven", &pinned, &[("STUB_DOF", "7")]);
+    assert!(run.status.success());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("seven").join("dof.txt")).unwrap(),
+        "7\n"
+    );
+
+    // A failing `geode check` is a failed run with no DOF file.
+    let run = flow("check-fails", &pinned, &[("STUB_CHECK_FAIL", "1")]);
+    assert!(!run.status.success());
+    assert!(!dir.join("check-fails").join("dof.txt").exists());
+    let v = summary("check-fails");
+    assert_eq!(v["status"], "failed");
+    assert!(v["reason"].as_str().unwrap().contains("`check` exited 3"));
+
+    // A GDS of another hash is refused before any tool runs.
+    let run = flow(
+        "other-gds",
+        &[(
+            "--sha256",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+        )],
+        &[],
+    );
+    assert!(!run.status.success());
+    assert!(!dir.join("other-gds").join("dof.txt").exists());
+    let v = summary("other-gds");
+    assert_eq!(v["status"], "failed");
+    assert!(v["reason"].as_str().unwrap().contains("expected"));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("other-gds").join("commands.txt")).unwrap(),
+        ""
+    );
+}
+
 /// A small substrate + sheet cell for the periodic layout option
 /// (Epic #837 Phase 4a, issue #1315).
 fn periodic_layout(axes: &[&str]) -> serde_json::Value {
@@ -1335,7 +1524,7 @@ fn periodic_layouts_mesh_and_check_with_declared_translations() {
     ];
     for (axes, expect) in cases {
         let tag = format!("periodic-{}", axes.join(""));
-        let dir = scratch(&tag);
+        let dir = Scratch::new("geode-mesh-", &tag);
         let layout = dir.join("layout.json");
         write_json(&layout, &periodic_layout(axes));
         let (mesh, spec) = (dir.join("p.msh"), dir.join("p.spec.json"));

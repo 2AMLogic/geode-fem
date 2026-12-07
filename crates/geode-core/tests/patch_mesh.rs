@@ -33,7 +33,7 @@ use geode_core::mesh::patch::{
     PHYS_AIR, PHYS_GROUND, PHYS_OUTER_BOUNDARY, PHYS_PATCH, PHYS_PORT, PHYS_SUBSTRATE, PHYS_UPML,
 };
 use geode_core::mesh::{
-    PatchFixture, read_patch_fixture, read_patch_matched_fixture, read_patch_smoke_fixture,
+    PatchFixture, TetMesh, read_patch_fixture, read_patch_matched_fixture, read_patch_smoke_fixture,
 };
 
 /// All seven expected physical groups: `(dim, tag, name)`.
@@ -182,4 +182,30 @@ fn port_adapter_recovers_probe_gap() {
         assert_eq!(lp.faces.len(), port.faces.len(), "{name}: port faces");
         assert!(!lp.faces.is_empty(), "{name}: empty port");
     }
+}
+
+/// A port lying in the plane perpendicular to `ê` has zero extent along
+/// it. The shared port-geometry helper (issue #1945) falls back to an
+/// `EPSILON` gap so `width = area / length` stays finite instead of
+/// dividing by zero.
+#[test]
+fn port_adapter_degenerate_gap_stays_finite() {
+    // Unit square in the z = 0 plane: area 1, no extent along +z.
+    let f = PatchFixture {
+        mesh: TetMesh {
+            nodes: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ],
+            ..Default::default()
+        },
+        tet_physical_tags: vec![],
+        boundary_triangles: vec![[0, 1, 2], [0, 2, 3]],
+        triangle_physical_tags: vec![PHYS_PORT, PHYS_PORT],
+    };
+    let port = f.port();
+    assert_eq!(port.length, f64::EPSILON);
+    assert_eq!(port.width, 1.0 / f64::EPSILON);
 }

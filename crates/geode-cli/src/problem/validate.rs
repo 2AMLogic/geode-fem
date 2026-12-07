@@ -68,11 +68,21 @@ pub(super) fn validate_adaptive_mesh(
         )));
     }
     match (&a.goal, analysis) {
+        (AdaptiveGoal::SParam([i, j]), Analysis::Driven) => {
+            let n = spec.ports.len();
+            if *i >= n || *j >= n {
+                return Err(invalid(format!(
+                    "adaptive_mesh.goal `s_param` [{i}, {j}]: the indices are zero-based \
+                     positions in `ports`, each below the number of lumped ports ({n})"
+                )));
+            }
+        }
         (AdaptiveGoal::SParam(_), _) => {
-            return Err(invalid(
-                "adaptive_mesh.goal `s_param` needs goal-oriented error estimation, which \
-                 arrives with Epic #835 Phase 4; use \"energy\" for now",
-            ));
+            return Err(invalid(format!(
+                "adaptive_mesh.goal `s_param` applies to `driven` specs only (it is the \
+                 S-parameter response of a lumped-port excitation); this is a `{}` spec",
+                analysis.name()
+            )));
         }
         (AdaptiveGoal::Z0(_), _) => {
             return Err(invalid(
@@ -96,6 +106,24 @@ pub(super) fn validate_adaptive_mesh(
     }
     if let Some(f) = &a.adapt_frequencies {
         f.expand().map_err(invalid)?;
+    }
+    // The S goal's DWR estimate is for one adaptation frequency: the
+    // `adapt_frequencies` point, else every point of `frequencies` (an
+    // invalid list is reported by the driven validation below).
+    if matches!(a.goal, AdaptiveGoal::SParam(_)) {
+        let points = a
+            .adapt_frequencies
+            .as_ref()
+            .or(spec.frequencies.as_ref())
+            .and_then(|f| f.expand().ok())
+            .map(|f| f.len());
+        if points.is_some_and(|n| n != 1) {
+            return Err(invalid(
+                "adaptive_mesh.goal `s_param` adapts at exactly one frequency (its \
+                 goal-oriented estimate is for a single adaptation frequency): select one \
+                 point in adaptive_mesh.adapt_frequencies",
+            ));
+        }
     }
     let unsupported = |what: &str| {
         Err(invalid(format!(

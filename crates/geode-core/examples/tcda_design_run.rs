@@ -45,12 +45,31 @@
 //! is committed beside it, so the choice is auditable rather than implicit.
 //! If no iterate is feasible the run records the last one and says so.
 //!
+//! # Forward re-solve of a recorded design (#1581)
+//!
+//! `TCDA_DESIGN_FORWARD_FROM=<record>` skips the MMA loop: the design vector
+//! and the grid are read from the p=1 record (`results.toml`), the cell is
+//! assembled at `TCDA_DESIGN_ORDER`, and **one** sweep of that grid is
+//! written as a record in the same layout (`results_p2.toml` at p=2), with
+//! a `[shift]` table against the record it started from. No design variable
+//! moves: the run answers "what does the recorded design read at this
+//! order", which is the p=2 half of #1581. A re-centre at p=2 is not this
+//! mode (the adjoint loop below is the p=1 #1579 run).
+//!
+//! The sweep is **resumable**. Each solved point is appended to a journal
+//! beside the record (`results_p2.points.toml`) as soon as it is solved, and
+//! a restart reuses those and solves only the rest; the record is written
+//! once every point is there. One p=2 factorization of this mesh is minutes,
+//! so the 50-point sweep can outlast the session running it.
+//!
 //! # Knobs (environment)
 //!
 //! | variable | default | meaning |
 //! |---|---|---|
 //! | `TCDA_DESIGN_N_EDGE` | `13` | spline coefficients per outline edge; `4·n_edge` design variables (13 → 52, inside the 50–200 of #1579) |
 //! | `TCDA_DESIGN_GRID` | `phase4` | `phase4` = the recorded 50-point #1536 grid (the #1579 run); `reduced` = the 18-point comparison grid of #1580 (`ScanGrid::reduced_comparison`), so an adjoint row of the #1580 comparison sees the same grid as its CMA-ES counterpart |
+//! | `TCDA_DESIGN_ORDER` | `1` | element order of the forward re-solve (`1` or `2`); the adjoint loop runs at p=1 |
+//! | `TCDA_DESIGN_FORWARD_FROM` | unset | a p=1 record to re-solve forward (path to its `results.toml`); unset = the MMA run |
 //! | `TCDA_DESIGN_MAX_ITER` | `40` | MMA iteration budget |
 //! | `TCDA_DESIGN_BUDGET_S` | `0` | wall-clock budget in seconds for the MMA loop (`0` = none); the observer stops at the first iteration boundary past it |
 //! | `TCDA_DESIGN_ACTIVE_MARGIN` | unset | epigraph active margin in `|Γ|²`; unset = exact (every point gets its adjoint) |
@@ -64,6 +83,9 @@
 //! # then the run, with a budget read off the probe
 //! TCDA_DESIGN_MAX_ITER=40 TCDA_DESIGN_BUDGET_S=7200 \
 //!     cargo run --release -j2 -p geode-core --example tcda_design_run
+//! # the #1581 p=2 forward re-solve of the recorded design (one sweep, hours)
+//! TCDA_DESIGN_FORWARD_FROM=benchmarks/tcda_design/results.toml TCDA_DESIGN_ORDER=2 \
+//!     cargo run --release -j2 -p geode-core --example tcda_design_run
 //! ```
 
 #[path = "../tests/common/periodic_fixtures.rs"]
@@ -76,16 +98,21 @@ mod tcda_design;
 use std::f64::consts::PI;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use faer::c64;
+use geode_core::elements::ElementOrder;
 use geode_core::shape::min_tet_volume_ratio;
 use geode_core::testing::{TestBackend, test_device};
 use geode_optimize::{Bounds, Control, MinMaxPoints, Mma, MmaOptions, Optimizer, StopCriteria};
 use geode_util::fixture::BackendInfo;
 
 use tcda_baseline::{GridPoint, RECORDED as P, ScanGrid, WorstCase, Z_REF, max_gamma_active};
-use tcda_design::{ConstrainedEpigraph, MM_PER_UNIT, ParamSpec, ScanPoint, TcdaDesign};
+use tcda_design::{
+    ConstrainedEpigraph, MM_PER_UNIT, ParamSpec, ScanPoint, TcdaDesign, grid_points,
+};
 
 /// The recorded baseline worst case (`benchmarks/tcda_baseline/README.md`).
 const BASELINE_WORST_DB: f64 = -3.50;
@@ -171,10 +198,10 @@ fn git_head() -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-/// Builds a driver on the full Phase-4 grid with `n_edge` outline
-/// coefficients per edge.
-fn build(n_edge: usize, grid: &ScanGrid) -> TcdaDesign {
-    TcdaDesign::new(
+/// Builds a driver on `grid` with `n_edge` outline coefficients per edge,
+/// the cell assembled at `order`.
+fn build(n_edge: usize, grid: &ScanGrid, order: ElementOrder) -> TcdaDesign {
+    TcdaDesign::new_at_order(
         &P,
         MM_PER_UNIT,
         ParamSpec {
@@ -185,8 +212,512 @@ fn build(n_edge: usize, grid: &ScanGrid) -> TcdaDesign {
         },
         Z_REF,
         grid,
+        order,
     )
     .expect("the scaled baseline element is well formed")
+}
+
+/// A number (integer or float) of a record, named `what` in the panic.
+fn scalar(v: &toml::Value, what: &str) -> f64 {
+    v.as_float()
+        .or_else(|| v.as_integer().map(|i| i as f64))
+        .unwrap_or_else(|| panic!("{what} is not a number in the record"))
+}
+
+/// A number field of a TOML table (integer or float).
+fn num(v: &toml::Value, key: &str) -> f64 {
+    scalar(&v[key], key)
+}
+
+/// The p=1 record a forward re-solve starts from.
+fn read_record(path: &str) -> toml::Value {
+    let raw = fs::read_to_string(path).unwrap_or_else(|e| panic!("reading the record {path}: {e}"));
+    toml::from_str(&raw).unwrap_or_else(|e| panic!("{path} is not valid TOML: {e}"))
+}
+
+/// The scan grid a record tabulates. Angles are listed in degrees, as
+/// integers or floats.
+fn grid_of(doc: &toml::Value) -> ScanGrid {
+    let list = |key: &str| -> Vec<f64> {
+        doc["grid"][key]
+            .as_array()
+            .unwrap_or_else(|| panic!("[grid].{key}"))
+            .iter()
+            .map(|v| scalar(v, key))
+            .collect()
+    };
+    let grid = ScanGrid {
+        omegas: list("omega_over_pi").into_iter().map(|w| w * PI).collect(),
+        thetas: list("theta_deg")
+            .into_iter()
+            .map(|t| t.to_radians())
+            .collect(),
+        phis: list("phi_deg")
+            .into_iter()
+            .map(|p| p.to_radians())
+            .collect(),
+    };
+    assert_eq!(
+        grid.n_points(),
+        num(&doc["grid"], "n_points") as usize,
+        "[grid].n_points"
+    );
+    grid
+}
+
+/// An integer field of a TOML table.
+fn doc_usize(v: &toml::Value, key: &str) -> usize {
+    v.get(key)
+        .and_then(|x| x.as_integer())
+        .unwrap_or_else(|| panic!("{key} is not an integer in the record")) as usize
+}
+
+/// A floating-point array field of a record, at `path`.
+fn float_list(doc: &toml::Value, path: &[&str]) -> Vec<f64> {
+    let mut v = doc;
+    for key in path {
+        v = &v[*key];
+    }
+    v.as_array()
+        .unwrap_or_else(|| panic!("{} is not an array in the record", path.join(".")))
+        .iter()
+        .map(|x| scalar(x, &path.join(".")))
+        .collect()
+}
+
+/// A grid axis as a record lists it: `f` formats each value.
+fn grid_list<T>(axis: &[T], f: impl Fn(&T) -> String) -> String {
+    axis.iter().map(f).collect::<Vec<_>>().join(", ")
+}
+
+/// The per-point journal of a forward sweep: every solved grid point as
+/// soon as it is solved, so an interrupted sweep resumes instead of starting
+/// over. One p=2 factorization is minutes on a shared host and the sweep
+/// is 50 of them, which outlasts a session; without the journal the next
+/// attempt loses the whole run.
+struct Journal {
+    /// `Γ_active` per grid point in the evaluator's order (`None`: not
+    /// solved yet).
+    solved: Vec<Option<c64>>,
+    file: fs::File,
+}
+
+impl Journal {
+    /// Load `out_dir/results_p<degree>.points.toml`, or start it. A journal
+    /// written for another source record, order, design vector or grid is
+    /// refused: its points would not belong to this sweep.
+    fn load(out_dir: &Path, record: &str, degree: u8, theta: &[f64], grid: &ScanGrid) -> Self {
+        let path = journal_path(out_dir, degree);
+        let mut solved = vec![None; grid.n_points()];
+        let exists = path.exists();
+        if exists {
+            let doc = read_record(&path.display().to_string());
+            let expect = |what: &str, ok: bool| {
+                assert!(
+                    ok,
+                    "the journal {} was written for another {what}; remove it to start over",
+                    path.display()
+                )
+            };
+            expect(
+                "source record",
+                doc["meta"]["source_record"].as_str() == Some(record),
+            );
+            expect(
+                "element order",
+                doc_usize(&doc["meta"], "order") == degree as usize,
+            );
+            expect(
+                "design vector",
+                float_list(&doc, &["design", "final_theta_mm"]) == theta,
+            );
+            for (key, axis) in [
+                ("omega_over_pi", &grid.omegas),
+                ("theta_deg", &grid.thetas),
+                ("phi_deg", &grid.phis),
+            ] {
+                let to_degrees = key == "theta_deg" || key == "phi_deg";
+                expect(
+                    "grid",
+                    float_list(&doc, &["grid", key])
+                        == axis
+                            .iter()
+                            .map(|v| if to_degrees { v.to_degrees() } else { v / PI })
+                            .collect::<Vec<_>>(),
+                );
+            }
+            let points = grid_points(grid);
+            for entry in doc["points"].as_array().into_iter().flatten() {
+                let k = doc_usize(entry, "index");
+                let at = &points[k];
+                let same = (num(entry, "omega_over_pi") - at.omega / PI).abs() < 1e-9
+                    && (num(entry, "theta_deg") - at.theta.to_degrees()).abs() < 1e-9
+                    && (num(entry, "phi_deg") - at.phi.to_degrees()).abs() < 1e-9;
+                assert!(
+                    same,
+                    "journal point {k} is not grid point {k} ({}), it is omega_over_pi = {}, \
+                     theta_deg = {}, phi_deg = {}",
+                    describe(&GridPoint {
+                        omega: at.omega,
+                        theta: at.theta,
+                        phi: at.phi,
+                        gamma: c64::new(0.0, 0.0),
+                    }),
+                    num(entry, "omega_over_pi"),
+                    num(entry, "theta_deg"),
+                    num(entry, "phi_deg"),
+                );
+                solved[k] = Some(c64::new(num(entry, "gamma_re"), num(entry, "gamma_im")));
+            }
+        }
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap_or_else(|e| panic!("opening the journal {}: {e}", path.display()));
+        let mut journal = Self { solved, file };
+        if !exists {
+            journal.header(record, degree, theta, grid);
+        }
+        println!(
+            "journal: {} of {} points already solved ({})",
+            journal.solved.iter().flatten().count(),
+            grid.n_points(),
+            path.display()
+        );
+        journal
+    }
+
+    fn write(&mut self, text: String) {
+        self.file
+            .write_all(text.as_bytes())
+            .and_then(|()| self.file.sync_all())
+            .unwrap_or_else(|e| panic!("appending to the journal: {e}"));
+    }
+
+    fn header(&mut self, record: &str, degree: u8, theta: &[f64], grid: &ScanGrid) {
+        let design_list = theta
+            .iter()
+            .map(|v| format!("{v:?}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.write(format!(
+            "# Per-point journal of the Design A forward re-solve at p={degree} (issue #1581).\n\
+             # Written by `TCDA_DESIGN_FORWARD_FROM={record} TCDA_DESIGN_ORDER={degree} cargo run --release -j2 -p geode-core --example tcda_design_run`.\n\
+             # One entry per solved grid point, appended as soon as it is solved: an interrupted\n\
+             # sweep resumes from it. `results_p{degree}.toml` is derived from it once every point is here.\n\n\
+             [meta]\n\
+             source_record = \"{record}\"\n\
+             order = {degree}\n\
+             generated_at_commit = \"{head}\"\n\
+             n_points = {n_points}\n\n\
+             [design]\n\
+             final_theta_mm = [{design_list}]\n\n\
+             [grid]\n\
+             omega_over_pi = [{omega_list}]\n\
+             theta_deg = [{theta_deg_list}]\n\
+             phi_deg = [{phi_deg_list}]\n",
+            head = git_head(),
+            n_points = grid.n_points(),
+            omega_list = grid_list(&grid.omegas, |w| format!("{:?}", w / PI)),
+            theta_deg_list = grid_list(&grid.thetas, |t| format!("{:?}", t.to_degrees())),
+            phi_deg_list = grid_list(&grid.phis, |p| format!("{:?}", p.to_degrees())),
+        ));
+    }
+
+    /// Record grid point `k` as solved with `gamma` (took `seconds`).
+    fn push(&mut self, k: usize, pt: ScanPoint, gamma: c64, seconds: f64) {
+        self.write(format!(
+            "\n[[points]]\n\
+             index = {k}\n\
+             omega_over_pi = {:?}\n\
+             theta_deg = {:?}\n\
+             phi_deg = {:?}\n\
+             gamma_re = {:?}\n\
+             gamma_im = {:?}\n\
+             seconds = {seconds:.1}\n",
+            pt.omega / PI,
+            pt.theta.to_degrees(),
+            pt.phi.to_degrees(),
+            gamma.re,
+            gamma.im,
+        ));
+        self.solved[k] = Some(gamma);
+    }
+}
+
+fn journal_path(out_dir: &Path, degree: u8) -> PathBuf {
+    out_dir.join(format!("results_p{degree}.points.toml"))
+}
+
+/// The #1581 forward re-solve: one sweep of `record`'s grid at `order`,
+/// for the design `record` names, written to `out_dir` as a record in that
+/// record's layout plus the shift against it (module docs).
+fn forward_resolve(record: &str, order: ElementOrder, out_dir: &Path) {
+    let p1 = read_record(record);
+    let n_edge = doc_usize(&p1["design"], "n_edge");
+    let theta: Vec<f64> = float_list(&p1, &["run", "final_theta_mm"]);
+    assert_eq!(theta.len(), 4 * n_edge, "the record's design vector");
+    let grid = grid_of(&p1);
+    let n_points = grid.n_points();
+    let degree = order.degree();
+
+    println!("# Design A forward re-solve at p={degree} (#1581)");
+    println!("record: {record}");
+    let t_build = Instant::now();
+    let mut d = build(n_edge, &grid, order);
+    let t_build = t_build.elapsed();
+    println!(
+        "mesh: {} tets, {} nodes; H(curl) p={degree}: {} DOFs",
+        d.parts().mesh.n_tets(),
+        d.parts().mesh.n_nodes(),
+        d.parts().mask.len()
+    );
+    println!("grid: {n_points} points, z_ref={Z_REF}");
+    println!("build: {:.1} s", secs(t_build));
+
+    let (cell, _, _) = d
+        .assemble(&theta)
+        .expect("the recorded design is a valid mesh");
+    let t_fwd = Instant::now();
+    let mut reused = 0usize;
+    let mut journal = Journal::load(out_dir, record, degree, &theta, &grid);
+    let mut done = 0usize;
+    let wc = max_gamma_active(&grid, |w, t, p| {
+        let k = done;
+        done += 1;
+        let pt = ScanPoint {
+            omega: w,
+            theta: t,
+            phi: p,
+        };
+        if let Some(g) = journal.solved[k] {
+            reused += 1;
+            return Ok(g);
+        }
+        let t_point = Instant::now();
+        let g = d.gamma_at(&cell, pt);
+        if let Ok(g) = &g {
+            journal.push(k, pt, *g, secs(t_point.elapsed()));
+            println!(
+                "  point {done}/{n_points} ({}): {:.2} dB  [{} s]",
+                describe(&GridPoint {
+                    omega: w,
+                    theta: t,
+                    phi: p,
+                    gamma: *g,
+                }),
+                20.0 * g.norm().log10(),
+                secs(t_point.elapsed()).round()
+            );
+        }
+        g.map_err(|e| e.message)
+    })
+    .expect("the forward sweep");
+    let t_fwd = t_fwd.elapsed();
+    let factorizations = cell.factorization_count();
+    println!(
+        "forward ({n_points} points, {reused} from the journal): {:.1} s, {factorizations} factorizations -> worst {:.2} dB at {}",
+        secs(t_fwd),
+        wc.worst_db,
+        describe(&wc.worst_point)
+    );
+
+    // The same no-solve checks the p=1 record states for this design.
+    let (nodes, _) = d.morph(&theta).expect("the recorded morph");
+    let mut moved = d.parts().mesh.clone();
+    moved.nodes.copy_from_slice(&nodes);
+    let vol_ratio = min_tet_volume_ratio(&d.parts().mesh, &moved);
+    let cons = d
+        .param()
+        .constraints_sampled(&theta)
+        .expect("the sampled constraints");
+    let max_abs_gamma = wc.points.iter().fold(0.0_f64, |m, p| m.max(p.gamma.norm()));
+
+    // ------------------------------------------------- shift from the record
+    let p1_worst_db = num(&p1["run"], "final_worst_db");
+    let p1_worst = &p1["run"]["final_worst_point"];
+    let same_point = (wc.worst_point.omega / PI - num(p1_worst, "omega_over_pi")).abs() < 1e-9
+        && (wc.worst_point.theta.to_degrees() - num(p1_worst, "theta_deg")).abs() < 1e-9
+        && (wc.worst_point.phi.to_degrees() - num(p1_worst, "phi_deg")).abs() < 1e-9;
+    // Per-point change against the record's own tables, grid order `(ω, θ, φ)`.
+    let n_phi = grid.phis.len();
+    let n_theta = grid.thetas.len();
+    let plane = |phi_index: usize| {
+        if phi_index == 0 {
+            "table_e_plane_db"
+        } else {
+            "table_h_plane_db"
+        }
+    };
+    let p1_db = |k: usize| -> f64 {
+        let table = &p1["run"][plane(k % n_phi)];
+        table[k / (n_phi * n_theta)][(k / n_phi) % n_theta]
+            .as_float()
+            .unwrap_or_else(|| panic!("the record's per-point table at index {k}"))
+    };
+    let (k_max, max_abs_db) = wc
+        .points
+        .iter()
+        .enumerate()
+        .map(|(k, p)| (k, (p.db() - p1_db(k)).abs()))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .expect("a non-empty grid");
+
+    let gate_passes = wc.worst_db <= KILL_FLOOR_DB;
+    println!(
+        "p=1 record: worst {p1_worst_db:.2} dB; shift {:+.2} dB, worst point {}",
+        wc.worst_db - p1_worst_db,
+        if same_point { "unchanged" } else { "moved" }
+    );
+    println!(
+        "largest per-point change: {max_abs_db:.2} dB at {}",
+        describe(&wc.points[k_max])
+    );
+    println!(
+        "gate ({KILL_FLOOR_DB:.2} dB): {}, {:+.2} dB",
+        if gate_passes { "pass" } else { "miss" },
+        wc.worst_db - KILL_FLOOR_DB
+    );
+
+    // --------------------------------------------------------- record
+    let backend = BackendInfo::of::<TestBackend>(&test_device());
+    let e_plane = plane_table(&wc, &grid, 0);
+    let h_plane = plane_table(&wc, &grid, 1);
+    let worst_e = e_plane
+        .iter()
+        .flatten()
+        .fold(f64::NEG_INFINITY, |m, &v| m.max(v));
+    let worst_h = h_plane
+        .iter()
+        .flatten()
+        .fold(f64::NEG_INFINITY, |m, &v| m.max(v));
+    let theta_toml: Vec<String> = theta.iter().map(|v| format!("{v:.6}")).collect();
+    let mut toml = String::new();
+    let _ = write!(
+        toml,
+        r#"# Design A forward re-solve at p={degree} of the #1579 record (issue #1581, Epic #1252 Phase 4c).
+# Written by `TCDA_DESIGN_FORWARD_FROM={record} TCDA_DESIGN_ORDER={degree} cargo run --release -j2 -p geode-core --example tcda_design_run`.
+# The design vector is the record's, re-solved: nothing was re-optimized. See README.md.
+
+[meta]
+description = "Epic #1252 Phase 4c child 4 (#1581): the #1579 Design A record re-solved at element order {degree} on its own grid — same design vector, mesh, materials and lumped delta-gap feed — with the shift against that p=1 record."
+backend = "{backend}"
+float_dtype = "{dtype}"
+generated_at_commit = "{head}"
+driver = "crates/geode-core/tests/common/tcda_design.rs (#1578)"
+baseline = "benchmarks/tcda_baseline (#1536)"
+source_record = "{record}"
+points_journal = "{journal}"   # the per-point output this record is derived from
+
+[design]
+n_edge = {n_edge}
+n_params = {n_params}
+parameterization = "outline-only: 4*n_edge spline coefficients (right, left, top, bottom), millimetres"
+superstrate = "fixed at the baseline eps_r = 2.0 (layers = []), so theta0 IS the recorded baseline"
+bound_mm = {bound_mm}
+z_ref = {Z_REF}
+mm_per_unit = {mm_per_unit:.7}
+mesh = "{n_tets} tets, {n_nodes} nodes (the #1536 baseline mesh, scaled)"
+order = {degree}
+
+[grid]
+omega_over_pi = [{grid_omega_list}]
+theta_deg = [{grid_theta_list}]
+phi_deg = [{grid_phi_list}]
+n_points = {n_points}
+source = "{grid_source}"
+
+[cost]
+build_s = {build_s:.1}
+forward_pass_s = {fwd_s:.2}          # this invocation: {n_solved} solved, {reused} reused from the journal
+n_dofs = {n_dofs}             # H(curl) DOFs at p={degree}, before the periodic constraint
+
+[run]
+final_worst_db = {final_db:.2}
+final_worst_point = {{ {worst_pt} }}
+worst_e_plane_db = {worst_e:.2}
+worst_h_plane_db = {worst_h:.2}
+passive = {passive}                  # all |Gamma| <= 1 + 1e-6
+max_abs_gamma = {max_abs_gamma:.6}
+min_tet_volume_ratio = {vol_ratio:.6}   # > 0: no tet inverted at this design
+manufacturable = {manufacturable}    # ElementConstraints::is_violated() == false (sampled, #1535)
+max_constraint_violation_mm = {max_violation:.3e}
+
+# Per-point |Gamma| (dB), rows omega ascending; columns theta ascending.
+# Same layout as the p=1 record.
+table_e_plane_db = {e_table}
+table_h_plane_db = {h_table}
+
+# The design vector re-solved, in the parameterization's own order
+# (right, left, top, bottom edges, n_edge coefficients each), millimetres.
+final_theta_mm = [{theta_list}]
+
+[shift]
+# This record against the p=1 record it started from, same design and grid.
+p1_worst_db = {p1_worst_db:.2}
+worst_db = {worst_shift:+.2}           # p={degree} worst minus p=1 worst; > 0: worse here
+worst_point_moved = {moved}
+max_abs_db = {max_abs_db:.2}           # largest per-point change on the grid
+max_abs_point = {{ {max_pt} }}
+
+[gate]
+kill_floor_db = {KILL_FLOOR_DB:.2}
+worst_db = {final_db:.2}
+passes = {gate_passes}                 # worst_db <= kill_floor_db
+epic_target_db = {EPIC_TARGET_DB:.2}
+distance_to_epic_db = {to_epic:.2}
+"#,
+        record = record,
+        degree = degree,
+        journal = journal_path(Path::new(""), degree).display(),
+        backend = backend.name,
+        dtype = backend.float_dtype,
+        head = git_head(),
+        n_edge = n_edge,
+        n_params = theta.len(),
+        bound_mm = num(&p1["design"], "bound_mm"),
+        mm_per_unit = MM_PER_UNIT,
+        n_tets = d.parts().mesh.n_tets(),
+        n_nodes = d.parts().mesh.n_nodes(),
+        grid_omega_list = grid_list(&grid.omegas, |w| {
+            let s = format!("{:.2}", w / PI);
+            s.strip_suffix('0').unwrap_or(&s).to_string()
+        }),
+        grid_theta_list = grid_list(&grid.thetas, |t| format!("{:.0}", t.to_degrees())),
+        grid_phi_list = grid_list(&grid.phis, |p| format!("{:.0}", p.to_degrees())),
+        n_points = n_points,
+        grid_source = p1["grid"]["source"].as_str().expect("[grid].source"),
+        build_s = secs(t_build),
+        fwd_s = secs(t_fwd),
+        n_solved = factorizations,
+        reused = reused,
+        n_dofs = d.parts().mask.len(),
+        final_db = wc.worst_db,
+        worst_pt = describe(&wc.worst_point),
+        worst_e = worst_e,
+        worst_h = worst_h,
+        passive = wc.passive,
+        max_abs_gamma = max_abs_gamma,
+        vol_ratio = vol_ratio,
+        manufacturable = !cons.is_violated(),
+        max_violation = cons.max_violation(),
+        e_table = toml_table(&e_plane),
+        h_table = toml_table(&h_plane),
+        theta_list = theta_toml.join(", "),
+        p1_worst_db = p1_worst_db,
+        worst_shift = wc.worst_db - p1_worst_db,
+        moved = !same_point,
+        max_abs_db = max_abs_db,
+        max_pt = describe(&wc.points[k_max]),
+        gate_passes = gate_passes,
+        to_epic = wc.worst_db - EPIC_TARGET_DB,
+    );
+
+    fs::create_dir_all(out_dir).expect("the output directory");
+    let path = out_dir.join(format!("results_p{degree}.toml"));
+    fs::write(&path, toml).unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
+    println!("wrote {}", path.display());
 }
 
 fn main() {
@@ -200,6 +731,22 @@ fn main() {
     let timing_only = env_usize("TCDA_DESIGN_TIMING_ONLY", 0) != 0;
     let out_dir = PathBuf::from(
         std::env::var("TCDA_DESIGN_DIR").unwrap_or_else(|_| "benchmarks/tcda_design".into()),
+    );
+    let order = match env_usize("TCDA_DESIGN_ORDER", 1) {
+        1 => ElementOrder::P1,
+        2 => ElementOrder::P2,
+        other => panic!("TCDA_DESIGN_ORDER={other} is not 1 or 2"),
+    };
+    let forward_from = std::env::var("TCDA_DESIGN_FORWARD_FROM").ok();
+
+    if let Some(record) = &forward_from {
+        forward_resolve(record, order, &out_dir);
+        return;
+    }
+    assert!(
+        order == ElementOrder::P1,
+        "the adjoint loop is the p=1 #1579 run; an order other than 1 is a forward \
+         re-solve: set TCDA_DESIGN_FORWARD_FROM to a p=1 record"
     );
 
     let grid_kind = std::env::var("TCDA_DESIGN_GRID").unwrap_or_else(|_| "phase4".to_string());
@@ -218,7 +765,7 @@ fn main() {
 
     // ------------------------------------------------------- cost probe
     let t_build = Instant::now();
-    let mut probe = build(n_edge, &grid);
+    let mut probe = build(n_edge, &grid, order);
     let t_build = t_build.elapsed();
     let n = probe.dim();
     assert_eq!(n, 4 * n_edge, "outline-only design");
@@ -286,7 +833,7 @@ fn main() {
     }
 
     // ------------------------------------------------------------- run
-    let d = build(n_edge, &grid);
+    let d = build(n_edge, &grid, order);
     let mut obj = match active_margin {
         Some(m) => ConstrainedEpigraph::with_active_margin(d, m),
         None => ConstrainedEpigraph::new(d),
@@ -407,7 +954,7 @@ fn main() {
     // ------------------------------------------------- the final design
     // A fresh driver on the final design, so the recorded table is the
     // product of one assembly the record can be re-run against.
-    let mut final_d = build(n_edge, &grid);
+    let mut final_d = build(n_edge, &grid, order);
     let (cell, _, _) = final_d
         .assemble(&theta)
         .expect("the final design is a valid mesh");
