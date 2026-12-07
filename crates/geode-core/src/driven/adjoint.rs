@@ -1052,10 +1052,14 @@ where
 // ─────────────────────────────────────────────────────────────────────────
 
 /// The `feature` string of the [`DrivenError::UnsupportedAtOrder`] returned
-/// for any wave / hybrid-port gradient request (the fence of Epic #836
-/// Phase 4; it lifts with Phase 3b).
+/// for any wave / hybrid-port gradient request. The fence predates the p=2
+/// driven hybrid path (issue #1908) and is independent of it: what is not
+/// implemented are the **gradient terms** of a wave port — the modal Robin
+/// term `Σ jβ f̂f̂ᵀ` in the forward / adjoint solves and, for a hybrid port,
+/// the face-mode derivatives `∂β/∂p`, `∂f̂/∂p` of Epic #841 Phase 3b — on
+/// the order-generic operator, at either order.
 pub const WAVE_PORT_GRADIENT_FEATURE: &str =
-    "wave/hybrid-port gradient terms (deferred to #836 P3b)";
+    "wave/hybrid-port gradient terms (not implemented on the order-generic operator)";
 
 /// Everything an **order-generic** driven gradient needs: the H(curl) space
 /// and the same mesh / materials / boundary conditions / source / lumped
@@ -1085,10 +1089,12 @@ pub struct DrivenGradientProblem<'a> {
     pub ports: &'a [LumpedPort<'a>],
     /// Impedance-surface walls (Leontovich / London / Silver-Müller).
     pub surfaces: &'a [SurfaceImpedanceBc<'a>],
-    /// Wave / hybrid ports. **Must be empty**: their gradient terms are
-    /// Epic #836 Phase 3b; a non-empty slice returns
-    /// [`DrivenError::UnsupportedAtOrder`] naming `#836 P3b` — never a silent
-    /// fall-back to another order.
+    /// Wave / hybrid ports. **Must be empty**: their gradient terms are not
+    /// part of the order-generic drivers (the docs of
+    /// [`WAVE_PORT_GRADIENT_FEATURE`]; the driven hybrid path itself runs at
+    /// both orders); a non-empty slice returns
+    /// [`DrivenError::UnsupportedAtOrder`] naming that feature — never a
+    /// silent fall-back to another order.
     pub wave_ports: &'a [WavePortSpec],
     /// Drive frequency `ω = k₀`.
     pub omega: f64,
@@ -1151,8 +1157,9 @@ impl DrivenGradientProblem<'_> {
 /// # Errors
 ///
 /// [`DrivenError::UnsupportedAtOrder`] for `problem.wave_ports` ≠ ∅ (names
-/// `#836 P3b`), plus the assembly / factorization errors of the forward
-/// operator and [`DrivenError::MaterialDimMismatch`] for bad region labels.
+/// [`WAVE_PORT_GRADIENT_FEATURE`]), plus the assembly / factorization errors
+/// of the forward operator and [`DrivenError::MaterialDimMismatch`] for bad
+/// region labels.
 pub fn driven_material_adjoint_gradient_on_space<B, G>(
     problem: &DrivenGradientProblem<'_>,
     region_of_tet: &[usize],

@@ -184,6 +184,41 @@
 //! [`super::hybrid_state`]; this module holds the port-face construction and
 //! the spec-sweep drivers that run them.
 //!
+//! # p=2 (Epic #836 Phase 3b, issue #1908)
+//!
+//! On a p=2 [`HcurlSpace`] the same driver runs through
+//! [`mixed_spec_sweep_on_space`] (reached by the `*_spec_sweep_on_space`
+//! entry points of [`super::wave_p2`]). What changes with the order is only
+//! the face context ([`super::hybrid_state::FaceCtx`]) and the operator:
+//!
+//! - the face modes are those of the **p=2 face pencil**
+//!   ([`HybridPortFace::solve_modes_p2`]: Nédélec-2 transverse on the 3-D
+//!   trace layout, P2-Lagrange `E_z`, the PEC set of
+//!   [`HybridPortFace::interior_edge_mask`] through
+//!   [`HybridPecMasks::p2_masks`]), solved by the p=1 solver core;
+//! - the transverse field is lifted onto the space's DOFs by the unit-sign
+//!   scatter of [`PortFaceProjection::lift_p2`] and the modal flux is the
+//!   p=2 trace kernel of the lifted pairing vector, `f̂ = S_p w` — the p=2
+//!   geometric flux — so `f̂ = S_p e` when `E_z = 0` and `f̂ᵀE_t = δ`;
+//! - the tracking overlaps (`M₁`, the p=2 matched gradient), the conductor
+//!   currents (the conductor's P2-Lagrange nodes, [`conductor_nodes_p2`]),
+//!   the path voltages (the Whitney line integral of each path edge) and the
+//!   `h/2`, `h/4` accuracy solves (the p=2 prolongation match) read the p=2
+//!   blocks.
+//!
+//! Per-`ω` re-solve, tracking by continuity, degenerate-cluster subspace
+//! tracking, the completeness guard, evanescent termination with the
+//! complex-pair 2×2 block, the power normalization, the reports and the
+//! warnings are the code above, unchanged. A **lossy / dispersive** hybrid
+//! face is not solved at p=2 yet: it is a typed
+//! [`DrivenError::UnsupportedAtOrder`] naming issue #1905.
+//!
+//! [`HybridPortFace::interior_edge_mask`]: super::HybridPortFace::interior_edge_mask
+//! [`HybridPecMasks::p2_masks`]: crate::analytic::port_modes::HybridPecMasks::p2_masks
+//! [`conductor_nodes_p2`]: crate::analytic::port_modes::conductor_nodes_p2
+//! [`PortFaceProjection::lift_p2`]: super::PortFaceProjection::lift_p2
+//! [`HcurlSpace`]: crate::assembly::hcurl_space::HcurlSpace
+//!
 //! [`HybridChannelReport::floor_accepted`]: super::HybridChannelReport::floor_accepted
 //! [`HybridChannelReport::line_lossy`]: super::HybridChannelReport::line_lossy
 //! [`HybridComplexLineReport`]: super::HybridComplexLineReport
@@ -208,21 +243,30 @@ use super::lumped::LumpedPort;
 use super::mixed::{MixedPortSweepPoint, ModalSmw, PowerWeights, dot_t};
 use super::wave::{WavePort, WavePortSweepPoint, assemble_modal_flux};
 use super::wave_face::{PortFaceError, PortFaceProjection, project_port_face};
+use super::wave_p2::modal_flux_on_space;
 use crate::analytic::lossy_port_modes::lossy_alpha_estimate;
 use crate::analytic::port_mode_accuracy::{ModeAccuracy, UniformRefinement, mesh_size};
 use crate::analytic::port_modes::{
-    HybridPecMasks, HybridPortError, HybridPortMode, HybridPortModeSet, HybridPortOpts,
-    solve_hybrid_port_modes,
+    HybridPecMasks, HybridPecMasksP2, HybridPortError, HybridPortMode, HybridPortModeSet,
+    HybridPortOpts, solve_hybrid_port_modes, solve_hybrid_port_modes_p2,
 };
 use crate::analytic::waveguide::TriMesh;
+use crate::assembly::hcurl_space::HcurlSpace;
 use crate::driven::solve::{
-    CurrentSource, DrivenBcs, DrivenError, DrivenMaterials, DrivenOperator, SolverMode,
-    SurfaceImpedanceBc, validate_driven_surfaces,
+    CurrentSource, DrivenBcs, DrivenError, DrivenMaterials, DrivenOperator, DrivenSource,
+    SolverMode, SurfaceImpedanceBc, validate_driven_surfaces,
 };
+use crate::elements::ElementOrder;
 use crate::mesh::TetMesh;
 
 /// Default [`HybridWavePortOpts::min_track_overlap`].
 pub const DEFAULT_MIN_TRACK_OVERLAP: f64 = 0.5;
+
+/// The `feature` of the [`DrivenError::UnsupportedAtOrder`] a p=2 spec sweep
+/// returns for a **lossy / dispersive** hybrid face: the complex-symmetric
+/// p=2 port pencil and its driven path are issue #1905.
+pub(crate) const LOSSY_HYBRID_P2_FEATURE: &str =
+    "lossy / dispersive hybrid wave ports at p=2 (issue #1905)";
 
 /// A planar PEC-bounded port face with a per-triangle permittivity: the 2-D
 /// problem a [`HybridWavePort`] re-solves at every frequency.
@@ -444,7 +488,7 @@ impl HybridPortFace {
     /// [`PortFaceError::EdgeNotInMesh`] if a face edge is not in
     /// `mesh_edges`.
     pub fn with_interior_pec(
-        mut self,
+        self,
         mesh_edges: &[[u32; 2]],
         pec_interior_mask: &[bool],
     ) -> Result<Self, PortFaceError> {
@@ -467,6 +511,60 @@ impl HybridPortFace {
                 .ok_or(PortFaceError::EdgeNotInMesh { edge: *e })?;
             extra.push(!pec_interior_mask[g]);
         }
+        self.apply_extra_pec(extra)
+    }
+
+    /// [`Self::with_interior_pec`] for the PEC mask of an order-generic
+    /// [`HcurlSpace`] (`pec_dof_mask` over `space.n_dofs()`, as
+    /// [`DrivenBcs::pec_interior_mask`] at p=2; issue #1908): a face edge is
+    /// PEC iff it is on the rim or **every** DOF of its 3-D edge is
+    /// eliminated in the mask.
+    ///
+    /// # Errors
+    ///
+    /// [`PortFaceError::InvalidPecMask`] if the mask length differs from
+    /// `space.n_dofs()` or no face edge is left free;
+    /// [`PortFaceError::EdgeNotInMesh`] if a face edge is not an edge of the
+    /// space's mesh.
+    ///
+    /// [`HcurlSpace`]: crate::assembly::hcurl_space::HcurlSpace
+    pub fn with_interior_pec_on_space(
+        self,
+        space: &HcurlSpace,
+        pec_dof_mask: &[bool],
+    ) -> Result<Self, PortFaceError> {
+        if pec_dof_mask.len() != space.n_dofs() {
+            return Err(PortFaceError::InvalidPecMask(format!(
+                "{} mask entries for {} space DOFs",
+                pec_dof_mask.len(),
+                space.n_dofs()
+            )));
+        }
+        let lookup: HashMap<(u32, u32), usize> = space
+            .edges()
+            .iter()
+            .enumerate()
+            .map(|(i, e)| ((e[0], e[1]), i))
+            .collect();
+        let mut extra = Vec::with_capacity(self.projection.global_edges.len());
+        for e in &self.projection.global_edges {
+            let g = *lookup
+                .get(&(e[0], e[1]))
+                .ok_or(PortFaceError::EdgeNotInMesh { edge: *e })?;
+            extra.push(
+                space
+                    .edge_dofs(g)
+                    .iter()
+                    .all(|&d| !pec_dof_mask[d as usize]),
+            );
+        }
+        self.apply_extra_pec(extra)
+    }
+
+    /// Apply an extra PEC edge mask over [`Self::projection`]`::global_edges`
+    /// (the shared tail of [`Self::with_interior_pec`] and
+    /// [`Self::with_interior_pec_on_space`]).
+    fn apply_extra_pec(mut self, extra: Vec<bool>) -> Result<Self, PortFaceError> {
         let masks = HybridPecMasks::from_mesh(&self.projection.tri_mesh, Some(&extra));
         if !masks.interior_edge_mask.iter().any(|&k| k) {
             return Err(PortFaceError::InvalidPecMask(
@@ -587,6 +685,15 @@ impl HybridPortFace {
         self.interior_edge_mask.iter().filter(|&&k| k).count()
     }
 
+    /// [`Self::max_modes`] of the **p=2** face pencil: its free transverse
+    /// DOF count, `2·E_free + 2·T` (both DOFs of every free edge and the two
+    /// bubbles of every triangle; module docs, "p=2"). The `n_z` free
+    /// P2-Lagrange DOFs are the deflated `β² = 0` eigenspace, so every free
+    /// transverse DOF carries one physical mode, as at p=1.
+    pub fn max_modes_p2(&self) -> usize {
+        2 * self.max_modes() + 2 * self.projection.tri_mesh.n_tris()
+    }
+
     /// Largest face edge length (the `h` of the resolution hints).
     pub fn mesh_size(&self) -> f64 {
         mesh_size(&self.projection.tri_mesh)
@@ -608,6 +715,46 @@ impl HybridPortFace {
             &self.eps_r,
             &self.interior_edge_mask,
             &self.free_node_mask,
+            k0,
+            opts,
+        )
+    }
+
+    /// The **p=2** free-DOF masks of the face ([`HybridPecMasks::p2_masks`]
+    /// of its PEC edge set): `interior_dof_mask` over the p=2 transverse
+    /// layout and `free_node_mask` over the P2-Lagrange nodes. A PEC edge
+    /// loses both of its DOFs and its midpoint.
+    pub fn p2_masks(&self) -> HybridPecMasksP2 {
+        HybridPecMasksP2::from_free_masks(
+            &self.projection.tri_mesh,
+            &self.interior_edge_mask,
+            &self.free_node_mask,
+        )
+    }
+
+    /// Solve the hybrid modes of the face at `k0` with the **p=2** face
+    /// pencil ([`solve_hybrid_port_modes_p2`]): the same window,
+    /// normalization and branch contract as [`Self::solve_modes`] on the
+    /// matched Nédélec-2 + P2-Lagrange pair.
+    ///
+    /// # Errors
+    ///
+    /// Any [`HybridPortError`].
+    ///
+    /// # Panics
+    ///
+    /// Panics unless `k0 > 0`.
+    pub fn solve_modes_p2(
+        &self,
+        k0: f64,
+        opts: &HybridPortOpts,
+    ) -> Result<HybridPortModeSet, HybridPortError> {
+        let masks = self.p2_masks();
+        solve_hybrid_port_modes_p2(
+            &self.projection.tri_mesh,
+            &self.eps_r,
+            &masks.interior_dof_mask,
+            &masks.free_node_mask,
             k0,
             opts,
         )
@@ -767,9 +914,10 @@ impl HybridWavePort {
     }
 
     /// The `K_p` largest-`β²` channels at `omega` (no tracking; the first
-    /// frequency's selection) lifted onto the 3-D edge table of `mesh`:
-    /// `β`, the transverse field `E_t` and the flux `f̂` (full length), for
-    /// checking the normalization `f̂_mᵀE_{t,n} = δ_mn`.
+    /// frequency's selection) lifted onto the 3-D edge table of `mesh`
+    /// (the p=1 Whitney space): `β`, the transverse field `E_t` and the flux
+    /// `f̂` (full length), for checking the normalization
+    /// `f̂_mᵀE_{t,n} = δ_mn`.
     ///
     /// # Errors
     ///
@@ -785,6 +933,44 @@ impl HybridWavePort {
         }
         let edges = mesh.edges();
         let ctx = FaceCtx::new(mesh, &edges, self, 0)?;
+        self.modal_fluxes_in(&ctx, omega)
+    }
+
+    /// [`Self::modal_fluxes`] on the DOFs of an order-pluggable `space`
+    /// (issue #1908): at p=1 it is that function; at p=2 the channels come
+    /// from the p=2 face pencil and `E_t` (through the unit-sign scatter) and
+    /// `f̂` (through the p=2 trace kernel) live on the space's DOFs.
+    ///
+    /// # Errors
+    ///
+    /// [`DrivenError::UnsupportedAtOrder`] for a lossy face at p=2 (naming
+    /// issue #1905); otherwise as [`Self::modal_fluxes`], plus a failed p=2
+    /// face assembly or a port-face triangle that is not a face of `mesh`.
+    pub fn modal_fluxes_on_space(
+        &self,
+        space: &HcurlSpace,
+        mesh: &TetMesh,
+        omega: f64,
+    ) -> Result<Vec<HybridModalFlux>, DrivenError> {
+        if space.order() == ElementOrder::P1 {
+            return self.modal_fluxes(mesh, omega);
+        }
+        if self.face.is_lossy() {
+            return Err(DrivenError::UnsupportedAtOrder {
+                order: space.order(),
+                feature: LOSSY_HYBRID_P2_FEATURE,
+            });
+        }
+        let ctx = FaceCtx::new_p2(space, mesh, self, 0)?;
+        self.modal_fluxes_in(&ctx, omega)
+    }
+
+    /// The channels of [`Self::modal_fluxes`] on a built face context.
+    fn modal_fluxes_in(
+        &self,
+        ctx: &FaceCtx,
+        omega: f64,
+    ) -> Result<Vec<HybridModalFlux>, DrivenError> {
         let set = ctx.solve(self, omega, 0)?.set;
         let k = self.n_modes();
         let real: Vec<&HybridPortMode> = set.modes.iter().take(k).collect();
@@ -798,11 +984,8 @@ impl HybridWavePort {
             .into_iter()
             .map(|m| {
                 let ch = ctx.real_channel(m, self.opts.transverse_only_flux);
-                let mut e_t = vec![c64::new(0.0, 0.0); edges.len()];
-                let mut flux = vec![c64::new(0.0, 0.0); edges.len()];
-                for (l, &g) in ctx.lift.iter().enumerate() {
-                    e_t[g] = ch.e_t_local[l];
-                }
+                let e_t = ctx.lift_transverse(&ch.e_t_local);
+                let mut flux = vec![c64::new(0.0, 0.0); e_t.len()];
                 for &(g, v) in &ch.flux {
                     flux[g] = v;
                 }
@@ -817,14 +1000,15 @@ impl HybridWavePort {
 }
 
 /// One hybrid channel lifted onto the 3-D edge table
-/// ([`HybridWavePort::modal_fluxes`]).
+/// ([`HybridWavePort::modal_fluxes`]) or the DOFs of a p=2 space
+/// ([`HybridWavePort::modal_fluxes_on_space`]).
 #[derive(Debug, Clone)]
 pub struct HybridModalFlux {
     /// Outgoing-branch `β`.
     pub beta: c64,
-    /// Normalized transverse field `E_t = κẽ_t` (full edge length).
+    /// Normalized transverse field `E_t = κẽ_t` (full length).
     pub e_t: Vec<c64>,
-    /// Modal flux `f̂ = S_p w` (full edge length).
+    /// Modal flux `f̂ = S_p w` (full length).
     pub flux: Vec<c64>,
 }
 
@@ -1011,6 +1195,7 @@ pub fn solve_mixed_port_spec_sweep_with_mode<B: burn::tensor::backend::Backend>(
 ) -> Result<MixedPortSpecSweep, DrivenError> {
     mixed_spec_sweep::<B>(
         mesh,
+        None,
         SweepMaterials::Fixed(materials),
         sigma_tet,
         bcs,
@@ -1067,6 +1252,7 @@ pub fn solve_mixed_port_spec_sweep_dispersive_with_mode<B: burn::tensor::backend
 ) -> Result<MixedPortSpecSweep, DrivenError> {
     mixed_spec_sweep::<B>(
         mesh,
+        None,
         SweepMaterials::PerOmega(eps_at),
         sigma_tet,
         bcs,
@@ -1088,10 +1274,17 @@ enum SweepMaterials<'a> {
 
 /// The spec-sweep implementation behind
 /// [`solve_mixed_port_spec_sweep_with_mode`] and
-/// [`solve_mixed_port_spec_sweep_dispersive_with_mode`].
+/// [`solve_mixed_port_spec_sweep_dispersive_with_mode`] (on the mesh's
+/// Whitney edges: `space = None`) and, behind [`mixed_spec_sweep_on_space`],
+/// of the p=2 `*_spec_sweep_on_space` sweeps (module docs, "p=2"). The
+/// order enters only through the H(curl) space: the DOF count of the
+/// solution vector and of the PEC mask, the wave channels' profiles and
+/// fluxes, the hybrid face context and the operator assembly. The per-`ω`
+/// core (channels, SMW, S readout) is the same code at both orders.
 #[allow(clippy::too_many_arguments)]
 fn mixed_spec_sweep<B: burn::tensor::backend::Backend>(
     mesh: &TetMesh,
+    space: Option<&HcurlSpace>,
     materials: SweepMaterials<'_>,
     sigma_tet: Option<&[f64]>,
     bcs: &DrivenBcs<'_>,
@@ -1129,6 +1322,20 @@ fn mixed_spec_sweep<B: burn::tensor::backend::Backend>(
     let n_lumped = lumped.len();
     let edges = mesh.edges();
     let n_edges = edges.len();
+    // `n_edges` at p=1; `space.n_dofs()` at p=2, whose PEC mask is checked
+    // here because the p=2 assembly reports it only after its own validation.
+    let n_dofs = match space {
+        None => n_edges,
+        Some(s) => {
+            if bcs.pec_interior_mask.len() != s.n_dofs() {
+                return Err(DrivenError::MaskDimMismatch {
+                    got: bcs.pec_interior_mask.len(),
+                    want: s.n_dofs(),
+                });
+            }
+            s.n_dofs()
+        }
+    };
     validate_driven_surfaces(mesh, "wave port", wave.iter().map(WavePortSpec::faces))?;
 
     // Static per-port data.
@@ -1146,15 +1353,21 @@ fn mixed_spec_sweep<B: burn::tensor::backend::Backend>(
                 }
                 let mut fluxes = Vec::with_capacity(port.modes.len());
                 for (m_idx, m) in port.modes.iter().enumerate() {
-                    if m.mode.len() != n_edges {
-                        return Err(DrivenError::InvalidPort {
-                            index,
-                            reason: format!(
+                    if m.mode.len() != n_dofs {
+                        let reason = match space {
+                            None => format!(
                                 "wave-port mode[{m_idx}] profile length {} must match edge \
                                  count {n_edges}",
                                 m.mode.len()
                             ),
-                        });
+                            Some(s) => format!(
+                                "wave-port mode[{m_idx}] profile length {} must match the p=2 \
+                                 DOF count {}",
+                                m.mode.len(),
+                                s.n_dofs()
+                            ),
+                        };
+                        return Err(DrivenError::InvalidPort { index, reason });
                     }
                     if m.a_inc == zero {
                         return Err(DrivenError::InvalidPort {
@@ -1165,7 +1378,10 @@ fn mixed_spec_sweep<B: burn::tensor::backend::Backend>(
                             ),
                         });
                     }
-                    let flux = assemble_modal_flux(mesh, &port.faces, &m.mode, &edges);
+                    let flux = match space {
+                        None => assemble_modal_flux(mesh, &port.faces, &m.mode, &edges),
+                        Some(s) => modal_flux_on_space(s, mesh, &port.faces, &m.mode)?,
+                    };
                     fluxes.push(
                         flux.iter()
                             .enumerate()
@@ -1199,6 +1415,7 @@ fn mixed_spec_sweep<B: burn::tensor::backend::Backend>(
                 }
                 any_conducting |= conducting;
                 ports.push(new_hybrid_state(
+                    space,
                     mesh,
                     &edges,
                     port,
@@ -1216,10 +1433,16 @@ fn mixed_spec_sweep<B: burn::tensor::backend::Backend>(
     let zero_source = CurrentSource {
         j_tet: vec![[zero; 3]; mesh.n_tets()],
     };
-    let fixed_op = match materials {
-        SweepMaterials::Fixed(m) => Some(DrivenOperator::assemble::<B>(
+    // A per-ω (dispersive) sweep is p=1 only: no `*_on_space` entry point
+    // builds one.
+    debug_assert!(
+        space.is_none() || matches!(materials, SweepMaterials::Fixed(_)),
+        "a dispersive spec sweep runs on the mesh's Whitney edges"
+    );
+    let fixed_op = match (&materials, space) {
+        (SweepMaterials::Fixed(m), None) => Some(DrivenOperator::assemble::<B>(
             mesh,
-            m,
+            *m,
             sigma_tet,
             bcs,
             lumped,
@@ -1227,9 +1450,20 @@ fn mixed_spec_sweep<B: burn::tensor::backend::Backend>(
             &zero_source,
             device,
         )?),
-        SweepMaterials::PerOmega(_) => None,
+        (SweepMaterials::Fixed(m), Some(s)) => Some(DrivenOperator::assemble_with_space::<B>(
+            s,
+            mesh,
+            *m,
+            sigma_tet,
+            bcs,
+            lumped,
+            surfaces,
+            DrivenSource::Constant(&zero_source),
+            device,
+        )?),
+        (SweepMaterials::PerOmega(_), _) => None,
     };
-    let mut interior_of = vec![usize::MAX; n_edges];
+    let mut interior_of = vec![usize::MAX; n_dofs];
     let mut next = 0usize;
     for (slot, &keep) in interior_of.iter_mut().zip(bcs.pec_interior_mask) {
         if keep {
@@ -1412,7 +1646,7 @@ fn mixed_spec_sweep<B: burn::tensor::backend::Backend>(
                 residual_rel = residual_rel.max((res_n2 / b_n2).sqrt());
             }
 
-            let mut e_edges = vec![zero; n_edges];
+            let mut e_edges = vec![zero; n_dofs];
             let mut it = x.iter();
             for (e, &keep) in e_edges.iter_mut().zip(bcs.pec_interior_mask.iter()) {
                 if keep {
@@ -1476,6 +1710,47 @@ fn mixed_spec_sweep<B: burn::tensor::backend::Backend>(
     })
 }
 
+/// [`mixed_spec_sweep`] on a **p=2** [`HcurlSpace`] (module docs, "p=2"):
+/// the p=2 arm of `solve_mixed_port_spec_sweep_on_space` and
+/// `solve_wave_port_spec_sweep_on_space` ([`super::wave_p2`]), with a fixed
+/// volume `ε`.
+///
+/// # Errors
+///
+/// [`DrivenError::UnsupportedAtOrder`] for a lossy / dispersive hybrid face
+/// ([`LOSSY_HYBRID_P2_FEATURE`]); otherwise as
+/// [`solve_mixed_port_spec_sweep_with_mode`], plus
+/// [`DrivenError::MaskDimMismatch`] for a PEC mask of the wrong length and
+/// the errors of [`DrivenOperator::assemble_with_space`].
+#[allow(clippy::too_many_arguments)]
+pub(super) fn mixed_spec_sweep_on_space<B: burn::tensor::backend::Backend>(
+    space: &HcurlSpace,
+    mesh: &TetMesh,
+    materials: DrivenMaterials<'_>,
+    sigma_tet: Option<&[f64]>,
+    bcs: &DrivenBcs<'_>,
+    lumped: &[LumpedPort<'_>],
+    wave: &[WavePortSpec],
+    surfaces: &[SurfaceImpedanceBc<'_>],
+    omegas: &[f64],
+    solver_mode: SolverMode,
+    device: &B::Device,
+) -> Result<MixedPortSpecSweep, DrivenError> {
+    mixed_spec_sweep::<B>(
+        mesh,
+        Some(space),
+        SweepMaterials::Fixed(materials),
+        sigma_tet,
+        bcs,
+        lumped,
+        wave,
+        surfaces,
+        omegas,
+        solver_mode,
+        device,
+    )
+}
+
 /// Whether hybrid port `port`'s face bounds a conducting tet (`σ ≠ 0` in
 /// `sigma_tet`; #807). Only faces built from the volume (with a tet map) can
 /// see `σ`; for one built from a bare projection the caller supplies the
@@ -1490,8 +1765,11 @@ fn face_conducts(port: &HybridWavePort, sigma_tet: Option<&[f64]>) -> bool {
 /// The per-sweep state of hybrid port `port` (wave-port index `index`, after
 /// any lumped ports) over `omegas`: the real Phase 2 state, or the lossy /
 /// dispersive one (`per_omega`: the face `ε` is re-read per `ω` from the
-/// volume). Validates the drive, the frequencies and the mode count.
+/// volume). Validates the drive, the frequencies and the mode count. On a
+/// p=2 `space` the face context is the p=2 one (module docs, "p=2") and a
+/// lossy / dispersive face is [`DrivenError::UnsupportedAtOrder`].
 fn new_hybrid_state(
+    space: Option<&HcurlSpace>,
     mesh: &TetMesh,
     edges: &[[u32; 2]],
     port: &HybridWavePort,
@@ -1526,8 +1804,19 @@ fn new_hybrid_state(
             reason: format!("hybrid wave port needs every ω > 0 (got {w})"),
         });
     }
-    let ctx = FaceCtx::new(mesh, edges, port, index)?;
-    let max_modes = port.face.max_modes();
+    if (port.face.is_lossy() || per_omega)
+        && let Some(s) = space
+    {
+        return Err(DrivenError::UnsupportedAtOrder {
+            order: s.order(),
+            feature: LOSSY_HYBRID_P2_FEATURE,
+        });
+    }
+    let ctx = FaceCtx::on_space(space, mesh, edges, port, index)?;
+    let max_modes = match space {
+        None => port.face.max_modes(),
+        Some(_) => port.face.max_modes_p2(),
+    };
     let need = port.n_modes() + port.opts.n_termination_evanescent;
     if need > max_modes {
         return Err(DrivenError::InvalidPort {
@@ -1605,7 +1894,7 @@ pub fn solve_hybrid_port_face_sweep(
     eps_at: Option<DispersiveEps<'_>>,
 ) -> Result<HybridFaceSweep, DrivenError> {
     let edges = mesh.edges();
-    let mut state = new_hybrid_state(mesh, &edges, port, index, omegas, eps_at.is_some())?;
+    let mut state = new_hybrid_state(None, mesh, &edges, port, index, omegas, eps_at.is_some())?;
     let mut order: Vec<usize> = (0..omegas.len()).collect();
     order.sort_by(|&a, &b| omegas[a].total_cmp(&omegas[b]));
     for (step, &oi) in order.iter().enumerate() {
@@ -1677,7 +1966,7 @@ pub(crate) fn hybrid_port_channel_sweep(
                 .to_string(),
         });
     }
-    let mut state = new_hybrid_state(mesh, edges, port, index, omegas, conducting)?;
+    let mut state = new_hybrid_state(None, mesh, edges, port, index, omegas, conducting)?;
     let mut order: Vec<usize> = (0..omegas.len()).collect();
     order.sort_by(|&a, &b| omegas[a].total_cmp(&omegas[b]));
     let mut out: Vec<Option<ChannelsAt>> = (0..omegas.len()).map(|_| None).collect();

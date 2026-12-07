@@ -192,6 +192,7 @@ jobs:
               --test hybrid_port_pencil_p2 \
               --test hybrid_port_phase5 \
               --test hybrid_strip_line \
+              --test hybrid_strip_line_p2 \
               --test hybrid_wave_port \
               --test leontovich_roughness \
               --test leontovich_surface_impedance \
@@ -337,6 +338,7 @@ jobs:
               --test hybrid_port_pencil_p2 \
               --test hybrid_port_phase5 \
               --test hybrid_strip_line \
+              --test hybrid_strip_line_p2 \
               --test hybrid_wave_port \
               --test leontovich_roughness \
               --test leontovich_surface_impedance \

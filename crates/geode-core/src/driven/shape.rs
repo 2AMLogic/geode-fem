@@ -1957,8 +1957,8 @@ pub(crate) fn diag_tensor_to_full(
 /// # Errors
 ///
 /// [`DrivenError::UnsupportedAtOrder`] for `problem.wave_ports` ≠ ∅ (names
-/// `#836 P3b`), plus the assembly / factorization errors of the forward
-/// operator.
+/// [`crate::driven::adjoint::WAVE_PORT_GRADIENT_FEATURE`]), plus the
+/// assembly / factorization errors of the forward operator.
 pub fn driven_shape_gradient_on_space<B, G>(
     problem: &DrivenGradientProblem<'_>,
     objective: G,

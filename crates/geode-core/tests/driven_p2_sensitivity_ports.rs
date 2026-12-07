@@ -433,8 +433,10 @@ fn p2_shape_gradient_matches_central_fd_for_every_feature_combination() {
     }
 }
 
-/// The wave / hybrid-port fence: a typed error naming `#836 P3b`, never a
-/// silent fall-back to another order.
+/// The wave / hybrid-port fence: a typed error naming the missing gradient
+/// terms (`WAVE_PORT_GRADIENT_FEATURE`), never a silent fall-back to another
+/// order. The driven hybrid path itself runs at p=2 since issue #1908, so
+/// the fence no longer names a phase of that epic.
 #[test]
 fn wave_port_gradient_request_is_fenced_with_a_typed_error() {
     let fx = fixture(CASES[0]);
@@ -466,8 +468,8 @@ fn wave_port_gradient_request_is_fenced_with_a_typed_error() {
             ..
         }
     ));
-    assert!(msg.contains("#836 P3b"), "{msg}");
-    assert!(WAVE_PORT_GRADIENT_FEATURE.contains("#836 P3b"));
+    assert!(msg.contains(WAVE_PORT_GRADIENT_FEATURE), "{msg}");
+    assert!(!msg.contains("P3b") && !msg.contains("Phase 3b"), "{msg}");
 
     let err = fx.with_problem(|p| {
         let mut q = *p;
@@ -481,7 +483,7 @@ fn wave_port_gradient_request_is_fenced_with_a_typed_error() {
         )
         .unwrap_err()
     });
-    assert!(err.to_string().contains("#836 P3b"));
+    assert!(err.to_string().contains(WAVE_PORT_GRADIENT_FEATURE));
 }
 
 /// At p=1 the order-generic driver is the existing ports driver, bit for bit.

@@ -523,7 +523,9 @@ fn element_order_two_rejects_unsupported_combinations() {
             "{name}: {msg}"
         );
     }
-    // Hybrid ports / sensitivities name the unblocking phase.
+    // Sensitivities name the unblocking phase; wave ports name what the
+    // order-2 CLI path does not wire (the library's order-2 hybrid and
+    // geometric ports run without it, issue #1908).
     let spec = edited_spec("p2-reject-sensitivity", |v| {
         v["element_order"] = serde_json::json!(2);
         v["sensitivity"] = serde_json::json!({"parameters": []});
@@ -536,7 +538,6 @@ fn element_order_two_rejects_unsupported_combinations() {
         "{msg}"
     );
 
-    // Hybrid wave ports name Phase 3b.
     let spec = edited_spec("p2-reject-hybrid-ports", |v| {
         v["element_order"] = serde_json::json!(2);
         v["wave_ports"] = serde_json::json!([{"physical_group": "port"}]);
@@ -545,9 +546,10 @@ fn element_order_two_rejects_unsupported_combinations() {
     assert!(!out.status.success());
     let msg = json(&out)["error"]["message"].as_str().unwrap().to_string();
     assert!(
-        msg.contains("wave_ports") && msg.contains("Phase 3b"),
+        msg.contains("wave_ports") && msg.contains("not wired to the order-2 CLI path"),
         "{msg}"
     );
+    assert!(!msg.contains("Phase 3b"), "{msg}");
 }
 
 /// Library parity (issue #1265): the CLI's order-2 eigen result is exactly
