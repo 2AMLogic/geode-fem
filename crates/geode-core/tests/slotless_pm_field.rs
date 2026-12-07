@@ -40,7 +40,7 @@ use geode_core::assembly::magnetostatic::{
     radial_magnetization_source, radial_magnetization_source_from_remanence, recover_b_field,
     recover_b_field_p2, sample_b_field_p2,
 };
-use geode_core::assembly::torque::arkkio_torque;
+use geode_core::assembly::torque::{arkkio_torque, locate_triangle};
 
 // Band indices for the four-band machine cross-section
 // radii = [0, R1, R2, R3, Rout]:
@@ -163,24 +163,6 @@ fn midgap_contour_l2_p2(
     (num / den).sqrt()
 }
 
-/// Locate the triangle containing point `(px, py)` by barycentric test.
-fn locate(mesh: &TriMesh, px: f64, py: f64) -> Option<usize> {
-    for (t, tri) in mesh.tris.iter().enumerate() {
-        let [x1, y1] = mesh.nodes[tri[0] as usize];
-        let [x2, y2] = mesh.nodes[tri[1] as usize];
-        let [x3, y3] = mesh.nodes[tri[2] as usize];
-        let d = (y2 - y3) * (x1 - x3) + (x3 - x2) * (y1 - y3);
-        let a = ((y2 - y3) * (px - x3) + (x3 - x2) * (py - y3)) / d;
-        let b = ((y3 - y1) * (px - x3) + (x1 - x3) * (py - y3)) / d;
-        let c = 1.0 - a - b;
-        let tol = -1e-9;
-        if a >= tol && b >= tol && c >= tol {
-            return Some(t);
-        }
-    }
-    None
-}
-
 /// L2 relative error of the FEM air-gap field vs the oracle, sampled on the
 /// mid-gap θ-contour (a ring at `r_gap`), locating the containing triangle
 /// for each contour point. `(B_r, B_θ)` compared component-wise.
@@ -196,7 +178,7 @@ fn midgap_contour_l2(
     for i in 0..n_contour {
         let theta = std::f64::consts::TAU * i as f64 / n_contour as f64;
         let (px, py) = (r_gap * theta.cos(), r_gap * theta.sin());
-        let t = locate(mesh, px, py).expect("contour point inside mesh");
+        let t = locate_triangle(mesh, px, py).expect("contour point inside mesh");
         let (br_o, bth_o) = oracle.exterior_field(r_gap, theta);
         let (c, s) = (theta.cos(), theta.sin());
         let (bx, by) = (b[t][0], b[t][1]);
