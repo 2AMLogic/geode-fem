@@ -50,7 +50,8 @@ use geode_core::mesh::spiral::{
     PHYS_OUTER_BOUNDARY, PHYS_PORT, PHYS_SUBSTRATE, PORT_E_HAT,
 };
 use geode_core::mesh::{
-    SpiralFixture, pec_interior_mask_from_triangles, read_spiral_fixture, read_spiral_smoke_fixture,
+    SpiralFixture, TetMesh, pec_interior_mask_from_triangles, read_spiral_fixture,
+    read_spiral_smoke_fixture,
 };
 use geode_core::testing::{TestBackend, test_device as device};
 use std::collections::BTreeSet;
@@ -214,6 +215,32 @@ fn port_adapter_recovers_generation_parameters() {
             "{name}"
         );
     }
+}
+
+/// A port lying in the plane perpendicular to `ê` has zero extent along
+/// it. The shared port-geometry helper (issue #1945) falls back to an
+/// `EPSILON` gap so `width = area / length` stays finite instead of
+/// dividing by zero.
+#[test]
+fn port_adapter_degenerate_gap_stays_finite() {
+    // Unit square in the y = 0 plane: area 1, no extent along +y.
+    let f = SpiralFixture {
+        mesh: TetMesh {
+            nodes: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 1.0],
+                [0.0, 0.0, 1.0],
+            ],
+            ..Default::default()
+        },
+        tet_physical_tags: vec![],
+        boundary_triangles: vec![[0, 1, 2], [0, 2, 3]],
+        triangle_physical_tags: vec![PHYS_PORT, PHYS_PORT],
+    };
+    let port = f.port();
+    assert_eq!(port.length, f64::EPSILON);
+    assert_eq!(port.width, 1.0 / f64::EPSILON);
 }
 
 #[test]

@@ -15,6 +15,8 @@
 
 use std::collections::BTreeMap;
 
+#[cfg(feature = "tensor")]
+use faer::c64;
 use mshio::mshfile::ElementType;
 
 #[cfg(feature = "tensor")]
@@ -519,22 +521,73 @@ impl TaggedTetMesh {
 
     /// Triangles carrying the given 2D physical tag.
     pub fn triangles_with_tag(&self, tag: i32) -> Vec<[u32; 3]> {
-        self.boundary_triangles
-            .iter()
-            .zip(self.triangle_physical_tags.iter())
-            .filter_map(|(tri, &t)| (t == tag).then_some(*tri))
-            .collect()
+        triangles_with_tag(&self.boundary_triangles, &self.triangle_physical_tags, tag)
     }
 
     /// 0-based tet indices (into `mesh.tets`) carrying the given 3D
     /// physical tag.
     pub fn tets_with_tag(&self, tag: i32) -> Vec<u32> {
-        self.tet_physical_tags
-            .iter()
-            .enumerate()
-            .filter_map(|(i, &t)| (t == tag).then_some(i as u32))
-            .collect()
+        tets_with_tag(&self.tet_physical_tags, tag)
     }
+}
+
+/// Triangles whose parallel tag equals `tag`, in file order — the one
+/// selector behind [`TaggedTetMesh::triangles_with_tag`] and the
+/// fixture `triangles_with_tag` methods (issue #1945).
+pub(crate) fn triangles_with_tag(tris: &[[u32; 3]], tags: &[i32], tag: i32) -> Vec<[u32; 3]> {
+    tris.iter()
+        .zip(tags.iter())
+        .filter_map(|(tri, &t)| (t == tag).then_some(*tri))
+        .collect()
+}
+
+/// 0-based indices whose parallel tag equals `tag` — the one selector
+/// behind [`TaggedTetMesh::tets_with_tag`] and the fixture
+/// `tets_with_tag` methods (issue #1945).
+pub(crate) fn tets_with_tag(tags: &[i32], tag: i32) -> Vec<u32> {
+    tags.iter()
+        .enumerate()
+        .filter_map(|(i, &t)| (t == tag).then_some(i as u32))
+        .collect()
+}
+
+/// Per-element value of a tag → ε map, parallel to `tags` — the body
+/// of every fixture's `epsilon_r_by_tag`.
+#[cfg(feature = "tensor")]
+pub(crate) fn permittivity_by_tag(tags: &[i32], f: impl Fn(i32) -> c64) -> Vec<c64> {
+    tags.iter().map(|&t| f(t)).collect()
+}
+
+/// Lumped-port gap `length` along `e_hat` (the extent of `faces`) and
+/// effective `width = area / length` (the summed triangle area over the
+/// gap) — the one routine behind every fixture's port recovery.
+///
+/// A port with no extent along `e_hat` falls back to an `EPSILON` gap so
+/// the width stays finite.
+#[cfg(feature = "tensor")]
+pub(crate) fn lumped_port_geometry(
+    mesh: &TetMesh,
+    faces: &[[u32; 3]],
+    e_hat: [f64; 3],
+) -> (f64, f64) {
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut area = 0.0_f64;
+    for tri in faces {
+        let v: [[f64; 3]; 3] = std::array::from_fn(|k| mesh.nodes[tri[k] as usize]);
+        for p in &v {
+            let along = p[0] * e_hat[0] + p[1] * e_hat[1] + p[2] * e_hat[2];
+            lo = lo.min(along);
+            hi = hi.max(along);
+        }
+        let e1 = [v[1][0] - v[0][0], v[1][1] - v[0][1], v[1][2] - v[0][2]];
+        let e2 = [v[2][0] - v[0][0], v[2][1] - v[0][1], v[2][2] - v[0][2]];
+        let cx = e1[1] * e2[2] - e1[2] * e2[1];
+        let cy = e1[2] * e2[0] - e1[0] * e2[2];
+        let cz = e1[0] * e2[1] - e1[1] * e2[0];
+        area += 0.5 * (cx * cx + cy * cy + cz * cz).sqrt();
+    }
+    let length = (hi - lo).max(f64::EPSILON);
+    (length, area / length)
 }
 
 /// Load a Gmsh MSH 4.1 ASCII tet mesh **with** its per-tet and
