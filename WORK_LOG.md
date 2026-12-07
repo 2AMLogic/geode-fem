@@ -5,8 +5,23 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ## Entries
 
+### 2026-12-07
+
+- **Issue #1935** (closed): Replace four private per-tet volume-ratio guards in the patch examples with geode_core::shape::min_tet_volume_ratio
+- **PR #1938**: refactor: use shared min_tet_volume_ratio guard in patch examples
+- **PR #1931**: docs: record the palace:cpu fleet-host image and launch command
+- **PR #1924**: test: re-pin the TM-guard tables to the Gmsh 4.15.2 release build
+
 ### 2026-12-06
 
+- **Issue #1900** (closed): [#835] Palace-parity item 2: record the delivered adaptive-meshing scope (closed #475 row, or the epic criterion)
+- **PR #1927**: test: use shared Scratch in the last six geode-cli test files
+- **PR #1930**: feat(bench): p=2 forward re-solve mode and the Design A p=2 record
+- **PR #1921**: feat(ports): opt-in guide-section TM diagnostic for p=2 wave ports
+- **PR #1489**: docs(papers): add GEODE-vs-Palace measured-performance section (transmon-benchmark.26)
+- **PR #1925**: feat: grade port-face marks along the feed over tet face adjacency
+- **Issue #1896** (closed): [#835 P7] hp: per-element order driven by the p-surplus indicator
+- **PR #1919**: test: pin the p=2 hybrid port pencil solver capabilities
 - **PR #1913**: feat(cli): wire adaptive_mesh s_param goals to the DWR goal marking
 - **PR #1917**: feat: estimate quadratic port mode errors from nested solves
 - **PR #1909**: feat: mark the tets behind port faces from mode accuracy estimates
