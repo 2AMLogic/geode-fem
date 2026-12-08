@@ -71,6 +71,11 @@
 //! `η_T = |g_T| / |Z_{h/2}|`, whose sum bounds the measured relative change
 //! from above. The shares are taken in the modes' own normalization, the one
 //! the line reports are computed in.
+//!
+//! The adaptive loop's marking ([`crate::adapt::port_marking`]) takes its
+//! `Z₀` estimate from here but refines on the mode's field indicator
+//! instead: under refinement the signed contributions largely cancel, so
+//! their magnitudes do not locate the error.
 
 use std::collections::HashMap;
 
