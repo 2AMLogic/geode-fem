@@ -22,6 +22,15 @@
 //! solve for the excitation of the input port alone, and the history
 //! reports each level's `S_ij` and the estimator that ranked the tets.
 //! The final-mesh sweep is the ordinary one, with the spec's excitations.
+//!
+//! `goal = {"z0": port}` (Epic #835 Phase 5, issue #1898) names a hybrid
+//! wave port: the spec's hybrid ports are handed to the loop
+//! ([`DrivenAdaptSpec::hybrid_ports`], their tagged faces classified
+//! [`FaceBc::HybridPort`]), which rebuilds each on every level and refines
+//! the tets behind it from the port's own `β` / `Z₀` accuracy estimates.
+//! The volume indicator stays the energy norm and the report names the
+//! goal `z0`; a geometric wave port has no estimate and is rejected at
+//! load.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -34,6 +43,7 @@ use geode_core::adapt::driver::{
     StopReason, TetCtx, WallTimes, adapt_driven, adapt_eigen,
 };
 use geode_core::constants::{C_M_PER_S, ETA_0_OHM};
+use geode_core::driven::ports::HybridWavePortOpts;
 use geode_core::driven::solve::SurfaceImpedanceModel;
 use geode_core::mesh::write_tagged_tet_mesh;
 use sha2::{Digest, Sha256};
@@ -75,10 +85,7 @@ pub fn load(
         Analysis::Driven => {
             let r = run_driven(&p0, &am, &opts)?;
             final_eta = per_tet_eta(&r.estimates);
-            let name = match s_param_goal(&am) {
-                Some(g) => s_param_name(&r.report, g),
-                None => "energy".to_string(),
-            };
+            let name = driven_goal_name(&am, &r.report);
             (r.report, r.mesh, name, GoalValue::EtaRel)
         }
         Analysis::Eigen => {
@@ -211,6 +218,21 @@ fn s_param_name(report: &AdaptReport, g: DrivenGoal) -> String {
         .unwrap_or_else(|| format!("s{}{}", g.output_port + 1, g.input_port + 1))
 }
 
+/// The report's name of a driven run's goal
+/// (`AdaptiveMeshReport::goal`): the core's name of an S goal, `z0` for
+/// the line-impedance goal (Epic #835 Phase 5, issue #1898), `energy`
+/// otherwise.
+fn driven_goal_name(am: &AdaptiveMeshSpec, report: &AdaptReport) -> String {
+    match s_param_goal(am) {
+        Some(g) => s_param_name(report, g),
+        None if matches!(am.goal, AdaptiveGoal::Z0(_)) => Z0_GOAL.to_string(),
+        None => "energy".to_string(),
+    }
+}
+
+/// How the report names `adaptive_mesh.goal = {"z0": port}`.
+const Z0_GOAL: &str = "z0";
+
 /// The per-tag relative permittivity the adaptation operators assemble.
 ///
 /// The core's adaptation material callback carries `ε_r` only, so a
@@ -277,6 +299,17 @@ fn run_driven(
     for (i, port) in p.ports.iter().enumerate() {
         by_tag.insert(port.surface.tag, FaceBc::LumpedPort(i));
     }
+    // The hybrid wave ports, indexed like `spec.hybrid_ports` below: the
+    // loop rebuilds each from the faces tagged as its own on every level
+    // and marks them from the port's own accuracy estimates. Every wave
+    // port is hybrid here (a geometric one is rejected at load).
+    let mut hybrid_ports: Vec<HybridWavePortOpts> = Vec::new();
+    for w in &p.wave_ports {
+        if let Some(h) = &w.hybrid {
+            by_tag.insert(w.surface.tag, FaceBc::HybridPort(hybrid_ports.len()));
+            hybrid_ports.push(h.opts);
+        }
+    }
     let boundary = move |f: &FaceCtx| {
         f.tag
             .and_then(|t| by_tag.get(&t).copied())
@@ -319,6 +352,7 @@ fn run_driven(
             },
         })
         .collect();
+    spec.hybrid_ports = hybrid_ports;
     spec.goal = goal;
     spec.solver = solver_mode(p);
     let device = <B as BackendTypes>::Device::default();
@@ -500,6 +534,39 @@ mod tests {
             assert_eq!(s_param_goal(&am), None, "{goal:?}");
             assert_eq!(marking_of(&am), Marking::Dorfler { theta: 0.3 }, "{goal:?}");
         }
+    }
+
+    /// A report of `history`, stopped on `max_iterations`.
+    fn report(history: Vec<AdaptIteration>) -> AdaptReport {
+        AdaptReport {
+            history,
+            stop_reason: StopReason::MaxIterations,
+            warnings: Vec::new(),
+            options: AdaptOptions::default(),
+            estimator: "energy-norm",
+        }
+    }
+
+    #[test]
+    fn the_z0_goal_and_the_energy_goal_are_named_in_the_report() {
+        let am = mesh_spec(AdaptiveGoal::Z0("port_in".into()));
+        assert_eq!(driven_goal_name(&am, &report(Vec::new())), "z0");
+        let am = mesh_spec(AdaptiveGoal::Energy);
+        assert_eq!(driven_goal_name(&am, &report(Vec::new())), "energy");
+    }
+
+    #[test]
+    fn an_s_goal_is_named_after_the_core_else_after_its_indices() {
+        let am = mesh_spec(AdaptiveGoal::SParam([0, 1]));
+        let named = GoalLevelData {
+            name: "s21".into(),
+            ..goal_data("dwr-p2")
+        };
+        assert_eq!(
+            driven_goal_name(&am, &report(vec![level(None), level(Some(named))])),
+            "s21"
+        );
+        assert_eq!(driven_goal_name(&am, &report(vec![level(None)])), "s12");
     }
 
     fn level(goal: Option<GoalLevelData>) -> AdaptIteration {

@@ -2004,7 +2004,8 @@ pub struct DrivenOrderEstimatePoint {
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct AdaptiveMeshReport {
     /// The goal that steered the refinement: `"energy"`, `"eigenfrequency"`,
-    /// or the core's name of an S-parameter goal (`"s21"` for
+    /// `"z0"` (the line impedance of a hybrid wave port) or the core's
+    /// name of an S-parameter goal (`"s21"` for
     /// `adaptive_mesh.goal = {"s_param": [1, 0]}`).
     pub goal: String,
     /// One entry per solved level, level 0 being the initial mesh.
@@ -2037,9 +2038,11 @@ pub struct AdaptiveIteration {
     /// Relative residual error estimate `η_rel` (max over the adaptation
     /// frequencies / tracked modes).
     pub estimate: f64,
-    /// The goal's value: `η_rel` for `"energy"`, the tracked
-    /// eigenfrequency in Hz for `"eigenfrequency"`, the linear magnitude
-    /// `|S_ij|` of the level's S-parameter for an S goal.
+    /// The goal's value: `η_rel` for `"energy"` and `"z0"` (the volume
+    /// estimate the loop stops on; a `z0` goal's port marks are not a
+    /// scalar), the tracked eigenfrequency in Hz for `"eigenfrequency"`,
+    /// the linear magnitude `|S_ij|` of the level's S-parameter for an S
+    /// goal.
     pub goal_value: f64,
     /// The level's goal `S_ij` as `[re, im]` (additive in v1, Epic #835
     /// Phase 4; present only on the history of an S-parameter goal, whose

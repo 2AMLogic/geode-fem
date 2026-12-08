@@ -288,8 +288,12 @@ impl PortMaterials<'_> {
         };
         // Floating conductors (the geometry alone decides them).
         let ones = vec![1.0; mesh.n_tets()];
-        let probe = HybridPortFace::from_volume(mesh, faces, &ones)
-            .and_then(|f| f.with_interior_pec(edges, pec_mask));
+        let boundary_only = HybridPortFace::from_volume(mesh, faces, &ones);
+        let n_boundary = boundary_only
+            .as_ref()
+            .map(|f| f.conductors.len())
+            .unwrap_or(0);
+        let probe = boundary_only.and_then(|f| f.with_interior_pec(edges, pec_mask));
         let n_conductors = match probe {
             Ok(f) => f.conductors.len(),
             // A homogeneous face the hybrid face cannot even be built on (e.g.
@@ -457,6 +461,7 @@ impl PortMaterials<'_> {
             opts,
             termination_clamped,
             impedance_definition,
+            sheet_conductor: n_conductors > n_boundary,
         }))
     }
 
