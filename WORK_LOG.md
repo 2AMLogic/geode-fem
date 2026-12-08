@@ -7,6 +7,12 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ### 2026-12-07
 
+- **PR #1960**: feat: report hybrid-port accuracy marks from the driven adaptive loop
+- **PR #1959**: feat: run hybrid wave ports at p=2 in the driven spec sweeps
+- **PR #1957**: refactor: share the p=2 port triangle DOF map between callers
+- **PR #1955**: feat: join a level's port-accuracy marks to the adaptive loop's volume marks
+- **PR #1958**: ci: optimize release test linking, geode-cli debug opt-level, and rust-cache
+- **Issue #1953** (closed): Share the quadratic port triangle DOF map between assembly and prolongation
 - **PR #1951**: Bump jsonschema from 0.61.2 to 0.63.1
 - **PR #1952**: bench: record the L3 many-mode harmonic-coupling benchmark vs dense C
 - **PR #1941**: refactor(tests,examples): share locate_triangle and transmon helpers
