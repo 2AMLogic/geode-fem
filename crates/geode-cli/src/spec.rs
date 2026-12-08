@@ -619,9 +619,11 @@ pub struct AdaptiveMeshSpec {
     pub adapt_frequencies: Option<FrequencySpec>,
     /// Layers of face adjacency by which the tets marked behind a hybrid
     /// port's face are graded along the feed (Epic #835 Phase 5; default
-    /// `0`: the tets on the marked face triangles only). Read only by a
-    /// `driven` spec with a hybrid `wave_ports` entry; `0` keeps every
-    /// existing spec's behaviour.
+    /// `0`: the tets on the marked face triangles only). `driven` specs
+    /// only: a non-zero depth on an `eigen` spec is rejected, and on a
+    /// `driven` spec without a hybrid `wave_ports` entry it has no effect
+    /// (not checked: a port's route is known only once the mesh is read).
+    /// `0` keeps every existing spec's behaviour.
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub port_grading_depth: usize,
     /// Write the final mesh here as Gmsh MSH 4.1 ASCII (relative to the

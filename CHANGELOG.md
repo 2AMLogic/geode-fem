@@ -55,6 +55,10 @@ Breaking changes to the `geode-core` public API are recorded as a `**Breaking (`
 - **Breaking (`geode-core` library):** `AdaptOptions` gains `port_grading_depth`, `RefinementStep` gains `n_port`, and `AdaptWarning` gains `TargetMetPortAccuracy` (#1898; see Added). Struct literals of the first two without `..AdaptOptions::default()` and exhaustive matches on `AdaptWarning` must be updated. `LevelSolver::port_level` has a default, so no implementor changes, and the `MarkingCapped` text reads "the marking asked for" where it read "Dörfler asked for", since the requested set now carries the port marks.
 - **Breaking (`geode-core` library):** `FaceBc` gains `HybridPort(usize)`, `DrivenAdaptSpec` gains `hybrid_ports` (empty from `DrivenAdaptSpec::new`), `DrivenAdaptResult` gains `port: Option<PortLevel>`, and `PortMarkingError` gains `Solve` (#1898; see Added). Exhaustive matches on `FaceBc` and `PortMarkingError` must be updated.
 
+### Fixed
+
+- **`adaptive_mesh.port_grading_depth` is rejected off its scope** (#1964). A non-zero depth on an `eigen` spec is now `invalid_spec` before the mesh is read, like `adapt_frequencies`: the depth grades the marks behind a hybrid wave port's face, and only a `driven` spec marks them. Before, the key was parsed, validated and silently ignored there. `0` stays accepted wherever `adaptive_mesh` is, and on a `driven` spec without a hybrid `wave_ports` entry a non-zero depth still validates and has no effect, since whether a port is hybrid is known only once the mesh is read; the key's doc comment and the regenerated spec and report schema descriptions say so. Golden in `tests/adaptive_mesh_golden.rs`.
+
 ## [0.9.0] - 2026-10-26
 
 This release lands the library side of the four v0.9 roadmap epics, the solver work behind them, and the evidence behind the three papers published on Zenodo on 2026-10-25. The epics' remaining CLI phases ship in v0.10.0. It covers:
