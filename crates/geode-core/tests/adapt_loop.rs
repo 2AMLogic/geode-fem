@@ -26,7 +26,10 @@
 //!    graded port marks join the volume marks before the budget cap and
 //!    lead them; 5h: the built-in driven loop rebuilds a hybrid port on
 //!    every level, marks it from its own `β` / `Z₀` estimates and refines
-//!    the tets behind the port face (#1898).
+//!    the tets behind the port face; 5i / 5j: from a coarse shielded
+//!    microstrip the loop brings the `Z₀` estimate under its threshold, the
+//!    face triangles it adds go to the strip corners, and the final `Z_PI`
+//!    lands in the Hammerstad–Jensen band (#1898).
 //! 6. **Determinism.** Two runs give bit-identical mesh sequences.
 //! 7. **Periodic.** A periodic driven problem adapts through the mirrored
 //!    refinement; the seam stays matched and the true error falls.
@@ -47,10 +50,10 @@ use faer::c64;
 
 use geode_core::adapt::driver::AdaptError;
 use geode_core::adapt::driver::{
-    AdaptIteration, AdaptOptions, AdaptReport, AdaptWarning, DrivenAdaptSpec, DrivenObserver,
-    EigenAdaptSpec, FaceBc, FaceCtx, LevelContext, LevelOutcome, LevelQuantities, LevelSolver,
-    LumpedPortSpec, Marking, PeriodicSpec, PortLevel, StopReason, TetCtx, adapt_driven,
-    adapt_eigen, adapt_with, bisection_mesh, dorfler_mark, space_dofs,
+    AdaptIteration, AdaptOptions, AdaptReport, AdaptWarning, DrivenAdaptResult, DrivenAdaptSpec,
+    DrivenObserver, EigenAdaptSpec, FaceBc, FaceCtx, LevelContext, LevelOutcome, LevelQuantities,
+    LevelSolver, LumpedPortSpec, Marking, PeriodicSpec, PortLevel, StopReason, TetCtx,
+    adapt_driven, adapt_eigen, adapt_with, bisection_mesh, dorfler_mark, space_dofs,
 };
 use geode_core::adapt::estimator::{
     BoundaryFaceKind, BoundaryKinds, ErrorEstimate, EstimateComponents, EstimatorCoverage,
@@ -60,13 +63,15 @@ use geode_core::adapt::port_marking::{
     ImpedanceMarking, ModeMarkInput, ModeMarking, PortFaceOwners, PortMarks, TetAdjacency,
 };
 use geode_core::adapt::refine::Refined;
-use geode_core::analytic::microstrip::{ShieldedStripFace, StripMeshOpts};
+use geode_core::analytic::microstrip::{ShieldedStripFace, StripMeshOpts, hammerstad_jensen_z0};
 use geode_core::analytic::port_mode_accuracy::{
     DEFAULT_ACCURACY_THRESHOLD, ModeAccuracy, NOMINAL_RATE,
 };
+use geode_core::analytic::port_modes::{HybridPortOpts, mode_line_quantities};
 use geode_core::assembly::hcurl_space::HcurlSpace;
 use geode_core::driven::ports::{
-    DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD, HybridWavePortOpts, PortAccuracyOpts, strip_line_section,
+    DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD, HybridPortFace, HybridWavePortOpts, PortAccuracyOpts,
+    strip_line_section,
 };
 use geode_core::driven::solve::{
     DrivenSolution, IterativeSettings, SolverMode, SurfaceImpedanceModel,
@@ -2426,11 +2431,20 @@ const HYBRID_TAGS: [i32; 2] = [HYBRID_IN_TAG, HYBRID_OUT_TAG];
 /// only: a zero-thickness PEC sheet inside the volume is not eliminated.
 /// `k₀` is the golden's: only the quasi-TEM mode propagates.
 fn microstrip_section() -> TaggedTetMesh {
-    let mut geometry = ShieldedStripFace::microstrip(8.0, 5.0, 1.0, 1.91, 4.4);
-    geometry.thickness = 0.25;
+    strip_section(8.0, 5.0, 0.25, 1.0)
+}
+
+/// [`microstrip_section`] on a `box_width × box_height` shield with a strip
+/// of the given `thickness`, its cells growing to `h_max` away from the
+/// strip: the `0.4` strip-edge cell size and the substrate below `y = h` are
+/// the same, so [`microstrip_bc`] and [`microstrip_eps`] fit every such
+/// section.
+fn strip_section(box_width: f64, box_height: f64, thickness: f64, h_max: f64) -> TaggedTetMesh {
+    let mut geometry = ShieldedStripFace::microstrip(box_width, box_height, 1.0, 1.91, 4.4);
+    geometry.thickness = thickness;
     let face = geometry.build(&StripMeshOpts {
         h_min: 0.4,
-        h_max: 1.0,
+        h_max,
         ratio: 1.5,
         mirror_symmetric: true,
     });
@@ -3060,6 +3074,12 @@ fn golden10b_estimator_responds_to_the_sheet_term() {
 
 /// The largest relative `Z_PI` estimate over the final level's channels.
 fn max_impedance_estimate(port: &PortLevel) -> f64 {
+    z_pi_estimates(port).into_iter().fold(f64::NAN, f64::max)
+}
+
+/// The final level's relative `Z_PI` estimate of every channel that has one
+/// (one per propagating mode of each port, in port order).
+fn z_pi_estimates(port: &PortLevel) -> Vec<f64> {
     port.marks
         .impedances
         .iter()
@@ -3068,7 +3088,7 @@ fn max_impedance_estimate(port: &PortLevel) -> f64 {
             | ImpedanceMarking::WithinThreshold { estimate } => Some(*estimate),
             _ => None,
         })
-        .fold(f64::NAN, f64::max)
+        .collect()
 }
 
 /// A port face's triangles as node coordinates.
@@ -3090,94 +3110,262 @@ fn triangle_key(t: &[[f64; 3]; 3]) -> Vec<[i64; 3]> {
     key
 }
 
-/// Golden 5i (issue #1898, slice 4a): the Z₀ estimate falls under the
-/// loop, and the face triangles the loop adds go to the strip edges.
+/// The face triangles of `tag` that the loop added to `coarse`, and how many
+/// of them lie within `reach` of the nearest of `corners` (`(x, y)`, by
+/// centroid): `(added, near)`. Added triangles are counted, not indicator
+/// mass.
+fn added_face_triangles(
+    mesh: &TaggedTetMesh,
+    coarse: &TaggedTetMesh,
+    tag: i32,
+    corners: &[(f64, f64)],
+    reach: f64,
+) -> (usize, usize) {
+    let initial: std::collections::HashSet<_> = face_triangles(coarse, tag)
+        .iter()
+        .map(triangle_key)
+        .collect();
+    let added: Vec<_> = face_triangles(mesh, tag)
+        .into_iter()
+        .filter(|t| !initial.contains(&triangle_key(t)))
+        .collect();
+    let near = added
+        .iter()
+        .filter(|t| {
+            let cx = t.iter().map(|p| p[0]).sum::<f64>() / 3.0;
+            let cy = t.iter().map(|p| p[1]).sum::<f64>() / 3.0;
+            corners
+                .iter()
+                .map(|&(x, y)| (cx - x).hypot(cy - y))
+                .fold(f64::INFINITY, f64::min)
+                <= reach
+        })
+        .count();
+    (added.len(), near)
+}
+
+/// Run the loop on `section` (a hybrid port on each tagged end face, the
+/// default `β` and `Z₀` thresholds, no volume source) for `levels` levels
+/// at most.
+fn port_section_run(section: TaggedTetMesh, levels: usize) -> DrivenAdaptResult {
+    let opts = AdaptOptions {
+        target_rel_error: 0.1,
+        max_iterations: levels,
+        max_dofs: 10_000_000,
+        ..AdaptOptions::default()
+    };
+    let default = port_opts(
+        DEFAULT_ACCURACY_THRESHOLD,
+        Some(DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD),
+    );
+    let none = |_: &LevelContext<'_>, _: &[DrivenSolution]| {};
+    let spec = microstrip_spec(section, vec![default; 2], &none);
+    let r = adapt_driven::<B>(&spec, &opts, &device()).expect("adapt");
+    eprintln!("{}", r.report.summary());
+    r
+}
+
+/// `Z_PI` of the quasi-TEM mode solved on the port face `tag` of `mesh`.
+fn face_z_pi(mesh: &TaggedTetMesh, tag: i32, k0: f64) -> f64 {
+    let m = &mesh.mesh;
+    let eps: Vec<f64> = m
+        .tets
+        .iter()
+        .map(|tet| {
+            let cy = tet.iter().map(|&v| m.nodes[v as usize][1]).sum::<f64>() / 4.0;
+            if cy < 1.0 { 4.4 } else { 1.0 }
+        })
+        .collect();
+    let face = HybridPortFace::from_volume(m, &mesh.triangles_with_tag(tag), &eps)
+        .expect("the port face of the final mesh");
+    assert_eq!(face.conductors.len(), 1, "the strip is the one conductor");
+    let set = face
+        .solve_modes(
+            k0,
+            &HybridPortOpts {
+                n_evanescent: 0,
+                carry_complex_pairs: true,
+                ..Default::default()
+            },
+        )
+        .expect("the modes of the final face");
+    assert_eq!(set.n_propagating, 1, "only the quasi-TEM mode propagates");
+    let conductor = &face.conductors[0];
+    mode_line_quantities(
+        &face.projection.tri_mesh,
+        &face.eps_r,
+        &set.modes[0],
+        k0,
+        &conductor.nodes,
+        Some(&conductor.voltage_path),
+    )
+    .expect("the line quantities assemble")
+    .expect("the quasi-TEM mode has a line impedance")
+    .z_pi
+}
+
+/// Golden 5i (issue #1898, slice 4a): the loop brings the `Z₀` estimate
+/// under its threshold, and the face triangles it adds go to the strip
+/// corners.
 ///
 /// Measured on the coarse microstrip section of golden 5h (default
 /// thresholds, no volume source, `port_grading_depth` 0; release build,
-/// 4 vCPU-class host): the `Z_PI` estimate is 9.7 % on level 0, 6.1 % after
-/// 6 levels, 3.5 % after 14 and **flattens near 3 %** (3.0 % at 22 and at
-/// 30 levels, 45 000 tets in 31 s; a grading depth of 2 or 4 reaches 2.5 % and
-/// 2.3 % after 14 levels at 3 and 6 times the cost). The loop as built does
-/// not bring `Z_PI` under 1 %, so that criterion is *not* asserted here (it
-/// stays open on the issue). What is asserted is what holds:
+/// 4 CPUs, 2026-12-08): the `Z_PI` estimate is 9.7 % on level 0 and falls
+/// through 6.7 % (level 2), 3.6 % (level 6) and 1.7 % (level 10) to 0.95 %
+/// and 0.99 % on the two ports at level 13, where the loop stops on
+/// `TargetMet`: 14 levels, 14 900 tets, 12 s. An over-threshold channel is
+/// marked on its mode's field indicator (`port_marking` module docs); on
+/// the signed impedance localisation the estimate stalled near 3 % (PR
+/// #1967).
 ///
-/// - the estimate on the final level of a 6-level run is below level 0's,
-///   on both ports;
+/// - the run stops on `TargetMet` by level 14: both ports' final `Z_PI`
+///   estimates are at most the 1 % threshold, nothing is marked and only
+///   the levels before the last carry `TargetMetPortAccuracy`; level 0's
+///   estimate is over the threshold;
 /// - at least half of the face triangles the loop adds lie within `2 h₀` of
-///   the strip edges (`h₀ = 0.4`, the fixture's `h_min` at the strip edge;
-///   measured 72 – 88 % over 4 – 14 levels, and 100 % within twice the mean
-///   initial face edge, 0.74): the refinement went to the edge singularity.
-///   Added triangles are counted, not indicator mass.
+///   the strip corners (`h₀ = 0.4`, the fixture's `h_min` at the strip
+///   ends; measured 63 % on each port, 907 of 1436 and 884 of 1407): the
+///   refinement went to the edge singularity.
 #[test]
-fn golden5i_port_impedance_estimate_falls_and_face_refinement_goes_to_the_strip_edges() {
-    // The strip's edges: its four corners in the (x, y) plane (a strip of
-    // width 1.91 centred on x = 0, `h = 1` above the ground plane, 0.25 thick).
+fn golden5i_loop_brings_the_z0_estimate_under_its_threshold_and_refines_the_strip_edges() {
+    // The strip's corners in the (x, y) plane: a strip of width 1.91 centred
+    // on x = 0, `h = 1` above the ground plane, 0.25 thick.
     let corners = [(-0.955, 1.0), (0.955, 1.0), (-0.955, 1.25), (0.955, 1.25)];
     let h0 = 0.4;
-    let run = |levels: usize| {
-        let base = AdaptOptions {
-            target_rel_error: 0.1,
-            max_iterations: levels,
-            max_dofs: 10_000_000,
-            ..AdaptOptions::default()
-        };
-        let rows: Mutex<OwnerRows> = Mutex::new(Vec::new());
-        let record = record_owners(&rows);
-        let default = port_opts(
-            DEFAULT_ACCURACY_THRESHOLD,
-            Some(DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD),
-        );
-        let spec = microstrip_spec(microstrip_section(), vec![default; 2], &record);
-        adapt_driven::<B>(&spec, &base, &device()).expect("adapt")
-    };
-    let first = run(1);
-    let last = run(6);
+    let threshold = DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD;
+
+    let coarse = microstrip_section();
+    let first = port_section_run(microstrip_section(), 1);
     let z_first = max_impedance_estimate(first.port.as_ref().expect("level 0 port marks"));
-    let z_last = max_impedance_estimate(last.port.as_ref().expect("final port marks"));
-    eprintln!("golden5i: Z_PI estimate {z_first:.4} on level 0, {z_last:.4} after 6 levels");
+    let r = port_section_run(microstrip_section(), 16);
+    let z = z_pi_estimates(r.port.as_ref().expect("the final level's port marks"));
+    eprintln!("golden5i: Z_PI estimate {z_first:.4} on level 0; final {z:?}");
+    assert_eq!(r.report.stop_reason, StopReason::TargetMet);
+    assert!(r.report.target_met());
     assert!(
-        z_first > DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD,
+        r.report.history.len() <= 15,
+        "the Z₀ threshold was reached only after {} levels",
+        r.report.history.len()
+    );
+    assert_eq!(z.len(), 2, "one Z_PI channel per port: {z:?}");
+    assert!(
+        z_first > threshold,
         "the coarse face is over its Z₀ threshold ({z_first})"
     );
     assert!(
-        z_last < z_first,
-        "the loop lowers the Z_PI estimate: {z_first} -> {z_last}"
+        z.iter().all(|e| *e <= threshold),
+        "a final Z_PI estimate is over its threshold: {z_first} -> {z:?}"
+    );
+    assert!(r.port.as_ref().expect("port marks").marks.is_empty());
+    let not_accepted: Vec<usize> = r
+        .report
+        .warnings
+        .iter()
+        .filter_map(|w| match w {
+            AdaptWarning::TargetMetPortAccuracy { level, .. } => Some(*level),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        not_accepted,
+        (0..r.report.history.len() - 1).collect::<Vec<_>>(),
+        "every level but the last had a port estimate over its threshold"
     );
 
-    let coarse = microstrip_section();
     for tag in HYBRID_TAGS {
-        let initial: std::collections::HashSet<_> = face_triangles(&coarse, tag)
-            .iter()
-            .map(triangle_key)
-            .collect();
-        let all = face_triangles(&last.mesh, tag);
-        let added: Vec<_> = all
-            .iter()
-            .filter(|t| !initial.contains(&triangle_key(t)))
-            .collect();
-        let near = added
-            .iter()
-            .filter(|t| {
-                let cx = t.iter().map(|p| p[0]).sum::<f64>() / 3.0;
-                let cy = t.iter().map(|p| p[1]).sum::<f64>() / 3.0;
-                corners
-                    .iter()
-                    .map(|&(x, y)| (cx - x).hypot(cy - y))
-                    .fold(f64::INFINITY, f64::min)
-                    <= 2.0 * h0
-            })
-            .count();
+        let (added, near) = added_face_triangles(&r.mesh, &coarse, tag, &corners, 2.0 * h0);
         eprintln!(
-            "golden5i: port {tag}: {} of {} face triangles added, {near} within 2 h0 of the strip edges",
-            added.len(),
-            all.len()
+            "golden5i: port {tag}: {near} of {added} added face triangles lie within 2 h0 of the strip corners"
         );
-        assert!(!added.is_empty(), "port {tag}: the loop refined no face");
+        assert!(added > 0, "port {tag}: the loop refined no face");
         assert!(
-            2 * near >= added.len(),
-            "port {tag}: only {near} of {} added face triangles lie within 2 h0 of the strip edges",
-            added.len()
+            2 * near >= added,
+            "port {tag}: only {near} of {added} added face triangles lie within 2 h0 of the strip corners"
+        );
+    }
+}
+
+/// Golden 5j (issue #1898, slice 4a): from a coarse shielded microstrip the
+/// loop's final `Z_PI` is in the Hammerstad–Jensen band.
+///
+/// The band is the one of `tests/hybrid_port_microstrip.rs`
+/// (`hammerstad_jensen_golden_with_a_measured_shield_bound`: `Z_PI` within
+/// 3 % of HJ's zero-thickness `Z₀` on a `20h × 20h` shield), so the fixture
+/// is that shield with the strip thin enough for the formula: a `0.025h`
+/// tunnel carved out of a 432-triangle face, `h₀ = 0.4` at its ends. The
+/// loop classifies boundary faces only, so the strip cannot be a sheet; and
+/// golden 5h's `0.25h` strip in the `8h × 5h` shield converges 9.6 % under
+/// HJ (3.2 % the shield, 6.4 % the thickness), which no refinement removes.
+///
+/// Measured (release build, 4 CPUs, 2026-12-08): the loop stops on
+/// `TargetMet` at level 15 with `Z_PI` estimates of 0.93 % and 0.94 % (16
+/// levels, 23 100 tets, 20 s). On its final faces `Z_PI` is 49.00 Ω on both
+/// ports, 2.1 % under HJ's 50.06 Ω. Of that, 1.3 % is physics that
+/// refinement cannot remove (the same face uniformly refined to 28 000
+/// triangles, Richardson-extrapolated at the measured rate: a sheet strip
+/// of the same width converges to 0.4 % under HJ in this shield, the
+/// `0.025h` tunnel to 1.3 %); the remaining 0.8 % is the discretisation
+/// error the 1 % threshold leaves.
+///
+/// - the run stops on `TargetMet` by level 17 with both estimates under
+///   1 %;
+/// - `Z_PI` of the quasi-TEM mode solved on each final port face is within
+///   3 % of `hammerstad_jensen_z0(1.91, 4.4)`;
+/// - at least half of the face triangles the loop adds lie within `2 h₀` of
+///   the strip corners (measured 64 % and 63 %, 1357 of 2124 and 1329 of
+///   2105).
+#[test]
+fn golden5j_loop_z_pi_lands_in_the_hammerstad_jensen_band() {
+    // A strip of width 1.91 centred on x = 0, `h = 1` above the ground
+    // plane, 0.025 thick.
+    let corners = [(-0.955, 1.0), (0.955, 1.0), (-0.955, 1.025), (0.955, 1.025)];
+    let h0 = 0.4;
+    let threshold = DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD;
+    let z_hj = hammerstad_jensen_z0(1.91, 4.4);
+
+    let coarse = strip_section(20.0, 20.0, 0.025, 3.0);
+    let faces0: Vec<usize> = HYBRID_TAGS
+        .iter()
+        .map(|&t| coarse.triangles_with_tag(t).len())
+        .collect();
+    assert_eq!(faces0, [432, 432], "the coarse face of the measurements");
+
+    let r = port_section_run(strip_section(20.0, 20.0, 0.025, 3.0), 18);
+    assert_eq!(r.report.stop_reason, StopReason::TargetMet);
+    assert!(r.report.target_met());
+    assert!(
+        r.report.history.len() <= 17,
+        "the Z₀ threshold was reached only after {} levels",
+        r.report.history.len()
+    );
+    let port = r.port.as_ref().expect("the final level's port marks");
+    let z = z_pi_estimates(port);
+    eprintln!("golden5j: final Z_PI estimates {z:?}; Z_HJ {z_hj:.2} Ω");
+    assert_eq!(z.len(), 2, "one Z_PI channel per port: {z:?}");
+    assert!(
+        z.iter().all(|e| *e <= threshold),
+        "a final Z_PI estimate is over its threshold: {z:?}"
+    );
+    assert!(port.marks.is_empty());
+
+    for tag in HYBRID_TAGS {
+        let z_pi = face_z_pi(&r.mesh, tag, 0.005);
+        eprintln!(
+            "golden5j: port {tag}: Z_PI {z_pi:.2} Ω on the final face, {:+.2} % vs HJ",
+            100.0 * (z_pi / z_hj - 1.0)
+        );
+        assert!(
+            (z_pi / z_hj - 1.0).abs() <= 0.03,
+            "port {tag}: Z_PI {z_pi:.2} Ω vs HJ Z₀ {z_hj:.2} Ω"
+        );
+        let (added, near) = added_face_triangles(&r.mesh, &coarse, tag, &corners, 2.0 * h0);
+        eprintln!(
+            "golden5j: port {tag}: {near} of {added} added face triangles lie within 2 h0 of the strip corners"
+        );
+        assert!(added > 0, "port {tag}: the loop refined no face");
+        assert!(
+            2 * near >= added,
+            "port {tag}: only {near} of {added} added face triangles lie within 2 h0 of the strip corners"
         );
     }
 }

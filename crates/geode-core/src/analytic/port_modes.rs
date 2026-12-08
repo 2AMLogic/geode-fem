@@ -1259,6 +1259,13 @@ fn max_positive_permittivity(eps_r: &[f64]) -> f64 {
     })
 }
 
+/// Krylov dimension the hybrid solver starts from for a window of
+/// `n_evanescent` evanescent modes, before it doubles it up to
+/// [`HybridPortOpts::max_krylov`]: `40 + 2K`.
+pub(crate) fn krylov_start(n_evanescent: usize) -> usize {
+    2 * n_evanescent + 40
+}
+
 /// The order-agnostic solver core behind [`solve_hybrid_port_modes`] (p=1)
 /// and [`solve_hybrid_port_modes_p2`] (p=2): restrict the full-mesh
 /// `blocks` to the free DOFs and solve `A x = μ B x` (module docs for the
@@ -1336,7 +1343,7 @@ pub fn solve_hybrid_pencil_modes(
         None
     };
 
-    let mut m = (2 * k_ev + 40).min(dim).min(opts.max_krylov.max(1));
+    let mut m = krylov_start(k_ev).min(dim).min(opts.max_krylov.max(1));
     let mut passes = 0usize;
     let ctx = ClassifyCtx {
         pencil: &pencil,

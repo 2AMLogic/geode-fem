@@ -37,10 +37,22 @@
 //! ([`PortMarks::mark_impedance`], issue #1898): the `β` estimate is the
 //! wrong proxy for `Z₀` (`ε_eff` is a ratio, so the strip-edge error cancels
 //! in it), so a channel is marked for its selected impedance's relative
-//! estimate against the port's impedance threshold, **where** the error
-//! lives ([`impedance_local_indicator`]), and **whom** as above. The two
-//! estimates mark independently and share one mark set, so a face is refined
-//! for whichever of them is over its threshold, and its feed is graded once.
+//! estimate against the port's impedance threshold, and **whom** as above.
+//! **Where** is the one piece the caller of `mark_impedance` supplies, and
+//! the built-in composition ([`PortMarks::mark_hybrid_face`]) refines an
+//! over-threshold channel on its mode's field indicator `η_T²`, like a mode
+//! over its `β` threshold — not on the impedance localisation
+//! ([`impedance_local_indicator`]). The signed per-triangle contributions
+//! of `Z_h − Z_{h/2}` largely cancel: on the microstrip fixture of
+//! `tests/adapt_loop.rs` their magnitudes sum to ten times the change they
+//! add up to on the coarse face, and to thirty times or more under the
+//! loop. A bulk set taken on them therefore refines wherever the conductor
+//! current *changes* between the levels rather than where its error is,
+//! and the estimate stalls near 3 %. On the field indicator the refinement
+//! stays at the conductor corners and the estimate is under its 1 %
+//! threshold in 14 levels. The two estimates mark independently and share
+//! one mark set, so a face is refined for whichever of them is over its
+//! threshold, and its feed is graded once.
 //!
 //! [`super::driver`] joins the marks to the volume marks of the level: a
 //! [`LevelSolver`](super::driver::LevelSolver) reports them through
@@ -65,7 +77,7 @@ use crate::analytic::port_mode_accuracy::{
     solve_refined,
 };
 use crate::analytic::port_modes::{
-    HybridPortError, HybridPortMode, HybridPortModeSet, HybridPortOpts,
+    HybridPortError, HybridPortMode, HybridPortModeSet, HybridPortOpts, krylov_start,
 };
 use crate::assembly::electrostatic::face_to_tet_map;
 use crate::driven::ports::{
@@ -295,9 +307,10 @@ pub enum ImpedanceStatus<'a> {
 pub struct ImpedanceMarkInput<'a> {
     /// The channel's line-impedance accuracy.
     pub status: ImpedanceStatus<'a>,
-    /// The per-triangle localisation `η_T` of the selected impedance's error,
-    /// in face-triangle order. Read only for a measured estimate above the
-    /// threshold.
+    /// Per-triangle indicator in face-triangle order that selects where an
+    /// over-threshold channel is refined: the caller's choice (the built-in
+    /// composition gives the channel's mode indicator, module docs). Read
+    /// only for a measured estimate above the threshold.
     pub eta_t: &'a [f64],
 }
 
@@ -317,8 +330,8 @@ pub enum ImpedanceMarking {
         estimate: f64,
     },
     /// The estimate exceeds the threshold. `tris` is the Dörfler bulk set of
-    /// the localisation in rank order (largest `η_T` first), empty when the
-    /// localisation is identically zero.
+    /// the indicator given for the channel in rank order (largest `η_T`
+    /// first), empty when it is identically zero.
     AboveThreshold {
         /// The estimate.
         estimate: f64,
@@ -364,9 +377,9 @@ pub enum PortMarkingError {
         /// Triangles of the face.
         n_tris: usize,
     },
-    /// The localisation of an over-threshold channel does not have one entry
+    /// The indicator of an over-threshold channel does not have one entry
     /// per face triangle.
-    #[error("channel {channel}: {n} localisation entries for {n_tris} face triangles")]
+    #[error("channel {channel}: {n} indicator entries for {n_tris} face triangles")]
     ImpedanceIndicatorLength {
         /// The offending channel, in the order given to
         /// [`PortMarks::mark_impedance`].
@@ -470,17 +483,17 @@ impl PortMarks {
     /// Apply this port's relative line-impedance threshold to the channels of
     /// its face, on the selected impedance's estimate (module docs).
     /// `owners` and `channels` are as for [`Self::mark_face`]; a channel's
-    /// localisation `η_T` is read only when its estimate is over the
-    /// threshold. The outcomes are appended to [`Self::impedances`] and the
-    /// owners of the marked triangles join [`Self::tets`], where they meet
-    /// the mode marks: each tet once, graded together by [`Self::graded`].
+    /// indicator `η_T` is read only when its estimate is over the threshold.
+    /// The outcomes are appended to [`Self::impedances`] and the owners of
+    /// the marked triangles join [`Self::tets`], where they meet the mode
+    /// marks: each tet once, graded together by [`Self::graded`].
     /// On an error nothing is marked.
     ///
     /// # Errors
     ///
     /// [`PortMarkingError::InvalidThreshold`] unless the threshold is finite and positive.
     /// [`PortMarkingError::ImpedanceIndicatorLength`] when an over-threshold
-    /// channel's localisation does not have one entry per face triangle.
+    /// channel's indicator does not have one entry per face triangle.
     pub fn mark_impedance(
         &mut self,
         owners: &PortFaceOwners,
@@ -522,15 +535,25 @@ impl PortMarks {
     ///   is handed to [`Self::mark_face`] against `accuracy.threshold` with
     ///   its [`mode_local_indicator`] energies;
     /// - **`Z₀`:** the selected impedance `accuracy.impedance` of every
-    ///   channel is estimated and located in one step
-    ///   ([`impedance_local_indicator`], at the conservative singular rate)
-    ///   and handed to [`Self::mark_impedance`] against
-    ///   `accuracy.impedance_threshold`.
+    ///   channel is estimated ([`impedance_local_indicator`], at the
+    ///   conservative singular rate) and handed to [`Self::mark_impedance`]
+    ///   against `accuracy.impedance_threshold`, with the **same** field
+    ///   indicator `η_T²` selecting its bulk set: the channel is refined
+    ///   where its mode's field is wrong, not where its signed impedance
+    ///   contributions cancel (module docs).
     ///
     /// No estimator is added: both are the sweep's (`hybrid_state` /
     /// `hybrid_z`). The outcomes are appended to [`Self::modes`] and
     /// [`Self::impedances`], and the owners of the marked triangles to
     /// [`Self::tets`].
+    ///
+    /// Each face attempts its evanescent window once, at the solver's
+    /// starting Krylov size ([`solve_window`]): the marking reads the
+    /// propagating modes and their counterparts, so a face whose window does
+    /// not converge there keeps its propagating modes instead of spending
+    /// the caller's whole budget on the window, level after level. A
+    /// propagating mode left without a counterpart by that is looked up once
+    /// more in the full window.
     ///
     /// Returns whether the face's discretisation error is **estimated**: the
     /// refined solve succeeded and every propagating mode of the face matched
@@ -569,7 +592,7 @@ impl PortMarks {
         let propagating = |m: &HybridPortMode| m.beta_sq > 0.0;
         let has_line = !port.conductors.is_empty();
         let refined = port.refine();
-        let Ok(set_h2) = solve_refined(&refined, k0, &face_opts) else {
+        let Ok(mut set_h2) = solve_window(&face_opts, |o| solve_refined(&refined, k0, o)) else {
             let no_estimate: Vec<ModeMarkInput<'_>> = coarse
                 .modes
                 .iter()
@@ -598,7 +621,17 @@ impl PortMarks {
             return Ok(false);
         };
         let modes: Vec<&HybridPortMode> = coarse.modes.iter().collect();
-        let matched = match_refined_modes(&refined, &modes, &set_h2);
+        let mut matched = match_refined_modes(&refined, &modes, &set_h2);
+        // A propagating mode without a counterpart in a set that carries no
+        // evanescent modes may have it there (a mode near cutoff): look once
+        // in the full window before reporting the estimate missing.
+        if set_h2.modes.len() == set_h2.n_propagating
+            && (0..coarse.n_propagating).any(|m| matched[m].is_none())
+            && let Ok(windowed) = solve_refined(&refined, k0, &face_opts)
+        {
+            set_h2 = windowed;
+            matched = match_refined_modes(&refined, &modes, &set_h2);
+        }
         let accuracy = mode_accuracy_from_matches(&modes, &set_h2, &matched, None);
         let mut eta: Vec<Vec<f64>> = Vec::with_capacity(modes.len());
         let mut localisation: Vec<Option<ImpedanceLocalisation>> = Vec::with_capacity(modes.len());
@@ -635,13 +668,12 @@ impl PortMarks {
         }
         self.mark_face(&owners, acc.threshold, &inputs)?;
         if let Some(threshold) = acc.impedance_threshold {
-            let empty: &[f64] = &[];
             let mut channels: Vec<ImpedanceMarkInput<'_>> = Vec::with_capacity(modes.len());
-            for ((mode, counterpart), loc) in modes.iter().zip(&matched).zip(&localisation) {
+            for (m, (mode, counterpart)) in modes.iter().zip(&matched).enumerate() {
                 let status = if !propagating(mode) || !has_line {
                     ImpedanceStatus::NotApplicable
                 } else {
-                    match (counterpart, loc) {
+                    match (counterpart, &localisation[m]) {
                         (Some(_), Some(l)) => ImpedanceStatus::Measured(&l.estimate),
                         (Some(_), None) => ImpedanceStatus::Unavailable(
                             "the channel's line impedance does not localise (no net conductor \
@@ -654,7 +686,7 @@ impl PortMarks {
                 };
                 channels.push(ImpedanceMarkInput {
                     status,
-                    eta_t: loc.as_ref().map_or(empty, |l| l.eta_t.as_slice()),
+                    eta_t: &eta[m],
                 });
             }
             self.mark_impedance(&owners, threshold, &channels)?;
@@ -703,23 +735,59 @@ impl PortMarks {
     }
 }
 
-/// Solve the hybrid modes of `port` at `k₀` with `opts`. A window the face
-/// cannot fill (a [`HybridPortError::Shortfall`]: fewer evanescent modes
-/// than asked, on a small or coarse face) is retried with the evanescent
-/// count the face certified; the marking needs the propagating modes and a
-/// counterpart to match, not a fixed window.
+/// Solve the hybrid modes of `port` at `k₀` with `opts`, its evanescent
+/// window attempted as [`solve_window`] does.
 fn solve_face(
     port: &HybridPortFace,
     k0: f64,
-    mut opts: HybridPortOpts,
+    opts: HybridPortOpts,
 ) -> Result<HybridPortModeSet, HybridPortError> {
-    match port.solve_modes(k0, &opts) {
+    solve_window(&opts, |opts| port.solve_modes(k0, opts))
+}
+
+/// Solve a marking face through `solve` with the evanescent window of `opts`
+/// attempted **once**, at the solver's starting Krylov size
+/// ([`krylov_start`]), and without the window when that does not certify
+/// it.
+///
+/// The marking reads a face's propagating modes and their refined
+/// counterparts; the evanescent modes beside them are only reported
+/// ([`ModeMarking::Evanescent`]). A small or coarse face that holds fewer
+/// evanescent modes than asked is solved again with the ones it certified
+/// (the whole pencil was searched, so that count is final). A face whose
+/// window merely does not converge at the start — a large one, or a graded
+/// one with cells of very different sizes — is solved for its propagating
+/// modes alone, in the caller's full `max_krylov`: on the loop's refined
+/// faces the window costs seconds per solve and level at the larger Krylov
+/// sizes, to be dropped anyway. Such a face then records its evanescent
+/// modes without an estimate. An error other than the shortfall is returned
+/// as it is, and `opts.n_evanescent == 0` is one solve.
+fn solve_window(
+    opts: &HybridPortOpts,
+    solve: impl Fn(&HybridPortOpts) -> Result<HybridPortModeSet, HybridPortError>,
+) -> Result<HybridPortModeSet, HybridPortError> {
+    let propagating = HybridPortOpts {
+        n_evanescent: 0,
+        ..*opts
+    };
+    if opts.n_evanescent == 0 {
+        return solve(&propagating);
+    }
+    let attempt = HybridPortOpts {
+        max_krylov: opts.max_krylov.min(krylov_start(opts.n_evanescent)),
+        ..*opts
+    };
+    match solve(&attempt) {
         Err(HybridPortError::Shortfall {
-            found_evanescent, ..
-        }) => {
-            opts.n_evanescent = found_evanescent;
-            port.solve_modes(k0, &opts)
-        }
+            found_evanescent,
+            krylov,
+            dim,
+            ..
+        }) if krylov >= dim => solve(&HybridPortOpts {
+            n_evanescent: found_evanescent,
+            ..*opts
+        }),
+        Err(HybridPortError::Shortfall { .. }) => solve(&propagating),
         other => other,
     }
 }
@@ -763,9 +831,8 @@ fn marked_tris<'a, M>(
     markings.iter().filter_map(tris).flatten().copied()
 }
 
-/// The outcome for one channel (module docs). The `Err` is the localisation
-/// length when an over-threshold channel's localisation does not fit the
-/// face.
+/// The outcome for one channel (module docs). The `Err` is the indicator
+/// length when an over-threshold channel's indicator does not fit the face.
 fn impedance_marking(
     channel: &ImpedanceMarkInput<'_>,
     threshold: f64,
@@ -1086,7 +1153,7 @@ mod tests {
         ImpedanceEstimate::new(c64::new(z, 0.0), c64::new(z_refined, 0.0), None)
     }
 
-    /// The estimate of `e` as the marking reads it, with localisation `eta_t`.
+    /// The estimate of `e` as the marking reads it, with indicator `eta_t`.
     fn measured<'a>(e: &'a ImpedanceEstimate, eta_t: &'a [f64]) -> ImpedanceMarkInput<'a> {
         ImpedanceMarkInput {
             status: ImpedanceStatus::Measured(e),
@@ -1099,7 +1166,7 @@ mod tests {
     /// are tets 0 and 1. Together with the mode marks of triangle 0 (tet 0)
     /// every tet is still listed once, and each kind keeps its own outcomes.
     #[test]
-    fn over_threshold_impedance_marks_the_owners_of_its_localisation() {
+    fn over_threshold_impedance_marks_the_owners_of_its_indicator() {
         let e = impedance(52.5, 50.0);
         assert!((e.estimate - 0.1).abs() < 1e-12, "estimate {}", e.estimate);
         let mut marks = PortMarks::new(0.5).unwrap();
@@ -1194,10 +1261,10 @@ mod tests {
         assert_eq!(marks.tets, [0]);
     }
 
-    /// A misfit localisation leaves the marks untouched and names the
-    /// channel, and the threshold is checked like the mode's.
+    /// A misfit indicator leaves the marks untouched and names the channel,
+    /// and the threshold is checked like the mode's.
     #[test]
-    fn a_misfit_impedance_localisation_leaves_the_marks_untouched() {
+    fn a_misfit_impedance_indicator_leaves_the_marks_untouched() {
         let mut marks = PortMarks::new(0.5).unwrap();
         let err = marks
             .mark_impedance(
@@ -1347,5 +1414,109 @@ mod tests {
             ),
             "{err}"
         );
+    }
+
+    /// A solved face: `n` propagating modes, nothing else.
+    fn solved(n_propagating: usize) -> HybridPortModeSet {
+        HybridPortModeSet {
+            modes: Vec::new(),
+            n_propagating,
+            complex_pairs: Vec::new(),
+            diagnostics: Default::default(),
+        }
+    }
+
+    /// `solve_window` on a scripted solve: what it returns (the propagating
+    /// count, or the error) and the `(n_evanescent, max_krylov)` of every
+    /// call it made.
+    fn window(
+        max_krylov: usize,
+        n_evanescent: usize,
+        script: Vec<Result<usize, HybridPortError>>,
+    ) -> (Result<usize, HybridPortError>, Vec<(usize, usize)>) {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let mut script = script;
+        script.reverse();
+        let script = std::cell::RefCell::new(script);
+        let opts = HybridPortOpts {
+            n_evanescent,
+            max_krylov,
+            ..Default::default()
+        };
+        let out = solve_window(&opts, |o| {
+            calls.borrow_mut().push((o.n_evanescent, o.max_krylov));
+            script
+                .borrow_mut()
+                .pop()
+                .unwrap_or_else(|| panic!("one more solve than the script has"))
+                .map(solved)
+        });
+        (out.map(|s| s.n_propagating), calls.into_inner())
+    }
+
+    /// The solver's shortfall with the certified counts of a scripted face.
+    fn shortfall(found_evanescent: usize, krylov: usize, dim: usize) -> HybridPortError {
+        HybridPortError::Shortfall {
+            requested_evanescent: 2,
+            found_evanescent,
+            n_propagating: 1,
+            coverage_radius: 0.0,
+            krylov,
+            dim,
+        }
+    }
+
+    /// A window that certifies at the solver's start is one solve, with the
+    /// window and no more than that size (or the caller's smaller cap); a
+    /// face without a window is one solve in the caller's budget; an error
+    /// that is not a shortfall is returned after that one attempt.
+    #[test]
+    fn a_window_certified_at_the_start_is_one_solve() {
+        for (calls, max_krylov, n_evanescent, n_propagating) in [
+            (vec![(2, 44)], 600, 2, 1),
+            (vec![(2, 24)], 24, 2, 1),
+            (vec![(0, 600)], 600, 0, 3),
+        ] {
+            let (out, made) = window(max_krylov, n_evanescent, vec![Ok(n_propagating)]);
+            assert_eq!(out.ok(), Some(n_propagating));
+            assert_eq!(made, calls);
+        }
+        let (out, made) = window(
+            600,
+            2,
+            vec![Err(HybridPortError::ComplexPair {
+                beta_sq_re: -1.0,
+                beta_sq_im: 1e-3,
+                n_propagating: 1,
+                real_evanescent_before: 0,
+            })],
+        );
+        assert!(matches!(out, Err(HybridPortError::ComplexPair { .. })));
+        assert_eq!(made, vec![(2, 44)]);
+    }
+
+    /// A window that does not certify at the start is dropped: the face is
+    /// solved for its propagating modes in the caller's budget. A face that
+    /// holds fewer evanescent modes than asked (the whole pencil was
+    /// searched) is solved again with the ones it has, and its own shortfall
+    /// is returned.
+    #[test]
+    fn a_window_not_certified_at_the_start_is_dropped_and_a_small_face_keeps_what_it_has() {
+        let (out, made) = window(600, 2, vec![Err(shortfall(0, 44, 10_000)), Ok(1)]);
+        assert_eq!(out.ok(), Some(1));
+        assert_eq!(made, vec![(2, 44), (0, 600)]);
+        let (out, made) = window(600, 2, vec![Err(shortfall(1, 40, 40)), Ok(2)]);
+        assert_eq!(out.ok(), Some(2));
+        assert_eq!(made, vec![(2, 44), (1, 600)]);
+        let (out, made) = window(
+            600,
+            2,
+            vec![Err(shortfall(1, 40, 40)), Err(shortfall(0, 80, 40))],
+        );
+        assert!(matches!(
+            out,
+            Err(HybridPortError::Shortfall { krylov: 80, .. })
+        ));
+        assert_eq!(made, vec![(2, 44), (1, 600)]);
     }
 }
