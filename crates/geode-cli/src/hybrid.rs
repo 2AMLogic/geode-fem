@@ -389,15 +389,15 @@ fn auto_refined_message(p: &Problem, w: &PortWarning) -> Option<String> {
     let (h0, modes0) = (*p.adaptive_port_h0.get(w.port)?)?;
     let face = &p.wave_ports.get(w.port)?.hybrid.as_ref()?.face;
     let h = face.mesh_size();
-    // The loop refined this port only when its face gained cells (the
-    // largest edge alone can stay put while the marked cells bisect).
+    // The loop refined this port only when its face gained free interior
+    // edges (`max_modes`; the largest edge alone can stay put while the
+    // marked cells bisect).
     if face.max_modes() <= modes0 {
         return None;
     }
     Some(format!(
-        "hybrid wave port {} channel {channel}: auto-refined port {} from h={h0:.4e} to \
+        "hybrid wave port {} channel {channel}: auto-refined port face from h={h0:.4e} to \
          h={h:.4e}; final {what} estimate {:.3} % at ω = {omega} still exceeds {:.3} %",
-        w.port,
         w.port,
         100.0 * estimate,
         100.0 * threshold,
