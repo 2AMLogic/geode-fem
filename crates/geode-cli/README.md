@@ -6,10 +6,11 @@ one JSON report comes out on stdout (or `-o <path>`).
 
 ```sh
 cargo install --locked --path crates/geode-cli      # or: cargo build --release -p geode-cli
-geode --version                                     # geode 0.3.0 (<git-sha>[-dirty])
+geode --version                                     # geode 0.9.0 (<git-sha>[-dirty])
 geode check  spec.json                              # validate + DOF counts, no solve
 geode driven spec.json -o report.json               # frequency sweep → Z / Y / S, L / R / Q
 geode driven spec.toml --threads 8 --backend ndarray
+geode optimize opt_spec.json -o opt_report.json     # adjoint L-BFGS-B / MMA inverse-design loop
 geode eigen  cavity.json -o modes.json              # PEC-cavity modes → f (and Q if lossy / open)
 geode extract inductor.json -o l0.json              # sweep → L / R / Q, f→0 L₀, SRF
 geode capacitance caps.json -o c.json               # static Maxwell capacitance matrix (F)
@@ -42,6 +43,7 @@ one worked example per analysis, with the output to expect.
 |---|---|
 | `check`   | live — parse + validate spec, load mesh, resolve every named physical group, report DOF counts and an order-of-magnitude memory / cost estimate (#703); never solves |
 | `driven`  | live — lumped-port (or wave-port, #683, or mixed lumped + wave-port, #759) frequency sweep with PEC / Leontovich (optionally rough, #758) / Silver-Müller BCs and matched box-UPML absorbing regions (#683), direct LU or COCG; optional Touchstone 2.0 `.sNp` (#703); opt-in adaptive (reduced-order-model) sweep, parallel frequency points and JSONL progress (#708, see [Adaptive sweep](#adaptive-sweep-parallel-frequencies-and-progress-issue-708)) |
+| `optimize` | live (#1261) — discrete shape and material adjoint design loop (`L-BFGS-B` unconstrained, `MMA` with inequality constraints) over a driven `sensitivity` spec with per-tet mesh-quality volume guard, optional multi-rung `remesh`, passivity tripwire, checkpoint/resume and final FD verification (see [Design optimization](#design-optimization-geode-optimize-issue-1261)) |
 | `eigen`   | live (#681) — PEC-cavity eigenmodes near a shift frequency, sparse shift-invert Lanczos; lossless (`Q` is `null`), or lossy / open (#706: complex `eps_r` and / or box-UPML `absorbing_regions` → complex `k₀`, finite `Q`) |
 | `extract` | live (#682) — the `driven` sweep post-processed per port into L / R / Q, the quasi-static `L₀` (f → 0 Richardson extrapolation, with a consistency error estimate and an optional convergence gate) and the SRF |
 | `capacitance` | live (#705) — static **Maxwell capacitance matrix** (farads) between named conductor surfaces, from one electrostatic solve per terminal (P1 scalar, direct LU); non-driven conductors are **grounded**, never floating (see [Capacitance](#static-capacitance-geode-capacitance-issue-705)); optional SPICE `.subckt` (#715) |
@@ -59,7 +61,7 @@ backend with `faer-parallel`, no GPU and no `arpack`, so the binary has no
 native runtime dependencies beyond the platform C library.
 
 **Prebuilt binaries** (issue #709). Each published
-[GitHub Release](https://github.com/rjwalters/geode-fem/releases) carries
+[GitHub Release](https://github.com/2AMLogic/geode-fem/releases) carries
 `geode-<version>-<target>.tar.gz` (the `geode` binary + `LICENSE` + this
 README) and a matching `.sha256`, built by `.github/workflows/release.yml` (releases that predate the
 workflow have assets only if backfilled via its `workflow_dispatch`
@@ -72,9 +74,9 @@ trigger with `upload: true`):
 | `aarch64-apple-darwin`      | `macos-15`         | macOS 11+ on Apple silicon |
 
 ```sh
-V=0.6.0; T=x86_64-unknown-linux-gnu   # pick your target
-curl -LO https://github.com/rjwalters/geode-fem/releases/download/v$V/geode-$V-$T.tar.gz
-curl -LO https://github.com/rjwalters/geode-fem/releases/download/v$V/geode-$V-$T.tar.gz.sha256
+V=0.9.0; T=x86_64-unknown-linux-gnu   # pick your target
+curl -LO https://github.com/2AMLogic/geode-fem/releases/download/v$V/geode-$V-$T.tar.gz
+curl -LO https://github.com/2AMLogic/geode-fem/releases/download/v$V/geode-$V-$T.tar.gz.sha256
 sha256sum -c geode-$V-$T.tar.gz.sha256          # macOS: shasum -a 256 -c …
 tar -xzf geode-$V-$T.tar.gz && install geode-$V-$T/geode ~/.local/bin/
 geode --version                                 # geode <version> (<tag's commit sha>)
@@ -89,7 +91,7 @@ may quarantine a browser-downloaded binary (`xattr -d com.apple.quarantine geode
 `rust-version`), pinned to a release tag:
 
 ```sh
-cargo install --locked --git https://github.com/rjwalters/geode-fem --rev v0.6.0 geode-cli
+cargo install --locked --git https://github.com/2AMLogic/geode-fem --tag v0.9.0 geode-cli
 ```
 
 **Container** with Gmsh preinstalled: build
@@ -871,7 +873,7 @@ treated as vacuum:
   a dispersive fill is checked at every swept frequency, so one that
   crosses zero inside the sweep is rejected too). Such a guide has no
   propagating mode and no real cutoff
-  ([#781](https://github.com/rjwalters/geode-fem/issues/781)).
+  ([#781](https://github.com/2AMLogic/geode-fem/issues/781)).
 
 ### Hybrid wave ports: microstrip, stripline, inhomogeneous faces (issue #807)
 

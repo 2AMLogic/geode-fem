@@ -321,3 +321,6 @@ vendor/*/Cargo.lock
 !benchmarks/patch_antenna_conformal/recentre/palace/sm57_p3/*.log
 !benchmarks/transmon_diffopt/c_sigma_bracket_grounded_box_attempt1.log
 !reference/fixtures/transmon_palace/results_p1_target2/target2_L1/*.log
+
+# Generated static bundle for https://geode.2amlogic.com/ (rebuild via `python3 site/build.py`)
+/site/public/

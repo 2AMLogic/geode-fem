@@ -1,45 +1,50 @@
 # GEODE-FEM
 
-**GPU-accelerated Electromagnetic Open Differentiable Engine — FEM/DG**
+**Differentiable 3D Finite-Element Maxwell Solver & Inverse-Design CLI in Rust**
 
-> Status: driven + eigenmode FEM with multi-mode wave ports landed. End-to-end
-> stack (mesh I/O → P1 + Nédélec kernels → autodiff-preserving sparse `[nnz]`
-> assembly → direct LU and Krylov COCG + ILU(0) solvers → PEC / Silver-Müller /
-> matched UPML / Leontovich / lumped + multi-mode wave ports → S-parameter and
-> NTFF extraction) is on `main`, validated across five benchmarks: Mie sphere
-> (eigenmode + driven scattering), patch antenna (S11 / bandwidth / NTFF /
-> efficiency), spiral inductor (L/Q), and the SLCFET 3HP capstone. See
-> **Highlights** below.
+Interactive workbench & validation ledger: **[https://geode.2amlogic.com](https://geode.2amlogic.com)** · CLI reference: **[`crates/geode-cli/README.md`](crates/geode-cli/README.md)** · Cookbook: **[`crates/geode-cli/examples/`](crates/geode-cli/examples/README.md)**
 
-GEODE-FEM is a [Burn](https://burn.dev)-based Rust implementation of a high-order
-finite-element / discontinuous-Galerkin electromagnetic solver. It targets the
-same use cases as [AWS Labs Palace](https://awslabs.github.io/palace/stable/) —
-eigenmode analysis, frequency-domain driven simulation, time-domain — but built
-natively on a differentiable tensor IR with GPU acceleration as a first-class
-concern.
+`geode-fem` solves 3D frequency-domain driven, eigenmode, quasi-static (`C`/`L`/EQS) and Joule self-heating electromagnetic problems on conforming de Rham `P1`/`P2` scalar and Whitney/Nédélec $H(\mathrm{curl})$ (`p = 1, 2`) finite elements. Built in pure Rust on [Burn](https://burn.dev) and [`faer`](https://github.com/rjwalters/faier) sparse LU / Krylov `COCG`+`AMS`, its discrete shape and material adjoint reuses one factorization per frequency for an extra transpose back-solve (~`1.32×` forward cost for 38 shape derivatives) and drives `L-BFGS-B` / `MMA` inverse design directly from `geode optimize`.
+
+## Quickstart (`geode` CLI)
+
+```sh
+# Install from tag v0.9.0 (or build from checkout: cargo build --release -p geode-cli)
+cargo install --locked --git https://github.com/2AMLogic/geode-fem --tag v0.9.0 geode-cli
+
+# Validate a JSON/TOML problem spec + Gmsh mesh and inspect DOF/memory estimates (no solve)
+geode check crates/geode-cli/examples/driven/spiral_inductor.json
+
+# Frequency-domain driven sweep → JSON report + Touchstone 2.0 S-parameters
+geode driven crates/geode-cli/examples/driven/spiral_inductor.json \
+  --touchstone spiral.s1p -o driven_report.json
+
+# Cavity eigenmodes, quasi-static L₀ extraction, and C/L SPICE subcircuits
+geode eigen       crates/geode-cli/examples/eigen/sphere_cavity.json -o modes.json
+geode extract     crates/geode-cli/examples/extract/slcfet_spiral.json -o l0.json
+geode capacitance crates/geode-cli/examples/capacitance/coax.json --spice coax_c.sp
+
+# Verify exact adjoint sensitivities against finite differences, or run inverse design (on main)
+geode driven   crates/geode-cli/examples/sensitivity/microstrip_strip_width.json --check-gradient
+geode optimize design_opt.json -o opt_report.json --outdir opt_run/
+```
 
 ## Why
 
-Palace is a state-of-the-art open-source FEM EM solver, but its C++/MFEM-based
-implementation predates the era of tensor IRs with differentiable, multi-backend
-GPU compilers. Expressing the same operators on top of
-[Burn](https://github.com/tracel-ai/burn) unlocks:
+[AWS Labs Palace](https://awslabs.github.io/palace/stable/) is a reference open-source C++/MFEM finite-element EM solver, and `geode-fem` cross-validates directly against it (`0.00005%` qubit mode parity and `0.032%` worst-case cavity parity on a 133k-DOF superconducting transmon; see **[geode.2amlogic.com](https://geode.2amlogic.com)**). Writing conforming de Rham finite-element operators and discrete shape/material adjoints from scratch in Rust on [Burn](https://github.com/tracel-ai/burn) gives:
 
-- **Hardware portability** without per-backend kernels: CUDA, ROCm, Metal,
-  Vulkan, WebGPU
-- **Differentiable physics** for inverse design and topology optimization
-- **Kernel fusion** across FEM stencils via Burn's JIT compiler
-- **Rust** end-to-end: solver, geometry, mesh, I/O — no Python boundary
+- **Discrete shape & material adjoints** (`∂S`, `∂Z₀`, `∂ε_eff`, `∂f`, `∂Q`, `∂C`, `∂L`) reusing each forward factorization for gradient-driven inverse design (`geode optimize`)
+- **Agent-native headless CLI** (`geode`): strict JSON Schema (draft 2020-12) specs in, versioned JSON reports, Touchstone `.sNp`, SPICE `.subckt` and ParaView `.vtu` fields out
+- **Hardware portability** across `ndarray` (`f64` CPU default), `wgpu`, `cuda` and `metal` backends with zero Fortran/BLAS runtime dependencies
+- **End-to-end Rust** from 2D layout extrusion (`geode mesh`) through $H(\mathrm{curl})$ assembly, direct/AMS solvers and `L-BFGS-B`/`MMA` optimization
 
 ## Project family
 
-GEODE-FEM is one of three complementary projects:
-
 | Project | Role | Discretization | Status |
 |---|---|---|---|
-| [crutcher/palace_whiteroom](https://github.com/crutcher/palace_whiteroom) | Clean-room dissection of Palace into a layered specification (L1–L4) | FEM/DG (target) | Active analysis |
-| [rjwalters/geode-fem](https://github.com/rjwalters/geode-fem) | Burn-based realization of the whiteroom L4 specification | FEM/DG | Driven + eigenmode; 5-benchmark suite; multi-mode wave ports |
-| [rjwalters/strata-fdtd](https://github.com/rjwalters/strata-fdtd) | FDTD time-domain solver (acoustic today, EM in progress) | FDTD | Active |
+| [crutcher/palace_whiteroom](https://github.com/crutcher/palace_whiteroom) | Clean-room dissection of Palace into a layered specification (L1–L4) | Conforming FEM | Active analysis |
+| [2AMLogic/geode-fem](https://github.com/2AMLogic/geode-fem) | Differentiable 3D Maxwell solver & `geode` inverse-design CLI | Conforming `P1`/`P2` + Nédélec $H(\mathrm{curl})$ FEM | Driven, eigen, `C`/`L`/EQS, thermal & `geode optimize` on `main` |
+| [rjwalters/strata-fdtd](https://github.com/rjwalters/strata-fdtd) | Time-domain structured-grid solver (acoustic today, EM in progress) | FDTD | Active |
 
 Strata and GEODE-FEM are sister codebases that use **different discretizations**
 for **overlapping physics**. Mie resonances are the canonical cross-check
@@ -57,7 +62,7 @@ benchmark — analytical Mie series ↔ strata FDTD ↔ GEODE-FEM eigenmode.
 | **Wave ports** | Multi-mode wave-port BC with rank-N SMW augmentation and block S-matrix (A1+B1+C1+C2, #254/#255/#256/#257). 2D transverse modal eigensolver (#240, generalized to non-rectangular cross-sections in #265), bi-modal straight-section and height-step mode-matching cross-checks. |
 | **Iterative solver** | Krylov COCG with Jacobi (#238), ILU(0) (#267) and AMS (#744) preconditioners, wired through `driven_frequency_sweep` and `solve_wave_port_sweep` (#264). AMS is the default of the assembled iterative driven solve wherever it is supported, with a warned fallback to Jacobi at p=2, on the matrix-free path and with matched-UPML absorbing regions, and in the CLI also for `Re ε_r ≤ 0` materials and floating PEC conductors (#930; for UPML, `direct` is the robust choice; evidence in [`benchmarks/gpu_driven_scaling/README.md`](benchmarks/gpu_driven_scaling/README.md)). Sparse `[nnz]` Nédélec assembly (#218) lifted the prior 46k-edge dense-scatter cap. ILU(0) cuts iterations 2.4× on the σ-damped stress fixture vs Jacobi. |
 | **Math correctness** | M_{ij} = ∫ N_i · N_j ε(x) dV is **complex-symmetric** (M^T = M), not Hermitian (M^H ≠ M) — the Mie inner product is bilinear, not sesquilinear. Caught during PR #55, validated by empirical check (`Im(v^H M v) ≈ −58`) and by-hand derivation. ILU(0) for COCG preserves the bilinear form (#267). |
-| **Validated chain** | 200+ PRs merged. Scalar Helmholtz cube modes, batched P1 + Nédélec local kernels with autodiff through assembly, dense (shift-invert: dense LU plus faer's standard Schur QR) and sparse (shift-and-invert Lanczos, complex-symmetric variant for the Mie pencil) eigensolvers, ARPACK fallback driver (`--features arpack`), all four absorbing-BC families above, Palace 3D oracle slots for patch (#239) and spiral (#266). |
+| **Validated chain** | 1,960+ PRs merged. Scalar Helmholtz cube modes, batched `P1`/`P2` + Nédélec (`p = 1, 2`) local kernels, discrete shape and material adjoints, dense (shift-invert: dense LU plus faer's standard Schur QR) and sparse (shift-and-invert Lanczos, real and complex-symmetric variants) eigensolvers, ARPACK fallback driver (`--features arpack`), all four absorbing-BC families above, and AWS Palace 3D cross-checks across transmon (#492/#1092), conformal patch (#1130) and spiral (#266). |
 
 ## Papers
 
@@ -161,11 +166,12 @@ The full roadmap, with epics, sequencing and non-goals, is in **[`docs/ROADMAP.m
 - **v0.4–v0.7 (released):** the `geode` CLI for EDA flows: `check` / `driven` / `eigen` / `extract`, Touchstone, `geode mesh`, C/L + SPICE, lossy eigen, sensitivities, and the adaptive sweep.
 - **v0.8.0 (released 2026-10-04):** physics breadth (Epic #756): dispersive, anisotropic and rough materials; mixed, filled and walled wave ports; and hybrid microstrip/stripline ports (Epic #778).
 - **v0.9.0 (released 2026-10-26):** the library side of the four roadmap epics: p=2 driven, eigen and geometric wave ports; N-port ∂S, including designs that move hybrid port faces; CLI N-port sensitivities with shape parameters; the `geode-optimize` crate; the H(curl) error estimator and the adaptive loop; periodic, Bloch and Floquet unit cells.
-- **v0.10.0 (in progress):** the epics' CLI and remaining phases:
-  - p=2 accuracy in the CLI (#836);
-  - `geode optimize` and the remaining differentiable-EDA phases (#841);
-  - adaptive meshing in the CLI (#835);
-  - periodic/Floquet in the CLI (#837).
+- **Shipped on `main` since v0.9.0 (toward v0.10.0):**
+  - `geode optimize` gradient-driven `L-BFGS-B` / `MMA` design loop with mesh-quality guard, multi-rung `remesh` and checkpoint/resume (#841, #1261);
+  - `p = 2` sensitivities and CLI `element_order` (#836, #1264, #1265);
+  - `adaptive_mesh` goal-oriented DWR loop in the CLI (#835, #1266);
+  - periodic / Bloch bands, Floquet ports and `geode mesh --periodic` in the CLI (#837, #1263, #1521, #1530);
+  - electro-quasi-static (`geode eqs`, #1494) and steady thermal / Joule `self-heating` (#1804) CLI subcommands.
 
   Per-epic status is in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
@@ -223,7 +229,7 @@ pinned to a release **tag** (not a branch):
 
 ```toml
 [dependencies]
-geode-core = { git = "https://github.com/rjwalters/geode-fem", tag = "v0.9.0" }
+geode-core = { git = "https://github.com/2AMLogic/geode-fem", tag = "v0.9.0" }
 ```
 
 Pin a commit (`rev = "<sha>"`) only to pick up unreleased work.
@@ -319,8 +325,9 @@ crates/
                      # for the GEODE-FEM example binaries
   geode-cli/         # the `geode` binary: headless JSON/TOML problem spec
                      # in, versioned JSON report out (check / driven /
-                     # eigen / extract / capacitance / inductance / mesh /
-                     # schema); reference in crates/geode-cli/README.md
+                     # optimize / eigen / extract / capacitance / inductance /
+                     # eqs / thermal / self-heating / mesh / schema);
+                     # reference in crates/geode-cli/README.md
   geode-optimize/    # pure-Rust, physics-independent L-BFGS-B + MMA/GCMMA
                      # optimizer core for the design loop (Epic #841, #873)
   geode-validation/  # cross-backend reference tests (NumPy / JAX / Julia /
