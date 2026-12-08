@@ -5,6 +5,11 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ## Entries
 
+### 2026-12-08
+
+- **PR #1962**: feat: hand hybrid wave ports and the z0 goal to the adaptive loop
+- **PR #1963**: feat(cli): adaptive_mesh port_grading_depth key and auto-refined port warnings
+
 ### 2026-12-07
 
 - **PR #1960**: feat: report hybrid-port accuracy marks from the driven adaptive loop
