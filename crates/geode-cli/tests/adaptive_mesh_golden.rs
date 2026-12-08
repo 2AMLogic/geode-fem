@@ -978,12 +978,81 @@ fn adaptive_mesh_misuse_is_invalid_spec() {
     v["adaptive_mesh"]["adapt_frequencies"] = json!({"unit": "ghz", "values": [4.0]});
     let m = invalid_spec(&run("eigen", &write_spec(&dir, "e.json", &v)));
     assert!(m.contains("adapt_frequencies"), "{m}");
+    // The grading depth of a hybrid port's marks (issue #1964): rejected
+    // by every subcommand that validates the spec, mesh never read.
+    let mut v = eigen_spec(&bogus, Some(base()));
+    v["adaptive_mesh"]["port_grading_depth"] = json!(4);
+    for cmd in ["eigen", "check"] {
+        let m = invalid_spec(&run(cmd, &write_spec(&dir, "e.json", &v)));
+        assert!(
+            m.contains("adaptive_mesh.port_grading_depth") && m.contains("`driven`"),
+            "{cmd}: {m}"
+        );
+    }
 
     // Unsupported features are rejected rather than silently ignored.
     let mut v = driven_spec(&mesh, Some(base()));
     v["absorbing_regions"] = json!([{"physical_group": "air", "thickness": 1.0, "sigma_0": 1.0}]);
     let m = invalid_spec(&run("driven", &write_spec(&dir, "u.json", &v)));
     assert!(m.contains("absorbing_regions"), "{m}");
+}
+
+/// `adaptive_mesh.port_grading_depth` off its documented scope (issue
+/// #1964). The analysis half of "read only by a `driven` spec with a
+/// hybrid `wave_ports` entry" is enforced like `adapt_frequencies` (a
+/// non-zero depth on an `eigen` spec is `invalid_spec`, in
+/// `adaptive_mesh_misuse_is_invalid_spec`) and `0` is still accepted on
+/// an `eigen` spec. The hybrid-port half is not checked before the mesh is read
+/// (a port's route is known once the mesh is), so on a `driven` spec
+/// without a hybrid port a non-zero depth validates and has no effect:
+/// the loop grades port marks only and this spec has none, so its
+/// refinement history is that of the same spec without the key.
+#[test]
+fn port_grading_depth_is_inert_without_a_hybrid_port() {
+    let dir = Scratch::new("geode-adaptive-", "grading-scope");
+    let mesh = write_box(&dir);
+
+    let mut e = eigen_spec(&mesh, Some(json!({"target_error": 0.1})));
+    e["adaptive_mesh"]["port_grading_depth"] = json!(0);
+    let v = ok_report(&run("check", &write_spec(&dir, "e.json", &e)));
+    assert_eq!(v["kind"], "check");
+
+    let base = json!({"target_error": 0.01, "max_iterations": 2});
+    let history = |depth: Option<u64>| {
+        let mut a = base.clone();
+        if let Some(d) = depth {
+            a["port_grading_depth"] = json!(d);
+        }
+        let spec = write_spec(&dir, "d.json", &driven_spec(&mesh, Some(a)));
+        ok_report(&run("driven", &spec))["adaptive_mesh"].clone()
+    };
+    let (plain, graded) = (history(None), history(Some(4)));
+    assert_eq!(plain["stop_reason"], "max_iterations", "{plain:#}");
+    let levels = plain["history"].as_array().unwrap().as_slice();
+    let graded_levels = graded["history"].as_array().unwrap().as_slice();
+    assert_eq!(levels.len(), 2, "{plain:#}");
+    assert_eq!(graded_levels.len(), levels.len(), "{graded:#}");
+    for (p, g) in levels.iter().zip(graded_levels) {
+        // The mesh, the marking and the mesh quality: exact. The solves'
+        // floats: to round-off. Only `wall_s`, a timing, may differ.
+        for k in [
+            "level",
+            "n_tets",
+            "n_dofs",
+            "marked_fraction",
+            "min_dihedral_deg",
+            "pre_asymptotic",
+        ] {
+            assert_eq!(g[k], p[k], "{k}: {g:#}");
+        }
+        for k in ["estimate", "goal_value"] {
+            let (x, y) = (f64_at(&p[k]), f64_at(&g[k]));
+            assert!(
+                (x - y).abs() <= 1e-12 * x.abs().max(y.abs()),
+                "{k}: {x:e} vs {y:e}"
+            );
+        }
+    }
 }
 
 /// Golden 4: `geode check` never solves or refines; it reports the

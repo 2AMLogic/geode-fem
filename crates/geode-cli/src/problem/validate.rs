@@ -124,6 +124,13 @@ pub(super) fn validate_adaptive_mesh(
              adapts to its modes)",
         ));
     }
+    if a.port_grading_depth != 0 && analysis != Analysis::Driven {
+        return Err(invalid(
+            "adaptive_mesh.port_grading_depth applies to `driven` specs only (it grades the \
+             tets marked behind a hybrid wave port's face, and only a `driven` spec marks \
+             them)",
+        ));
+    }
     if let Some(f) = &a.adapt_frequencies {
         f.expand().map_err(invalid)?;
     }

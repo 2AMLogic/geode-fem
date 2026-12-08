@@ -291,7 +291,7 @@
           "type": "integer"
         },
         "port_grading_depth": {
-          "description": "Layers of face adjacency by which the tets marked behind a hybrid\nport's face are graded along the feed (Epic #835 Phase 5; default\n`0`: the tets on the marked face triangles only). Read only by a\n`driven` spec with a hybrid `wave_ports` entry; `0` keeps every\nexisting spec's behaviour.",
+          "description": "Layers of face adjacency by which the tets marked behind a hybrid\nport's face are graded along the feed (Epic #835 Phase 5; default\n`0`: the tets on the marked face triangles only). `driven` specs\nonly: a non-zero depth on an `eigen` spec is rejected, and on a\n`driven` spec without a hybrid `wave_ports` entry it has no effect\n(not checked: a port's route is known only once the mesh is read).\n`0` keeps every existing spec's behaviour.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
