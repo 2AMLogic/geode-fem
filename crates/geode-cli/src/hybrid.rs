@@ -351,6 +351,59 @@ fn warning_kind(k: &PortWarningKind) -> &'static str {
     }
 }
 
+/// The "auto-refined" wording of a port-accuracy warning (Epic #835 Phase 5,
+/// issue #1898), for a problem an `adaptive_mesh` run built: the loop already
+/// refined the port face, so the advice "refine the port face to h ≤ …" is
+/// replaced by what it did, from the port face of the spec's own mesh
+/// (`Problem::adaptive_port_h0`, the loop's level 0) to the face of the final
+/// mesh the sweep ran on, and the estimate that remains there. `None` (the
+/// core text stands) for any other warning, for a run without `adaptive_mesh`
+/// (so its text stays byte-identical), and for a port the loop did not
+/// refine.
+fn auto_refined_message(p: &Problem, w: &PortWarning) -> Option<String> {
+    let (what, channel, omega, estimate, threshold) = match &w.kind {
+        PortWarningKind::AccuracyAboveThreshold {
+            channel,
+            omega,
+            estimate,
+            threshold,
+            ..
+        } => ("β", channel, omega, estimate, threshold),
+        PortWarningKind::AttenuationAccuracyAboveThreshold {
+            channel,
+            omega,
+            estimate,
+            threshold,
+            ..
+        } => ("attenuation (α)", channel, omega, estimate, threshold),
+        PortWarningKind::ImpedanceAccuracyAboveThreshold {
+            channel,
+            omega,
+            estimate,
+            threshold,
+            ..
+        } => ("Z_PI", channel, omega, estimate, threshold),
+        _ => return None,
+    };
+    p.spec.adaptive_mesh.as_ref()?;
+    let (h0, modes0) = (*p.adaptive_port_h0.get(w.port)?)?;
+    let face = &p.wave_ports.get(w.port)?.hybrid.as_ref()?.face;
+    let h = face.mesh_size();
+    // The loop refined this port only when its face gained free interior
+    // edges (`max_modes`; the largest edge alone can stay put while the
+    // marked cells bisect).
+    if face.max_modes() <= modes0 {
+        return None;
+    }
+    Some(format!(
+        "hybrid wave port {} channel {channel}: auto-refined port face from h={h0:.4e} to \
+         h={h:.4e}; final {what} estimate {:.3} % at ω = {omega} still exceeds {:.3} %",
+        w.port,
+        100.0 * estimate,
+        100.0 * threshold,
+    ))
+}
+
 /// Report-level warnings of a hybrid sweep (or face sweep) — the clamped
 /// termination notes of the hybrid ports in `ports` (wave-port indices),
 /// then the core warnings — each also printed on stderr. Core messages
@@ -377,11 +430,12 @@ pub fn warnings(p: &Problem, ports: &[usize], core: &[PortWarning]) -> Vec<Warni
         }
     }
     for w in core {
+        let message = auto_refined_message(p, w).unwrap_or_else(|| w.message.clone());
         out.push(WarningResult {
             kind: warning_kind(&w.kind),
             wave_port: Some(w.port),
             physical_group: p.wave_ports.get(w.port).map(|d| d.surface.name.clone()),
-            message: format!("{} (ω = k₀ in rad per mesh length unit)", w.message),
+            message: format!("{message} (ω = k₀ in rad per mesh length unit)"),
         });
     }
     for w in &out {

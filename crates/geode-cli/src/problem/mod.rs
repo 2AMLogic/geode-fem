@@ -874,6 +874,11 @@ pub struct Problem {
     /// `tagged.mesh.tets`, set only by an `adaptive_mesh` driven run
     /// (issue #1267); exported as the `eta` cell array of the field `.vtu`.
     pub adaptive_eta: Option<Vec<f64>>,
+    /// Per wave port, the mesh size and `max_modes` of its hybrid face on
+    /// the spec's own (pre-adaptation) mesh; empty unless an `adaptive_mesh` run built
+    /// this problem. Drives the "auto-refined port" wording of the
+    /// port-accuracy warnings (Epic #835 Phase 5).
+    pub adaptive_port_h0: Vec<Option<(f64, usize)>>,
     /// The resolved periodic boundary pairs (`boundary_conditions.periodic`;
     /// `None` when the spec lists none).
     pub periodic: Option<PeriodicSetup>,
@@ -1739,6 +1744,7 @@ pub fn load_parsed(
         self_heating,
         sensitivity,
         adaptive_eta: None,
+        adaptive_port_h0: Vec::new(),
         periodic,
         bloch,
         floquet,

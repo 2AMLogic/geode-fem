@@ -78,6 +78,7 @@ pub fn load(
         max_iterations: am.max_iterations,
         max_dofs: am.max_dofs,
         marking: marking_of(&am),
+        port_grading_depth: am.port_grading_depth,
         ..AdaptOptions::default()
     };
     let final_eta: Option<Vec<f64>>;
@@ -170,6 +171,17 @@ pub fn load(
     // Keep the section on the resolved problem so `Problem::spec` still
     // describes what the user asked for.
     p.spec.adaptive_mesh = Some(am);
+    // The port faces of the spec's own mesh, for the reworded accuracy
+    // warnings of the final-mesh sweep ("auto-refined from h=…").
+    p.adaptive_port_h0 = p0
+        .wave_ports
+        .iter()
+        .map(|w| {
+            w.hybrid
+                .as_ref()
+                .map(|h| (h.face.mesh_size(), h.face.max_modes()))
+        })
+        .collect();
     // The exported mesh round-trips exactly, so the final level's per-tet
     // indicators are parallel to the reloaded mesh's tets.
     p.adaptive_eta = final_eta.filter(|e| e.len() == p.tagged.mesh.n_tets());
@@ -506,6 +518,7 @@ mod tests {
             marking_fraction: 0.3,
             goal,
             adapt_frequencies: None,
+            port_grading_depth: 0,
             export_mesh: None,
         }
     }

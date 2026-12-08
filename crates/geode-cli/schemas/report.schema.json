@@ -290,6 +290,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "port_grading_depth": {
+          "description": "Layers of face adjacency by which the tets marked behind a hybrid\nport's face are graded along the feed (Epic #835 Phase 5; default\n`0`: the tets on the marked face triangles only). Read only by a\n`driven` spec with a hybrid `wave_ports` entry; `0` keeps every\nexisting spec's behaviour.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
         "target_error": {
           "description": "Target relative error estimate `η_rel` (finite, `≥ 0`; `0` never\nstops on the target).",
           "format": "double",
