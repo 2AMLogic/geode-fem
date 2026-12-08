@@ -4,7 +4,7 @@ Roadmap generated from the current GitHub label state by the Loom Guide role.
 Everything between the markers below is regenerated; do not edit it by hand.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-08T05:52:28Z (snapshot; compare against live labels)_
+_Generated: 2026-12-08T12:11:38Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -51,6 +51,7 @@ Issues currently being built (`loom:building`).
 - **#1626**: Bring CHANGELOG [Unreleased] up to date with features merged since v0.9.0
 - **#1898**: [#835 P5b] Port-face consistency: port-accuracy estimates drive refinement near ports (marking, loop hook, z0 goal, warnings)
 - **#1905**: p=2 epic Phase 3b (child): lossy hybrid face pencil (#819) at p=2 and the lossy-slab golden
+- **#1964**: adaptive_mesh.port_grading_depth is silently ignored off its documented scope, unlike adapt_frequencies
 
 ## PRs Awaiting Review
 
@@ -91,6 +92,7 @@ Issues carrying `loom:curated`.
 - **#1905**: p=2 epic Phase 3b (child): lossy hybrid face pencil (#819) at p=2 and the lossy-slab golden *(curated)*
 - **#1908**: p=2 epic Phase 3b (child): hybrid wave ports in the driven path at p=2 — strip-line S-matrix golden and degenerate-cluster tracking (#817) *(curated)* *(held)*
 - **#1929**: capability: Palace at the vendored pin on a fleet host, blocks the #1581 cross-check *(curated)* *(held)*
+- **#1964**: adaptive_mesh.port_grading_depth is silently ignored off its documented scope, unlike adapt_frequencies *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -113,11 +115,11 @@ _None._
 | Very important | 0 |
 | Important | 9 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 4 |
+| In Progress (`loom:building`) | 5 |
 | Held, no other bucket | 13 |
 | PRs awaiting review | 2 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 22 |
+| Curated | 23 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 6 |
 <!-- guide:plan-body:end -->
