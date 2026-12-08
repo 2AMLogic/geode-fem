@@ -29,7 +29,8 @@
 //!    the tets behind the port face; 5i / 5j: from a coarse shielded
 //!    microstrip the loop brings the `Z₀` estimate under its threshold, the
 //!    face triangles it adds go to the strip corners, and the final `Z_PI`
-//!    lands in the Hammerstad–Jensen band (#1898).
+//!    lands in the Hammerstad–Jensen band; 5k: 5i with the section in µm
+//!    gives the same levels and the same estimates (#1898).
 //! 6. **Determinism.** Two runs give bit-identical mesh sequences.
 //! 7. **Periodic.** A periodic driven problem adapts through the mirrored
 //!    refinement; the seam stays matched and the true error falls.
@@ -2484,6 +2485,12 @@ fn microstrip_eps(t: &TetCtx) -> c64 {
     c(if t.centroid[1] < 1.0 { 4.4 } else { 1.0 })
 }
 
+/// [`microstrip_eps`] for a section whose substrate height is `h` in its
+/// units instead of `1`.
+fn substrate_eps(h: f64) -> impl Fn(&TetCtx) -> c64 + Sync {
+    move |t: &TetCtx| c(if t.centroid[1] < h { 4.4 } else { 1.0 })
+}
+
 fn no_current(_: &TetCtx, _: [f64; 3]) -> [c64; 3] {
     [ZERO; 3]
 }
@@ -2492,26 +2499,34 @@ fn no_div(_: &TetCtx, _: [f64; 3]) -> c64 {
     ZERO
 }
 
-/// A driven spec on the microstrip section with hybrid ports `ports` (one
-/// per tag, in order) and **no volume source**: the volume solution is zero,
-/// so the volume indicator is identically zero and every tet the loop
-/// refines is a port-accuracy mark.
+/// `k₀` of the microstrip goldens in units of `h` (per substrate height):
+/// only the quasi-TEM mode propagates.
+const K0: f64 = 0.005;
+
+/// A driven spec on a microstrip section with hybrid ports `ports` (one per
+/// tag, in order), permittivity `eps` and **no volume source**: the volume
+/// solution is zero, so the volume indicator is identically zero and every
+/// tet the loop refines is a port-accuracy mark.
+fn section_spec<'a>(
+    mesh: TaggedTetMesh,
+    k0: f64,
+    eps: &'a (dyn Fn(&TetCtx) -> c64 + Sync),
+    ports: Vec<HybridWavePortOpts>,
+    observer: &'a DrivenObserver<'a>,
+) -> DrivenAdaptSpec<'a> {
+    let mut spec = DrivenAdaptSpec::new(mesh, k0, eps, &microstrip_bc, &no_current, &no_div);
+    spec.hybrid_ports = ports;
+    spec.observer = Some(observer);
+    spec
+}
+
+/// [`section_spec`] on a section in units of `h = 1`.
 fn microstrip_spec<'a>(
     mesh: TaggedTetMesh,
     ports: Vec<HybridWavePortOpts>,
     observer: &'a DrivenObserver<'a>,
 ) -> DrivenAdaptSpec<'a> {
-    let mut spec = DrivenAdaptSpec::new(
-        mesh,
-        0.005,
-        &microstrip_eps,
-        &microstrip_bc,
-        &no_current,
-        &no_div,
-    );
-    spec.hybrid_ports = ports;
-    spec.observer = Some(observer);
-    spec
+    section_spec(mesh, K0, &microstrip_eps, ports, observer)
 }
 
 /// Per level and port, the tets behind the port face (their nodes), as the
@@ -3144,10 +3159,21 @@ fn added_face_triangles(
     (added.len(), near)
 }
 
+/// `section` with its substrate height `h` instead of the `1` it was built
+/// with: every node scaled by `h`.
+fn in_units(mut section: TaggedTetMesh, h: f64) -> TaggedTetMesh {
+    for p in &mut section.mesh.nodes {
+        for v in p.iter_mut() {
+            *v *= h;
+        }
+    }
+    section
+}
+
 /// Run the loop on `section` (a hybrid port on each tagged end face, the
 /// default `β` and `Z₀` thresholds, no volume source) for `levels` levels
-/// at most.
-fn port_section_run(section: TaggedTetMesh, levels: usize) -> DrivenAdaptResult {
+/// at most. `h` is `section`'s substrate height in its units.
+fn port_section_run(section: TaggedTetMesh, h: f64, levels: usize) -> DrivenAdaptResult {
     let opts = AdaptOptions {
         target_rel_error: 0.1,
         max_iterations: levels,
@@ -3159,7 +3185,8 @@ fn port_section_run(section: TaggedTetMesh, levels: usize) -> DrivenAdaptResult 
         Some(DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD),
     );
     let none = |_: &LevelContext<'_>, _: &[DrivenSolution]| {};
-    let spec = microstrip_spec(section, vec![default; 2], &none);
+    let eps = substrate_eps(h);
+    let spec = section_spec(section, K0 / h, &eps, vec![default; 2], &none);
     let r = adapt_driven::<B>(&spec, &opts, &device()).expect("adapt");
     eprintln!("{}", r.report.summary());
     r
@@ -3235,9 +3262,9 @@ fn golden5i_loop_brings_the_z0_estimate_under_its_threshold_and_refines_the_stri
     let threshold = DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD;
 
     let coarse = microstrip_section();
-    let first = port_section_run(microstrip_section(), 1);
+    let first = port_section_run(microstrip_section(), 1.0, 1);
     let z_first = max_impedance_estimate(first.port.as_ref().expect("level 0 port marks"));
-    let r = port_section_run(microstrip_section(), 16);
+    let r = port_section_run(microstrip_section(), 1.0, 16);
     let z = z_pi_estimates(r.port.as_ref().expect("the final level's port marks"));
     eprintln!("golden5i: Z_PI estimate {z_first:.4} on level 0; final {z:?}");
     assert_eq!(r.report.stop_reason, StopReason::TargetMet);
@@ -3330,7 +3357,7 @@ fn golden5j_loop_z_pi_lands_in_the_hammerstad_jensen_band() {
         .collect();
     assert_eq!(faces0, [432, 432], "the coarse face of the measurements");
 
-    let r = port_section_run(strip_section(20.0, 20.0, 0.025, 3.0), 18);
+    let r = port_section_run(strip_section(20.0, 20.0, 0.025, 3.0), 1.0, 18);
     assert_eq!(r.report.stop_reason, StopReason::TargetMet);
     assert!(r.report.target_met());
     assert!(
@@ -3349,7 +3376,7 @@ fn golden5j_loop_z_pi_lands_in_the_hammerstad_jensen_band() {
     assert!(port.marks.is_empty());
 
     for tag in HYBRID_TAGS {
-        let z_pi = face_z_pi(&r.mesh, tag, 0.005);
+        let z_pi = face_z_pi(&r.mesh, tag, K0);
         eprintln!(
             "golden5j: port {tag}: Z_PI {z_pi:.2} Ω on the final face, {:+.2} % vs HJ",
             100.0 * (z_pi / z_hj - 1.0)
@@ -3367,5 +3394,113 @@ fn golden5j_loop_z_pi_lands_in_the_hammerstad_jensen_band() {
             2 * near >= added,
             "port {tag}: only {near} of {added} added face triangles lie within 2 h0 of the strip corners"
         );
+    }
+}
+
+/// Golden 5k's bar on two estimates of the same quantity: equal within
+/// `1e-5` of their magnitude (relative), fifty times the measured spread.
+const ESTIMATE_REL: f64 = 1e-5;
+
+/// Whether the estimates `x` and `y` are the same number
+/// ([`ESTIMATE_REL`]).
+fn same_estimate(x: f64, y: f64) -> bool {
+    (x - y).abs() <= ESTIMATE_REL * x.abs().max(y.abs())
+}
+
+/// Golden 5k (issue #1898, slice 4b): golden 5i with the section in µm,
+/// the epic's scale-invariance rule (#835: every golden is repeated with
+/// the mesh in µm) on the port-driven loop. The section is scaled by
+/// `1e-6`, so its substrate height is `1 µm`, and `k₀` with it: the same
+/// problem in other units.
+///
+/// Measured (release build, 2026-12-08): the µm run stops on `TargetMet`
+/// at level 13 like the unit run, with the same tets, DOFs and port marks
+/// on every level, and its final `Z_PI` estimates (0.95 % and 0.99 %) equal
+/// the unit run's within 2e-7 (relative). Nothing the marking reads
+/// depends on the mesh unit.
+///
+/// - the µm run stops on `TargetMet` at the same level with the same
+///   warnings, and on every level has the same tets and DOFs and takes the
+///   same refinement step (marks, port marks, bisections);
+/// - the final level covers the same faces, nothing is marked, and every
+///   propagating mode's `β` estimate and every channel's `Z_PI` estimate
+///   equals the unit run's.
+///
+/// Two things are not compared. The node numbers: a Dörfler set is cut
+/// where two face triangles carry nearly the same indicator, and estimates
+/// that differ at the solver's tolerance can swap the two across the cut
+/// (one triangle on level 3 here), which bisects the same edges in another
+/// order and so numbers the new nodes differently. The estimates of
+/// evanescent modes: whether a corner-refined face certifies its evanescent
+/// window is decided at the solver's tolerance and differs between two
+/// runs of the same problem (`port_marking` module docs), and an
+/// evanescent mode never marks.
+#[test]
+fn golden5k_loop_is_unit_invariant_in_micrometres() {
+    let unit = port_section_run(microstrip_section(), 1.0, 16);
+    let um = port_section_run(in_units(microstrip_section(), 1e-6), 1e-6, 16);
+    let (a, b) = (&unit.report, &um.report);
+    assert_eq!(a.stop_reason, StopReason::TargetMet);
+    assert_eq!(b.stop_reason, a.stop_reason);
+    assert_eq!(b.history.len(), a.history.len(), "the levels of the µm run");
+    fn step(h: &AdaptIteration) -> Option<(usize, usize, usize, usize, bool)> {
+        let s = h.refinement.as_ref()?;
+        Some((
+            s.n_requested,
+            s.n_marked,
+            s.n_port,
+            s.n_bisections,
+            s.capped,
+        ))
+    }
+    for (x, y) in a.history.iter().zip(&b.history) {
+        assert_eq!(
+            (y.n_tets, y.n_dofs),
+            (x.n_tets, x.n_dofs),
+            "level {}",
+            x.level
+        );
+        assert_eq!(step(y), step(x), "level {}: the refinement step", x.level);
+    }
+    assert_eq!(b.warnings, a.warnings);
+    let (pa, pb) = (
+        unit.port.as_ref().expect("the unit run's final port marks"),
+        um.port.as_ref().expect("the µm run's final port marks"),
+    );
+    assert_eq!(pb.covered, pa.covered);
+    assert!(
+        pa.marks.is_empty() && pb.marks.is_empty(),
+        "the target was met"
+    );
+    let (ma, mb) = (&pa.marks, &pb.marks);
+    eprintln!(
+        "golden5k: final Z_PI estimates, unit mesh {:?}, µm mesh {:?}",
+        z_pi_estimates(pa),
+        z_pi_estimates(pb)
+    );
+    assert_eq!(mb.modes.len(), ma.modes.len());
+    for (x, y) in ma.modes.iter().zip(&mb.modes) {
+        let ok = match (x, y) {
+            (ModeMarking::Evanescent { .. }, ModeMarking::Evanescent { .. })
+            | (ModeMarking::NoEstimate, ModeMarking::NoEstimate) => true,
+            (
+                ModeMarking::WithinThreshold { estimate: u },
+                ModeMarking::WithinThreshold { estimate: v },
+            ) => same_estimate(*u, *v),
+            _ => false,
+        };
+        assert!(ok, "β estimate {x:?} vs {y:?}");
+    }
+    assert_eq!(mb.impedances.len(), ma.impedances.len());
+    for (x, y) in ma.impedances.iter().zip(&mb.impedances) {
+        let ok = match (x, y) {
+            (ImpedanceMarking::NotApplicable, ImpedanceMarking::NotApplicable) => true,
+            (
+                ImpedanceMarking::WithinThreshold { estimate: u },
+                ImpedanceMarking::WithinThreshold { estimate: v },
+            ) => same_estimate(*u, *v),
+            _ => false,
+        };
+        assert!(ok, "Z₀ estimate {x:?} vs {y:?}");
     }
 }
