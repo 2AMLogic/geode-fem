@@ -3057,3 +3057,127 @@ fn golden10b_estimator_responds_to_the_sheet_term() {
     assert!(b.coverage.robin_faces.is_empty());
     assert_eq!(a.coverage.interior_faces, b.coverage.interior_faces);
 }
+
+/// The largest relative `Z_PI` estimate over the final level's channels.
+fn max_impedance_estimate(port: &PortLevel) -> f64 {
+    port.marks
+        .impedances
+        .iter()
+        .filter_map(|m| match m {
+            ImpedanceMarking::AboveThreshold { estimate, .. }
+            | ImpedanceMarking::WithinThreshold { estimate } => Some(*estimate),
+            _ => None,
+        })
+        .fold(f64::NAN, f64::max)
+}
+
+/// A port face's triangles as node coordinates.
+fn face_triangles(mesh: &TaggedTetMesh, tag: i32) -> Vec<[[f64; 3]; 3]> {
+    mesh.triangles_with_tag(tag)
+        .iter()
+        .map(|t| t.map(|v| mesh.mesh.nodes[v as usize]))
+        .collect()
+}
+
+/// A triangle as a sorted, rounded node list: the same triangle on a finer
+/// level has the same key (refinement keeps every coarse node in place).
+fn triangle_key(t: &[[f64; 3]; 3]) -> Vec<[i64; 3]> {
+    let mut key: Vec<[i64; 3]> = t
+        .iter()
+        .map(|p| p.map(|x| (x * 1e9).round() as i64))
+        .collect();
+    key.sort_unstable();
+    key
+}
+
+/// Golden 5i (issue #1898, slice 4a): the Z₀ estimate falls under the
+/// loop, and the face triangles the loop adds go to the strip edges.
+///
+/// Measured on the coarse microstrip section of golden 5h (default
+/// thresholds, no volume source, `port_grading_depth` 0; release build,
+/// 4 vCPU-class host): the `Z_PI` estimate is 9.7 % on level 0, 6.1 % after
+/// 6 levels, 3.5 % after 14 and **flattens near 3 %** (3.0 % at 22 and at
+/// 30 levels, 45 000 tets in 31 s; a grading depth of 2 or 4 reaches 2.5 % and
+/// 2.3 % after 14 levels at 3 and 6 times the cost). The loop as built does
+/// not bring `Z_PI` under 1 %, so that criterion is *not* asserted here (it
+/// stays open on the issue). What is asserted is what holds:
+///
+/// - the estimate on the final level of a 6-level run is below level 0's,
+///   on both ports;
+/// - at least half of the face triangles the loop adds lie within `2 h₀` of
+///   the strip edges (`h₀ = 0.4`, the fixture's `h_min` at the strip edge;
+///   measured 72 – 88 % over 4 – 14 levels, and 100 % within twice the mean
+///   initial face edge, 0.74): the refinement went to the edge singularity.
+///   Added triangles are counted, not indicator mass.
+#[test]
+fn golden5i_port_impedance_estimate_falls_and_face_refinement_goes_to_the_strip_edges() {
+    // The strip's edges: its four corners in the (x, y) plane (a strip of
+    // width 1.91 centred on x = 0, `h = 1` above the ground plane, 0.25 thick).
+    let corners = [(-0.955, 1.0), (0.955, 1.0), (-0.955, 1.25), (0.955, 1.25)];
+    let h0 = 0.4;
+    let run = |levels: usize| {
+        let base = AdaptOptions {
+            target_rel_error: 0.1,
+            max_iterations: levels,
+            max_dofs: 10_000_000,
+            ..AdaptOptions::default()
+        };
+        let rows: Mutex<OwnerRows> = Mutex::new(Vec::new());
+        let record = record_owners(&rows);
+        let default = port_opts(
+            DEFAULT_ACCURACY_THRESHOLD,
+            Some(DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD),
+        );
+        let spec = microstrip_spec(microstrip_section(), vec![default; 2], &record);
+        adapt_driven::<B>(&spec, &base, &device()).expect("adapt")
+    };
+    let first = run(1);
+    let last = run(6);
+    let z_first = max_impedance_estimate(first.port.as_ref().expect("level 0 port marks"));
+    let z_last = max_impedance_estimate(last.port.as_ref().expect("final port marks"));
+    eprintln!("golden5i: Z_PI estimate {z_first:.4} on level 0, {z_last:.4} after 6 levels");
+    assert!(
+        z_first > DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD,
+        "the coarse face is over its Z₀ threshold ({z_first})"
+    );
+    assert!(
+        z_last < z_first,
+        "the loop lowers the Z_PI estimate: {z_first} -> {z_last}"
+    );
+
+    let coarse = microstrip_section();
+    for tag in HYBRID_TAGS {
+        let initial: std::collections::HashSet<_> = face_triangles(&coarse, tag)
+            .iter()
+            .map(triangle_key)
+            .collect();
+        let all = face_triangles(&last.mesh, tag);
+        let added: Vec<_> = all
+            .iter()
+            .filter(|t| !initial.contains(&triangle_key(t)))
+            .collect();
+        let near = added
+            .iter()
+            .filter(|t| {
+                let cx = t.iter().map(|p| p[0]).sum::<f64>() / 3.0;
+                let cy = t.iter().map(|p| p[1]).sum::<f64>() / 3.0;
+                corners
+                    .iter()
+                    .map(|&(x, y)| (cx - x).hypot(cy - y))
+                    .fold(f64::INFINITY, f64::min)
+                    <= 2.0 * h0
+            })
+            .count();
+        eprintln!(
+            "golden5i: port {tag}: {} of {} face triangles added, {near} within 2 h0 of the strip edges",
+            added.len(),
+            all.len()
+        );
+        assert!(!added.is_empty(), "port {tag}: the loop refined no face");
+        assert!(
+            2 * near >= added.len(),
+            "port {tag}: only {near} of {} added face triangles lie within 2 h0 of the strip edges",
+            added.len()
+        );
+    }
+}
