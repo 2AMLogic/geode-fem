@@ -717,6 +717,72 @@ fn driven_hybrid_ports_refine_near_the_port_and_report_the_z0_goal() {
     assert!(s21.is_finite() && (s21 - 1.0).abs() < 0.05, "|S21| = {s21}");
 }
 
+/// Epic #835 Phase 5 (issue #1898, slice 3c): `adaptive_mesh.port_grading_depth`
+/// is accepted and grades the port marks along the feed (the first level
+/// marks at least as many tets as depth 0, strictly more here), and the
+/// port-accuracy warnings of the final-mesh sweep say what the loop did
+/// ("auto-refined port …") while the same spec without `adaptive_mesh`
+/// keeps the v0.8 "refine the port face" text.
+#[test]
+fn port_grading_depth_and_auto_refined_warnings() {
+    let dir = Scratch::new("geode-adaptive-", "hybrid-grading");
+    let mesh = write_microstrip(&dir, 0.25);
+    let marked_at = |depth: Option<u64>| {
+        let mut a = json!({
+            "target_error": 0.1, "max_iterations": 2, "goal": {"z0": "port_in"},
+        });
+        if let Some(d) = depth {
+            a["port_grading_depth"] = json!(d);
+        }
+        let spec = write_spec(&dir, "g.json", &strip_spec(&mesh, Some(a)));
+        let v = ok_report(&run("driven", &spec));
+        let h = &v["adaptive_mesh"]["history"];
+        (h[0]["marked_fraction"].as_f64().expect("level 0 marked"), v)
+    };
+    let (m0, v0) = marked_at(None);
+    let (m2, _) = marked_at(Some(2));
+    assert!(m2 > m0, "depth 2 marks more than depth 0: {m2} vs {m0}");
+
+    // Reworded only with `adaptive_mesh` on.
+    let auto: Vec<&str> = v0["warnings"]
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|w| w["message"].as_str())
+        .filter(|m| m.contains("auto-refined port"))
+        .collect();
+    assert!(
+        !auto.is_empty(),
+        "no reworded warning: {:#}",
+        v0["warnings"]
+    );
+    for m in &auto {
+        assert!(
+            m.contains(" from h=") && m.contains(" to h=") && m.contains("final "),
+            "{m}"
+        );
+        assert!(!m.contains("refine the port face"), "{m}");
+    }
+    let plain = write_spec(&dir, "plain.json", &strip_spec(&mesh, None));
+    let v = ok_report(&run("driven", &plain));
+    let texts: Vec<&str> = v["warnings"]
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|w| w["message"].as_str())
+        .collect();
+    assert!(
+        texts.iter().any(|m| m.contains("refine the port face")),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().all(|m| !m.contains("auto-refined")),
+        "{texts:?}"
+    );
+}
+
 /// The `adaptive_mesh` rules that need the routed wave ports (issue
 /// #1898): a geometric wave port has no port-accuracy estimate to mark
 /// from, a hybrid port's conductor must be carved out of the mesh (the

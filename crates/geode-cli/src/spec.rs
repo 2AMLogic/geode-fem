@@ -617,11 +617,22 @@ pub struct AdaptiveMeshSpec {
     /// frequency of `frequencies`. Driven specs only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adapt_frequencies: Option<FrequencySpec>,
+    /// Layers of face adjacency by which the tets marked behind a hybrid
+    /// port's face are graded along the feed (Epic #835 Phase 5; default
+    /// `0`: the tets on the marked face triangles only). Read only by a
+    /// `driven` spec with a hybrid `wave_ports` entry; `0` keeps every
+    /// existing spec's behaviour.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub port_grading_depth: usize,
     /// Write the final mesh here as Gmsh MSH 4.1 ASCII (relative to the
     /// spec's directory). Re-solving it without `adaptive_mesh`
     /// reproduces the reported result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub export_mesh: Option<PathBuf>,
+}
+
+fn is_zero_usize(n: &usize) -> bool {
+    *n == 0
 }
 
 fn default_adaptive_mesh_max_iterations() -> usize {
