@@ -548,7 +548,7 @@ impl PortMarks {
     /// [`Self::tets`].
     ///
     /// Each face attempts its evanescent window once, at the solver's
-    /// starting Krylov size ([`solve_window`]): the marking reads the
+    /// starting Krylov size (`solve_window`): the marking reads the
     /// propagating modes and their counterparts, so a face whose window does
     /// not converge there keeps its propagating modes instead of spending
     /// the caller's whole budget on the window, level after level. A
