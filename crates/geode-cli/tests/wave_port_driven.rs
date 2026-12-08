@@ -1905,6 +1905,12 @@ fn guide_spec(name: &str, g: &ExtrudedWaveguideMesh, k0: &[f64]) -> ScratchFile 
     );
     let mesh = dir.join("waveguide.msh");
     std::fs::write(&mesh, msh).unwrap();
+    two_port_spec(dir, &mesh, k0)
+}
+
+/// The two-port spec of [`guide_spec`] on the guide mesh file `mesh`
+/// (groups `port_in`, `port_out`, `walls`), sweeping `k0`.
+fn two_port_spec(dir: Scratch, mesh: &std::path::Path, k0: &[f64]) -> ScratchFile {
     let v = serde_json::json!({
         "schema_version": 1,
         "mesh": { "path": mesh.display().to_string(), "length_unit_m": LENGTH_UNIT_M },
@@ -1916,6 +1922,66 @@ fn guide_spec(name: &str, g: &ExtrudedWaveguideMesh, k0: &[f64]) -> ScratchFile 
         "frequencies": { "unit": "k0", "values": k0 }
     });
     ScratchFile::write_in(dir, "spec.json", serde_json::to_string_pretty(&v).unwrap())
+}
+
+/// `g` with both port faces refined `rounds` times (`0`: `g` itself),
+/// written as `name.msh` with the groups of [`guide_spec`] (Epic #835
+/// Phase 5, issue #1898). Each round bisects, with its closure, every tet
+/// behind a face triangle of either port — the port-accuracy marks of the
+/// adaptive loop (`geode_core::adapt::port_marking::PortFaceOwners`) —
+/// through the core's bisection, and the result goes through the writer of
+/// an `adaptive_mesh` run's final mesh. A geometric wave port cannot take
+/// an `adaptive_mesh` spec (it has no port-accuracy estimate to mark from),
+/// so this is how its face gets refined for the TM-guard golden.
+fn write_face_refined_guide(
+    dir: &std::path::Path,
+    name: &str,
+    g: &ExtrudedWaveguideMesh,
+    rounds: usize,
+) -> PathBuf {
+    use geode_core::adapt::port_marking::PortFaceOwners;
+    use geode_core::adapt::refine::{RefineOpts, refine};
+    use geode_core::mesh::{TaggedTetMesh, write_tagged_tet_mesh};
+
+    let tags = |tris: &[[u32; 3]], tag: i32| std::iter::repeat_n(tag, tris.len());
+    let mut mesh = TaggedTetMesh {
+        mesh: g.mesh.clone(),
+        tet_physical_tags: vec![1; g.mesh.n_tets()],
+        boundary_triangles: g
+            .port1_faces
+            .iter()
+            .chain(&g.port2_faces)
+            .chain(&g.sidewall_faces)
+            .copied()
+            .collect(),
+        triangle_physical_tags: tags(&g.port1_faces, 11)
+            .chain(tags(&g.port2_faces, 12))
+            .chain(tags(&g.sidewall_faces, 13))
+            .collect(),
+    };
+    mesh.mesh.physical_groups = [
+        (3, 1, "guide"),
+        (2, 11, "port_in"),
+        (2, 12, "port_out"),
+        (2, 13, "walls"),
+    ]
+    .into_iter()
+    .map(|(dim, tag, name)| ((dim, tag), name.to_string()))
+    .collect();
+    for _ in 0..rounds {
+        let mut marks = Vec::new();
+        for tag in [11, 12] {
+            let owners = PortFaceOwners::new(&mesh.mesh, &mesh.triangles_with_tag(tag)).unwrap();
+            marks.extend_from_slice(owners.tet_of_tri());
+        }
+        marks.sort_unstable();
+        marks.dedup();
+        mesh = refine(&mesh, &marks, &RefineOpts::default()).unwrap().mesh;
+    }
+    let path = dir.join(format!("{name}.msh"));
+    let text = write_tagged_tet_mesh(&mesh).unwrap();
+    std::fs::write(&path, text).unwrap();
+    path
 }
 
 /// The number right after `prefix` in `msg` (up to the next space).
@@ -2426,6 +2492,177 @@ fn mixed_and_adaptive_specs_go_through_the_tm_guard() {
         let msg = error_message(&geode(&[cmd, mixed.to_str().unwrap()]), cmd, "invalid_spec");
         assert_tm_rejection(&msg, "port_in", cut_hz, first);
     }
+}
+
+/// Epic #835 Phase 5 (issue #1898, slice 4b): the TE-only TM guard gives
+/// the same verdict before and after a port face is refined.
+///
+/// The guard's threshold is the face's TM cutoff Richardson-extrapolated
+/// over two face refinements (`tm_k_c`), less the margin `tm_margin`, which
+/// the axial mesh of the guide sets (`tm_axial_spacing`). The face value
+/// `tm_k_c_face` is a Rayleigh-Ritz upper bound that moves towards the
+/// continuum under refinement (3.661 on the 8 × 4 face, 4.2 % over TM₁₁),
+/// so a guard reading the face value alone would move with the face mesh.
+/// On the guide with both port faces refined three times
+/// ([`write_face_refined_guide`]: 64 → 256 face triangles, the tets behind
+/// them bisected, the guide's axial spacing unchanged at 0.3; measured
+/// 2026-12-08) the extrapolated estimate moves by 3e-5 (relative):
+///
+/// - `tm_k_c` and `tm_limit_hz` are the same before and after (to 1e-4),
+///   `tm_margin` and `tm_axial_spacing` are unchanged, the face value is
+///   lower but still above TM₁₁, and neither mesh warns;
+/// - the same sweeps are admitted and rejected: 2.5 and 0.999 times the
+///   coarse limit (admitted), 1.001 times the limit, 3.4 (between the 3-D
+///   model's TM₁₁ and the coarse face value) and 4.0 (rejected, in `check`
+///   and `driven`), each rejection naming its mesh's limit;
+/// - the refined face is a working port: `driven` solves it at the admitted
+///   sweep and gives the coarse run's `S21` within 0.02 (measured 5e-4).
+///
+/// A refinement whose closure thins the guide's axial mesh moves the limit
+/// by design: the margin reads that mesh (issue #824), and refining the
+/// guide is what a rejection tells the user to do. On the `16 × 8` face
+/// over two layers of 0.5 the same three rounds leave the face at 256
+/// triangles but take the axial spacing to 0.25, the margin from 7.7 % to
+/// 5 % and the limit up 2.9 %, so that fixture is not a face refinement.
+#[test]
+fn the_tm_guard_gives_the_same_verdict_before_and_after_face_refinement() {
+    let dir = scratch("tm-face");
+    let g = extruded_rect_waveguide_mesh(8, 4, 4, A, B_DIM, LEN);
+    let coarse_mesh = write_face_refined_guide(&dir, "coarse", &g, 0);
+    let refined_mesh = write_face_refined_guide(&dir, "refined", &g, 3);
+
+    // The guard's reading of each mesh, on a sweep it admits.
+    let reading = |mesh: &std::path::Path| -> Vec<serde_json::Value> {
+        json(&geode(&[
+            "check",
+            two_port_spec(scratch("tm-face-reading"), mesh, &[2.5])
+                .to_str()
+                .unwrap(),
+        ]))["wave_ports"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let before = reading(&coarse_mesh);
+    let after = reading(&refined_mesh);
+    assert_eq!(before.len(), 2, "{before:#?}");
+    let close = |x: f64, y: f64, rel: f64| (x - y).abs() <= rel * x.abs().max(y.abs());
+    for (b, a) in before.iter().zip(&after) {
+        assert_eq!(b["physical_group"], a["physical_group"]);
+        let (nb, na) = (
+            b["n_triangles"].as_u64().unwrap(),
+            a["n_triangles"].as_u64().unwrap(),
+        );
+        assert!(na > nb, "the face was not refined: {nb} -> {na}");
+        let (fb, fa) = (f64_at(&b["tm_k_c_face"]), f64_at(&a["tm_k_c_face"]));
+        assert!(
+            fa < fb && fa > tm11(),
+            "face value {fb} -> {fa}, TM11 {}",
+            tm11()
+        );
+        assert!(
+            close(f64_at(&b["tm_k_c"]), f64_at(&a["tm_k_c"]), 1e-4),
+            "tm_k_c {} vs {}",
+            b["tm_k_c"],
+            a["tm_k_c"]
+        );
+        assert_eq!(b["tm_margin"], a["tm_margin"], "{b:#}{a:#}");
+        assert!(
+            close(
+                f64_at(&b["tm_axial_spacing"]),
+                f64_at(&a["tm_axial_spacing"]),
+                1e-9
+            ),
+            "tm_axial_spacing {} vs {}",
+            b["tm_axial_spacing"],
+            a["tm_axial_spacing"]
+        );
+        assert!(
+            close(f64_at(&b["tm_limit_hz"]), f64_at(&a["tm_limit_hz"]), 1e-4),
+            "tm_limit_hz {} vs {}",
+            b["tm_limit_hz"],
+            a["tm_limit_hz"]
+        );
+        assert!(
+            b.get("tm_warning").is_none() && a.get("tm_warning").is_none(),
+            "{b:#}{a:#}"
+        );
+        eprintln!(
+            "tm guard, port {}: {} -> {} face triangles; face value {fb} -> {fa}; k_c {} -> {}; \
+             limit {} -> {} Hz",
+            b["physical_group"],
+            nb,
+            na,
+            b["tm_k_c"],
+            a["tm_k_c"],
+            b["tm_limit_hz"],
+            a["tm_limit_hz"]
+        );
+    }
+
+    // The verdicts: the same sweeps admitted and rejected on both meshes.
+    let verdict = |mesh: &std::path::Path, k0: f64, cmd: &str| -> Result<(), String> {
+        let out = geode(&[
+            cmd,
+            two_port_spec(scratch("tm-face-verdict"), mesh, &[k0])
+                .to_str()
+                .unwrap(),
+        ]);
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(error_message(&out, cmd, "invalid_spec"))
+        }
+    };
+    let limit_k0 = (1.0 - f64_at(&before[0]["tm_margin"])) * f64_at(&before[0]["tm_k_c"]);
+    for (k0, admitted, cmds) in [
+        (2.5, true, &["check"][..]),
+        (0.999 * limit_k0, true, &["check"][..]),
+        (1.001 * limit_k0, false, &["check", "driven"][..]),
+        (3.4, false, &["check", "driven"][..]),
+        (4.0, false, &["check", "driven"][..]),
+    ] {
+        for (mesh, reading) in [(&coarse_mesh, &before), (&refined_mesh, &after)] {
+            for cmd in cmds {
+                let v = verdict(mesh, k0, cmd);
+                assert_eq!(
+                    v.is_ok(),
+                    admitted,
+                    "{mesh:?} at k0 = {k0}: {:?}",
+                    v.as_ref().err()
+                );
+                if let Err(m) = &v {
+                    assert_tm_rejection(m, "port_in", f64_at(&reading[0]["tm_limit_hz"]), k0);
+                }
+            }
+        }
+    }
+
+    // The refined face is a working port: `driven` solves it at the
+    // admitted sweep and gives the coarse run's `S21` within 0.02
+    // (measured 5e-4).
+    let s21 = |mesh: &std::path::Path| -> faer::c64 {
+        let v = json(&geode(&[
+            "driven",
+            two_port_spec(scratch("tm-face-driven"), mesh, &[2.5])
+                .to_str()
+                .unwrap(),
+        ]));
+        let (s, n) = s_matrix(&v["results"][0]);
+        s[n]
+    };
+    let (s_coarse, s_refined) = (s21(&coarse_mesh), s21(&refined_mesh));
+    eprintln!("tm guard: S21 {s_coarse} on the coarse faces, {s_refined} on the refined faces");
+    assert!(
+        (s_coarse.norm() - 1.0).abs() < 0.02,
+        "|S21| = {}",
+        s_coarse.norm()
+    );
+    assert!(
+        (s_refined - s_coarse).norm() < 0.02,
+        "S21 moved by {}",
+        (s_refined - s_coarse).norm()
+    );
 }
 
 /// A wave port's modes are solved with a PEC rim, so the rim must lie
