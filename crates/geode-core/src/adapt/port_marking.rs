@@ -49,9 +49,9 @@
 //! and unions them with the volume marks before the budget cap, and the faces
 //! with an estimate stop counting as uncovered. The built-in driven solver
 //! rebuilds a hybrid port on every level's mesh and marks it from its own
-//! estimates ([`PortMarks::mark_hybrid_face`]; issue #1898, slice 3a). The
-//! lossy twin and the CLI key for the grading depth are the remaining Phase 5
-//! slices.
+//! estimates ([`PortMarks::mark_hybrid_face`]; issue #1898, slice 3a), and the
+//! CLI exposes the grading depth (`adaptive_mesh.port_grading_depth`). The
+//! lossy twin and the Phase 5 goldens that remain open are tracked on #1898.
 //!
 //! [`mode_local_indicator`]: crate::analytic::port_mode_accuracy::mode_local_indicator
 //! [`impedance_local_indicator`]: crate::driven::ports::impedance_local_indicator
