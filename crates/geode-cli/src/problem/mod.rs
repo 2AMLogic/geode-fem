@@ -365,6 +365,13 @@ pub struct HybridPortDef {
     /// The line-impedance definition of the channels; `None` on a face
     /// without a floating conductor (no line impedance exists).
     pub impedance_definition: Option<ImpedanceDefinition>,
+    /// Some conductor of the face is a zero-thickness PEC **sheet** (an
+    /// interior face made PEC through the volume's edge mask), not a
+    /// carved-out boundary: the face has fewer conductors without the
+    /// interior PEC. The adaptive loop classifies boundary faces only, so
+    /// it can neither eliminate the sheet nor rebuild this conductor
+    /// (issue #1898).
+    pub sheet_conductor: bool,
 }
 
 /// The homogeneous medium filling a wave port's guide (issue #777),

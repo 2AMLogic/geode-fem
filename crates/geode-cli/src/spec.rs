@@ -604,7 +604,13 @@ pub struct AdaptiveMeshSpec {
     /// indices are zero-based positions in `ports`: port `i` is the
     /// output, port `j` the excited input. An S goal adapts at exactly
     /// one frequency: select it in `adapt_frequencies` when `frequencies`
-    /// sweeps several. `{"z0": port}` arrives with Phase 5.
+    /// sweeps several. `{"z0": port}` (Epic #835 Phase 5) names a hybrid
+    /// `wave_ports` entry by `physical_group`, with a floating conductor
+    /// on its face: with `adaptive_mesh` on, every hybrid port's `β` /
+    /// `Z₀` accuracy estimates mark the tets behind its face, and the
+    /// `z0` goal records that the run refines for that port's line
+    /// impedance (the volume indicator stays the energy norm). `driven`
+    /// specs only.
     #[serde(default)]
     pub goal: AdaptiveGoal,
     /// Frequencies the driven estimate is maximised over. Omitted: every
@@ -643,7 +649,9 @@ pub enum AdaptiveGoal {
     /// DWR, Epic #835 Phase 4): `S_{i+1,j+1}`, output port `i` for the
     /// excitation of input port `j`. `driven` specs only.
     SParam([usize; 2]),
-    /// Line impedance of a port (Epic #835 Phase 5; not yet available).
+    /// Line impedance of a hybrid `wave_ports` entry, by `physical_group`
+    /// (Epic #835 Phase 5): the port's `Z₀` accuracy estimate marks the
+    /// tets behind its face. `driven` specs only.
     Z0(String),
 }
 
