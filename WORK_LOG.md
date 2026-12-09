@@ -5,8 +5,19 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ## Entries
 
+### 2026-12-09
+
+- **Issue #1892** (closed): Verify adaptive meshing acceptance before closing epic #835
+
 ### 2026-12-08
 
+- **PR #1970**: feat(site,docs): ship geode.2amlogic.com adjoint workbench and README honesty pass
+- **PR #1969**: test: µm repeat of the Z₀ loop golden, TM guard after face refinement
+- **PR #1968**: fix(core): Z₀ port marks on the mode field indicator reach the 1 % threshold
+- **PR #1967**: test: golden 5i for the port Z_PI estimate and edge-directed face refinement
+- **PR #1966**: fix(cli): reject non-zero port_grading_depth on non-driven specs
+- **Issue #1898** (closed): [#835 P5b] Port-face consistency: port-accuracy estimates drive refinement near ports (marking, loop hook, z0 goal, warnings)
+- **Issue #1964** (closed): adaptive_mesh.port_grading_depth is silently ignored off its documented scope, unlike adapt_frequencies
 - **PR #1962**: feat: hand hybrid wave ports and the z0 goal to the adaptive loop
 - **PR #1963**: feat(cli): adaptive_mesh port_grading_depth key and auto-refined port warnings
 
