@@ -185,6 +185,7 @@ jobs:
               --test hcurl_space_p2 \
               --test high_contrast_fiber_benchmark \
               --test hybrid_port_lossy \
+              --test hybrid_port_lossy_p2 \
               --test hybrid_port_microstrip \
               --test hybrid_port_microstrip_p2 \
               --test hybrid_port_modes \
@@ -331,6 +332,7 @@ jobs:
               --test hcurl_space_p2 \
               --test high_contrast_fiber_benchmark \
               --test hybrid_port_lossy \
+              --test hybrid_port_lossy_p2 \
               --test hybrid_port_microstrip \
               --test hybrid_port_microstrip_p2 \
               --test hybrid_port_modes \
