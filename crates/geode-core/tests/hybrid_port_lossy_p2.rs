@@ -401,14 +401,14 @@ fn p2_first_order_alpha_matches_the_lossy_solve() {
 // 3. Dense oracle
 // ---------------------------------------------------------------------------
 
-/// **Golden 4 at p=2.** Small lossy face (`h = b/8`, a few hundred free
+/// **Golden 4 at p=2.** Small lossy face (`h = b/4`, a few hundred free
 /// DOFs): every `β²` returned by the complex Arnoldi equals a dense complex
 /// shift-invert eigenvalue (#796) of the same p=2 pencil to ≤ 1e-8 relative,
 /// one-to-one, and the dense spectrum holds no eigenvalue in the returned
 /// window that the Arnoldi missed. The dense `β² = 0` cluster has the
 /// dimension of the free P2-Lagrange space.
 ///
-/// Measured (`h = b/8`, 401 free DOFs, dense null cluster of 105 = the free
+/// Measured (`h = b/4`, 401 free DOFs, dense null cluster of 105 = the free
 /// P2-Lagrange DOFs): windows of 5, 11 and 11 modes, each certified in one
 /// Arnoldi pass at Krylov dimension 48 with residuals ≤ 1.2e-13; worst
 /// `|Δβ²|/|β²|` 1.9e-13, 50000× under the bar.
