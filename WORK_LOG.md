@@ -5,9 +5,15 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ## Entries
 
+### 2026-12-10
+
+- **Issue #1032** (closed): TM guard: extend the acceptance tables to guides longer than the guard's reach (#955 option B)
+- **Issue #955** (closed): p=2 TM guard: compute the guide section's TM cutoff from the 3-D model to recover the coarse-mesh band
+
 ### 2026-12-09
 
 - **Issue #1892** (closed): Verify adaptive meshing acceptance before closing epic #835
+- **Issue #835** (closed): Epic: adaptive meshing — a-posteriori error estimation + AMR loop (v0.9.0)
 
 ### 2026-12-08
 
