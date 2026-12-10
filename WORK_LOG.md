@@ -7,6 +7,9 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ### 2026-12-10
 
+- **PR #1923**: feat: add the p=2 lossy hybrid port-face pencil and its slab golden
+- **Issue #1905** (closed): p=2 epic Phase 3b (child): lossy hybrid face pencil (#819) at p=2 and the lossy-slab golden
+- **Issue #1416** (closed): Prune superseded papers version snapshots (~440 MB tracked)
 - **Issue #1032** (closed): TM guard: extend the acceptance tables to guides longer than the guard's reach (#955 option B)
 - **Issue #955** (closed): p=2 TM guard: compute the guide section's TM cutoff from the 3-D model to recover the coarse-mesh band
 
