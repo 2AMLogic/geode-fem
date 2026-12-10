@@ -79,7 +79,10 @@
 
 use faer::c64;
 
-use super::{MeshError, TaggedTetMesh, TetMesh, read_tagged_tet_mesh};
+use super::{
+    MeshError, TaggedTetMesh, TetMesh, lumped_port_geometry, permittivity_by_tag,
+    read_tagged_tet_mesh, tets_with_tag, triangles_with_tag,
+};
 use crate::driven::ports::LumpedPort;
 
 // The `PHYS_*` constants record the numeric physical tags the **current**
@@ -274,11 +277,7 @@ pub struct TransmonFixture {
 impl TransmonFixture {
     /// Triangles carrying the given 2D physical tag.
     pub fn triangles_with_tag(&self, tag: i32) -> Vec<[u32; 3]> {
-        self.boundary_triangles
-            .iter()
-            .zip(self.triangle_physical_tags.iter())
-            .filter_map(|(tri, &t)| if t == tag { Some(*tri) } else { None })
-            .collect()
+        triangles_with_tag(&self.boundary_triangles, &self.triangle_physical_tags, tag)
     }
 
     /// Metal PEC faces (the `"metal"` group) — feed to
@@ -315,11 +314,7 @@ impl TransmonFixture {
     /// 0-based tet indices (into `mesh.tets`) carrying the given 3D
     /// physical tag.
     pub fn tets_with_tag(&self, tag: i32) -> Vec<u32> {
-        self.tet_physical_tags
-            .iter()
-            .enumerate()
-            .filter_map(|(i, &t)| if t == tag { Some(i as u32) } else { None })
-            .collect()
+        tets_with_tag(&self.tet_physical_tags, tag)
     }
 
     /// Substrate (sapphire) tets (the `"substrate"` group).
@@ -334,7 +329,7 @@ impl TransmonFixture {
 
     /// Per-tet complex relative permittivity from a tag → ε map.
     pub fn epsilon_r_by_tag(&self, f: impl Fn(i32) -> c64) -> Vec<c64> {
-        self.tet_physical_tags.iter().map(|&t| f(t)).collect()
+        permittivity_by_tag(&self.tet_physical_tags, f)
     }
 
     /// Per-tet **scalar** relative permittivity for the Phase-A smoke
@@ -595,30 +590,11 @@ impl TransmonFixture {
             !faces.is_empty(),
             "transmon fixture carries no triangles for port tag {tag}"
         );
-
-        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        let mut area = 0.0_f64;
-        for tri in &faces {
-            let v: [[f64; 3]; 3] = std::array::from_fn(|k| self.mesh.nodes[tri[k] as usize]);
-            for p in &v {
-                let along = p[0] * e_hat[0] + p[1] * e_hat[1] + p[2] * e_hat[2];
-                lo = lo.min(along);
-                hi = hi.max(along);
-            }
-            let e1 = [v[1][0] - v[0][0], v[1][1] - v[0][1], v[1][2] - v[0][2]];
-            let e2 = [v[2][0] - v[0][0], v[2][1] - v[0][1], v[2][2] - v[0][2]];
-            let cx = e1[1] * e2[2] - e1[2] * e2[1];
-            let cy = e1[2] * e2[0] - e1[0] * e2[2];
-            let cz = e1[0] * e2[1] - e1[1] * e2[0];
-            area += 0.5 * (cx * cx + cy * cy + cz * cz).sqrt();
-        }
-        // Fall back to a unit gap if the port is perpendicular to `ê`
-        // (degenerate extent) so `width = area / length` stays finite.
-        let length = (hi - lo).max(f64::EPSILON);
+        let (length, width) = lumped_port_geometry(&self.mesh, &faces, e_hat);
         TransmonPort {
             faces,
             e_hat,
-            width: area / length,
+            width,
             length,
         }
     }

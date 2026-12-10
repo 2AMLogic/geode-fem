@@ -54,6 +54,26 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || (github.event.pull_request.number || github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# CI build profile and linker optimizations (kept out of Cargo.toml so
+# release.yml still ships thin-LTO / single-CGU release binaries):
+# - Disable thin-LTO and restore 16 CGUs on release test builds: keeps full
+#   -O3 numerical optimization while eliminating per-binary thin-LTO linking
+#   overhead across `build-and-test` and `geode-cli-release`.
+# - Link x86_64-unknown-linux-gnu builds with clang + lld (both preinstalled
+#   on ubuntu-latest and ubuntu-24.04).
+# - Use line-tables-only debug info on dev/test builds and disable incremental
+#   artifacts on ephemeral CI runners to shrink target/.
+# - Caches use Swatinem/rust-cache@v2 (third-party deps only, main-only save)
+#   so PR branches stop overflowing the 10 GB Actions cache quota.
+env:
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_INCREMENTAL: "0"
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=lld
+
 jobs:
   build-and-test:
     name: cargo test --features arpack (linux)
@@ -84,14 +104,12 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: Cache cargo registry + target
-        uses: actions/cache@v6
+      - name: Restore / save Rust dependency cache (main-only save)
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-arpack-${{ hashFiles('**/Cargo.lock') }}
+          shared-key: arpack-build-and-test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: "true"
 
       # The runner is headless ubuntu-latest — no Vulkan/CUDA adapter — so
       # we build against the CPU (`ndarray`) backend.
@@ -361,6 +379,14 @@ jobs:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: short
       GEODE_REQUIRE_GMSH: "1"
+      # Optimize workspace crates (`geode-core` + `geode` binary built under
+      # `dev` for CARGO_BIN_EXE_geode, plus `test` harnesses) at -O2 while
+      # keeping debug-assertions and overflow-checks ON (Cargo binds both to
+      # the dev/test profile independently of opt-level). Without this,
+      # `[profile.test.package."*"]` optimizes third-party deps only and
+      # geode-core's unoptimized FEM loops spend ~57 min in test execution.
+      CARGO_PROFILE_DEV_OPT_LEVEL: "2"
+      CARGO_PROFILE_TEST_OPT_LEVEL: "2"
     steps:
       - uses: actions/checkout@v7
 
@@ -378,14 +404,12 @@ jobs:
             *) echo "::error::Gmsh $V is not the measured-green 4.12.x (see #1632); the runner image or apt suite moved."; exit 1 ;;
           esac
 
-      - name: Cache cargo registry + target
-        uses: actions/cache@v6
+      - name: Restore / save Rust dependency cache (main-only save)
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-geode-cli-${{ hashFiles('**/Cargo.lock') }}
+          shared-key: geode-cli-dev-opt2
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: "true"
 
       - name: Run geode-cli tests (default tier, CPU backend)
         run: |
@@ -441,14 +465,12 @@ jobs:
             *) echo "::error::Gmsh $V is not the measured-green 4.12.x (see #1632); the runner image or apt suite moved."; exit 1 ;;
           esac
 
-      - name: Cache cargo registry + target
-        uses: actions/cache@v6
+      - name: Restore / save Rust dependency cache (main-only save)
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-geode-cli-release-${{ hashFiles('**/Cargo.lock') }}
+          shared-key: geode-cli-release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: "true"
 
       # The inductance benchmark tier (#714): finer coax/triax mesh at the
       # 1 % oracle bar + monotone convergence + library parity. ~1 min in

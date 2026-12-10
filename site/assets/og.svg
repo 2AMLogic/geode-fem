@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <filter id="glow-orange" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="5" result="b1"/>
+      <feGaussianBlur stdDeviation="16" result="b2"/>
+      <feMerge>
+        <feMergeNode in="b2"/>
+        <feMergeNode in="b1"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="glow-cyan" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="4" result="b1"/>
+      <feGaussianBlur stdDeviation="14" result="b2"/>
+      <feMerge>
+        <feMergeNode in="b2"/>
+        <feMergeNode in="b1"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#161b24" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect width="1200" height="630" fill="#0b0e13"/>
+  <rect width="1200" height="630" fill="url(#grid)" opacity="0.85"/>
+  <rect x="28" y="28" width="1144" height="574" rx="8" fill="#10141b" fill-opacity="0.72" stroke="#232a36" stroke-width="1.5"/>
+
+  <!-- Top Instrument Header -->
+  <text x="68" y="84" fill="#ffa028" font-family="ui-sans-serif, -apple-system, Helvetica, Arial, sans-serif" font-size="22" font-weight="800" letter-spacing="5" filter="url(#glow-orange)">2AM LOGIC</text>
+  <text x="262" y="84" fill="#232a36" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22">//</text>
+  <text x="302" y="84" fill="#3ee0e8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22" font-weight="700" filter="url(#glow-cyan)">geode-fem</text>
+  <rect x="944" y="58" width="188" height="34" rx="17" fill="#161b24" stroke="#cc7d1a" stroke-width="1"/>
+  <text x="1038" y="80" text-anchor="middle" fill="#ffa028" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" letter-spacing="1.5">RUST · H(CURL) FEM</text>
+
+  <!-- Main Headline -->
+  <text x="68" y="164" fill="#ffffff" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="42" font-weight="700">Differentiable 3D Maxwell</text>
+  <text x="68" y="216" fill="#c6cdd6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="38" font-weight="600">&amp; Discrete Shape Adjoint</text>
+  <text x="68" y="264" fill="#8d97a5" font-family="ui-sans-serif, -apple-system, Helvetica, Arial, sans-serif" font-size="18">38 exact shape derivatives at 1.32× forward LU cost. Validated against AWS Palace.</text>
+
+  <!-- Left Telemetry Cards -->
+  <g transform="translate(68, 314)">
+    <rect width="330" height="114" rx="6" fill="#161b24" stroke="#232a36"/>
+    <text x="20" y="30" fill="#8d97a5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" letter-spacing="0.8">38-DOF CONFORMAL PATCH (−9.5 dB)</text>
+    <text x="20" y="74" fill="#ffa028" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="34" font-weight="700" filter="url(#glow-orange)">35 SOLVES</text>
+    <text x="20" y="100" fill="#8d97a5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">vs 385 CMA-ES (11×) · 1,365 FD (39×)</text>
+  </g>
+
+  <g transform="translate(418, 314)">
+    <rect width="330" height="114" rx="6" fill="#161b24" stroke="#232a36"/>
+    <text x="20" y="30" fill="#8d97a5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" letter-spacing="0.8">18-PARAM NONLINEAR PM MOTOR</text>
+    <text x="20" y="74" fill="#ffa028" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="34" font-weight="700">7.79× WALL</text>
+    <text x="20" y="100" fill="#8d97a5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">45/45 uncensored wins · ~5% grad time</text>
+  </g>
+
+  <g transform="translate(68, 446)">
+    <rect width="680" height="106" rx="6" fill="#161b24" stroke="#232a36"/>
+    <text x="20" y="30" fill="#8d97a5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" letter-spacing="0.8">AWS PALACE &amp; ANALYTIC ORACLE LEDGER</text>
+    <text x="20" y="66" fill="#3ee0e8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22.5" font-weight="700" filter="url(#glow-cyan)">0.00005% QUBIT · 0.032% CAVITY · −2.6% PEEC</text>
+    <text x="20" y="92" fill="#8d97a5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">133k-DOF Transmon · 77k-edge Au/SiC Spiral · 0.71% Arkkio Torque · geode.2amlogic.com</text>
+  </g>
+
+  <!-- Right Instrument Scope Diagram: Morphed Conformal Patch + Adjoint Vectors -->
+  <g transform="translate(778, 126)">
+    <rect width="354" height="426" rx="6" fill="#161b24" stroke="#232a36"/>
+    <text x="18" y="28" fill="#8d97a5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" letter-spacing="1">SCOPE // R=100mm CYLINDER CHART (s, y)</text>
+    <line x1="18" y1="40" x2="336" y2="40" stroke="#232a36"/>
+
+    <!-- Initial dashed patch -->
+    <rect x="72" y="94" width="210" height="162" fill="none" stroke="#8d97a5" stroke-width="1.5" stroke-dasharray="6,5"/>
+    <!-- Morphed conformal copper shape -->
+    <path d="M 80 104 C 115 109, 145 114, 177 114 C 209 114, 239 109, 274 104 C 282 135, 294 155, 294 175 C 294 195, 280 220, 272 248 C 238 242, 208 238, 177 238 C 146 238, 116 242, 82 248 C 74 220, 60 195, 60 175 C 60 155, 72 135, 80 104 Z"
+          fill="#3ee0e8" fill-opacity="0.10" stroke="#3ee0e8" stroke-width="2.4" filter="url(#glow-cyan)"/>
+
+    <!-- Adjoint Sensitivity Arrows -->
+    <g stroke="#ffa028" stroke-width="2" fill="#ffa028" filter="url(#glow-orange)">
+      <line x1="125" y1="92" x2="125" y2="112"/><polygon points="125,116 121,109 129,109"/>
+      <line x1="177" y1="90" x2="177" y2="114"/><polygon points="177,118 173,111 181,111"/>
+      <line x1="229" y1="92" x2="229" y2="112"/><polygon points="229,116 225,109 233,109"/>
+      <line x1="125" y1="258" x2="125" y2="239"/><polygon points="125,235 121,242 129,242"/>
+      <line x1="177" y1="260" x2="177" y2="237"/><polygon points="177,233 173,240 181,240"/>
+      <line x1="229" y1="258" x2="229" y2="239"/><polygon points="229,235 225,242 233,242"/>
+      <line x1="282" y1="175" x2="303" y2="175"/><polygon points="307,175 300,171 300,179"/>
+      <line x1="72" y1="175" x2="51" y2="175"/><polygon points="47,175 54,171 54,179"/>
+    </g>
+    <!-- Feed Probe -->
+    <circle cx="177" cy="136" r="5" fill="#ffa028"/>
+    <text x="190" y="140" fill="#ffa028" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">FEED ∂G/∂p</text>
+
+    <!-- Mini S11 trace -->
+    <line x1="18" y1="286" x2="336" y2="286" stroke="#232a36"/>
+    <text x="18" y="306" fill="#8d97a5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">|S₁₁(f)| BAND SNAP AT SOLVE 0035</text>
+    <rect x="118" y="318" width="118" height="86" fill="#3ee0e8" fill-opacity="0.06"/>
+    <line x1="28" y1="352" x2="326" y2="352" stroke="#ffa028" stroke-width="1" stroke-dasharray="4,4"/>
+    <text x="32" y="347" fill="#ffa028" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">−10 dB</text>
+    <path d="M 28 326 Q 90 330, 140 368 Q 177 400, 214 368 Q 264 330, 326 326" fill="none" stroke="#3ee0e8" stroke-width="2.4" filter="url(#glow-cyan)"/>
+  </g>
+</svg>

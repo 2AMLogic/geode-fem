@@ -74,6 +74,7 @@ use faer::Mat;
 use faer::c64;
 use faer::sparse::{SparseColMat, SparseColMatRef, Triplet};
 
+use crate::derham::{DERHAM_RANK_THRESHOLD_REL, rank_via_svd, restrict_gradient_dense};
 use crate::eigen::complex::{CheckedComplexEigenpairs, SparseComplexShiftInvertLanczos};
 use crate::eigen::dense::{EigenError, EigenPair};
 use crate::eigen::lanczos::{CheckedEigenpairs, ConvergenceCheck, SparseShiftInvertLanczos};
@@ -2078,6 +2079,37 @@ pub(crate) fn tri_nedelec2_dofs(
     out
 }
 
+/// For a triangle given by its **ascending** vertex triple `s`, return the
+/// global IDs of its three edges in [`TRI_LOCAL_EDGES`] order (looked up in
+/// the sorted edge table `edges`, [`TriMesh::edges`]) and its 8 global
+/// transverse p=2 DOFs in the local DOF order `[W₀, Q₀, W₁, Q₁, W₂, Q₂, I₀, I₁]`.
+///
+/// Every edge of the sorted triple already runs low to high, so the row
+/// handed to [`tri_nedelec2_dofs`] carries unit signs and the layout is
+/// [`tri_nedelec2_dofs`]'s without its orientation factors: edge `e` owns
+/// `2e` and `2e + 1`, triangle `t` owns `2·|edges| + 2t` and `2·|edges| + 2t + 1`.
+///
+/// # Panics
+///
+/// Panics if an edge of the triangle is missing from `edges`.
+pub(crate) fn sorted_tri_nedelec2_dofs(
+    s: [u32; 3],
+    edges: &[[u32; 2]],
+    tri_index: usize,
+) -> ([usize; 3], [usize; 8]) {
+    let mut edge_ids = [0usize; 3];
+    let mut row = [(0u32, 1i8); 3];
+    for (k, (a, b)) in TRI_LOCAL_EDGES.into_iter().enumerate() {
+        let e = edges
+            .binary_search(&[s[a], s[b]])
+            .expect("an edge of a triangle is in the mesh edge table");
+        edge_ids[k] = e;
+        row[k] = (e as u32, 1);
+    }
+    let dofs = tri_nedelec2_dofs(&row, tri_index, edges.len()).map(|(g, _)| g);
+    (edge_ids, dofs)
+}
+
 /// Assemble the dense global p=2 Nédélec curl-curl stiffness `K` and
 /// **ε-weighted** mass `M` for a 2-D triangle mesh.
 ///
@@ -2896,73 +2928,29 @@ pub fn apply_pec_2d(
 /// identity `kernel(K) = image(d⁰)` holds in the 2-D Whitney pair too,
 /// so this is exactly the count of near-zero eigenvalues of the
 /// generalized pencil `(K_int, M_int)`. Mirrors
-/// `nedelec_assembly::spurious_dim_from_derham` for the 3-D case.
+/// `nedelec_assembly::spurious_dim_from_derham` for the 3-D case, and
+/// shares its rank threshold, `DERHAM_RANK_THRESHOLD_REL`.
 pub fn spurious_dim_2d(
     mesh: &TriMesh,
     interior_edge_mask: &[bool],
     interior_node_mask: &[bool],
 ) -> usize {
     let d0 = restrict_gradient_dense_2d(mesh, interior_edge_mask, interior_node_mask);
-    rank_via_svd_2d(&d0, 1e-12)
+    rank_via_svd(&d0, DERHAM_RANK_THRESHOLD_REL)
 }
 
 /// Build the dense interior×interior restriction of the de-Rham `d⁰`
-/// operator (discrete gradient) directly from the 2-D edge list.
+/// operator (discrete gradient) from the 2-D edge list.
 ///
-/// Each edge contributes `±1` at its two endpoint columns, filtered to
-/// `edge_mask[i] && node_mask[a] && node_mask[b]`.
+/// The `TriMesh` form of [`crate::derham::restrict_gradient_dense`], which
+/// owns the body and the sign convention; see there for the masks and the
+/// returned layout.
 pub fn restrict_gradient_dense_2d(
     mesh: &TriMesh,
     edge_mask: &[bool],
     node_mask: &[bool],
 ) -> Mat<f64> {
-    let mut node_to_interior: Vec<Option<usize>> = Vec::with_capacity(node_mask.len());
-    let mut n_interior_nodes = 0usize;
-    for &b in node_mask {
-        if b {
-            node_to_interior.push(Some(n_interior_nodes));
-            n_interior_nodes += 1;
-        } else {
-            node_to_interior.push(None);
-        }
-    }
-    let mut edge_to_interior: Vec<Option<usize>> = Vec::with_capacity(edge_mask.len());
-    let mut n_interior_edges = 0usize;
-    for &b in edge_mask {
-        if b {
-            edge_to_interior.push(Some(n_interior_edges));
-            n_interior_edges += 1;
-        } else {
-            edge_to_interior.push(None);
-        }
-    }
-    let edges = mesh.edges();
-    assert_eq!(edges.len(), edge_mask.len());
-    assert_eq!(node_mask.len(), mesh.n_nodes());
-
-    let mut d0 = Mat::<f64>::zeros(n_interior_edges, n_interior_nodes);
-    for (edge_idx, &[a, b]) in edges.iter().enumerate() {
-        let Some(row) = edge_to_interior[edge_idx] else {
-            continue;
-        };
-        if let Some(col) = node_to_interior[a as usize] {
-            d0[(row, col)] = -1.0;
-        }
-        if let Some(col) = node_to_interior[b as usize] {
-            d0[(row, col)] = 1.0;
-        }
-    }
-    d0
-}
-
-fn rank_via_svd_2d(d0: &Mat<f64>, threshold_rel: f64) -> usize {
-    let sigmas = d0
-        .as_ref()
-        .singular_values()
-        .expect("dense SVD of d⁰_interior failed");
-    let sigma_max = sigmas.first().copied().unwrap_or(0.0);
-    let threshold = threshold_rel * sigma_max;
-    sigmas.iter().filter(|&&s| s > threshold).count()
+    restrict_gradient_dense(&mesh.edges(), mesh.n_nodes(), edge_mask, node_mask)
 }
 
 mod cladding_bc;

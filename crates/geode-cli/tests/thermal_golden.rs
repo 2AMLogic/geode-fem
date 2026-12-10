@@ -26,6 +26,8 @@ const T0: f64 = 300.0;
 
 #[path = "support/cli.rs"]
 mod cli_support;
+#[path = "support/static_spec.rs"]
+mod static_spec;
 use cli_support::geode;
 
 fn bar_mesh() -> TetMesh {
@@ -176,6 +178,23 @@ fn unlisted_region_and_wrong_subcommand_are_rejected() {
     );
     let e = run(&dir, "self-heating", "wrong", &s).expect_err("wrong subcommand");
     assert!(e.contains("geode thermal"), "{e}");
+}
+
+#[test]
+fn full_wave_sections_are_rejected_pre_mesh() {
+    let dir = Scratch::new("geode-", "thermal-static");
+    let mesh = Path::new("does-not-exist.msh");
+    let thermal = spec(
+        mesh,
+        "thermal",
+        json!({
+            "regions": [{"physical_group": "bar", "conductivity_w_m_k": 40.0}],
+            "fixed_temperatures": fixed_ends()
+        }),
+    );
+    static_spec::assert_rejects_full_wave_sections(&dir, "thermal", &thermal);
+    let self_heating = self_heating_spec(mesh, 1.0e-2, json!({}));
+    static_spec::assert_rejects_full_wave_sections(&dir, "self-heating", &self_heating);
 }
 
 fn self_heating_spec(path: &Path, volts: f64, picard: Value) -> Value {

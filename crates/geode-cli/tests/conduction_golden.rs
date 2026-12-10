@@ -25,6 +25,8 @@ const TOL: f64 = 1e-9;
 
 #[path = "support/cli.rs"]
 mod cli_support;
+#[path = "support/static_spec.rs"]
+mod static_spec;
 use cli_support::geode;
 
 /// Write the bar mesh; returns its path.
@@ -202,6 +204,13 @@ fn invalid_specs_are_rejected() {
         ),
         "one analysis",
     );
+}
+
+#[test]
+fn full_wave_sections_are_rejected_pre_mesh() {
+    let dir = Scratch::new("geode-", "conduction-static");
+    let base = spec(Path::new("does-not-exist.msh"), json!({}));
+    static_spec::assert_rejects_full_wave_sections(&dir, "conduction", &base);
 }
 
 /// Numbers of the `DataArray` whose tag line contains `needle`.

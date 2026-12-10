@@ -66,9 +66,20 @@
 //!   order-agnostic, because the medium only changes the scalars `β` and
 //!   `y`.
 //!
-//! **Hybrid ports** (inhomogeneous cross-sections) at p=2 return
-//! [`DrivenError::UnsupportedAtOrder`]. They need a matched Nédélec-2 +
-//! P2-Lagrange `E_z` face pencil, which is Epic #836 Phase 3b.
+//! **Hybrid ports** (inhomogeneous cross-sections) at p=2 (Epic #836 Phase
+//! 3b, issue #1908) run the same spec-sweep driver as at p=1
+//! ([`super::hybrid`]) on the order-generic face context
+//! ([`super::hybrid_state`]): the modes come from the matched Nédélec-2 +
+//! P2-Lagrange `E_z` face pencil
+//! ([`crate::analytic::port_modes::solve_hybrid_port_modes_p2`]), their
+//! transverse field is lifted by [`PortFaceProjection::lift_p2`] (a unit-sign
+//! scatter) and the modal flux is the p=2 trace kernel `f̂ = S_p w` of the
+//! lifted pairing vector — the p=2 geometric flux
+//! ([`modal_flux_on_space`]) — so `f̂ = S_p e` when `E_z = 0`. The per-`ω`
+//! re-solve, tracking by continuity, degenerate-cluster subspace tracking,
+//! completeness guard, evanescent termination, line impedances and accuracy
+//! reports are the Phase 2 ones, unchanged. A **lossy / dispersive** hybrid
+//! face at p=2 is still [`DrivenError::UnsupportedAtOrder`] (issue #1905).
 
 use std::collections::HashMap;
 
@@ -139,6 +150,7 @@ impl PortFaceProjection {
         2 * self.edges.len() + 2 * self.tri_mesh.tris.len()
     }
 
+    /// The p=2 DOF layout of the projected face (module docs).
     fn layout_p2(&self) -> FaceLayoutP2 {
         let n_edges = self.edges.len();
         let lookup: HashMap<(u32, u32), usize> = self
@@ -339,6 +351,17 @@ impl PortFaceProjection {
             .collect())
     }
 
+    /// [`Self::p2_samples`] on the face's own p=2 layout, for callers
+    /// outside this module: the p=2 hybrid ports' first-frequency sign rule
+    /// ([`super::hybrid_state::FaceCtx::reference_sign`]) reads the same
+    /// samples of a mode's transverse field.
+    pub(super) fn p2_samples_of(
+        &self,
+        vectors: &[&[f64]],
+    ) -> (GaugeQuadrature, Vec<Vec<[f64; 2]>>) {
+        self.p2_samples(&self.layout_p2(), vectors)
+    }
+
     /// Degree-4 quadrature of the face and the p=2 trace fields of the face
     /// vectors `vectors` (the [`PortFaceModeP2::dofs`] layout) at its
     /// samples, in the canonical frame's bounding box (the p=2 input of
@@ -381,6 +404,51 @@ impl PortFaceProjection {
         (quad, fields)
     }
 
+    /// The p=2 lift as a scatter map: the 3-D DOF of every face p=2 DOF (the
+    /// [`PortFaceModeP2::dofs`] layout), for a **p=2** `space` (module docs:
+    /// unit sign, no mixing). Face edge `e` of [`Self::edges`] maps `2e`,
+    /// `2e + 1` onto the 3-D edge's `(W, Q)` pair and face triangle `t` maps
+    /// `2E + 2t`, `2E + 2t + 1` onto the 3-D face's `(φ0, φ1)` pair.
+    ///
+    /// # Errors
+    ///
+    /// [`PortFaceError::EdgeNotInMesh`] / [`PortFaceError::NoAdjacentTet`]
+    /// if a face edge / triangle is not an edge / face of the space's mesh.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `space` is not a p=2 space.
+    pub(crate) fn lift_map_p2(&self, space: &HcurlSpace) -> Result<Vec<usize>, PortFaceError> {
+        assert_eq!(
+            space.order(),
+            ElementOrder::P2,
+            "lift_map_p2 needs a p=2 space"
+        );
+        let n_edges = self.edges.len();
+        let mut out = vec![0usize; self.n_dofs_p2()];
+        for (e, g) in self.global_edges.iter().enumerate() {
+            let ge = space
+                .edges()
+                .binary_search(g)
+                .map_err(|_| PortFaceError::EdgeNotInMesh { edge: *g })?;
+            let d = space.edge_dofs(ge);
+            out[2 * e] = d[0] as usize;
+            out[2 * e + 1] = d[1] as usize;
+        }
+        for (t, tri) in self.tri_mesh.tris.iter().enumerate() {
+            let mut g = tri.map(|l| self.local_to_global[l as usize]);
+            g.sort_unstable();
+            let gf = space
+                .faces()
+                .binary_search(&g)
+                .map_err(|_| PortFaceError::NoAdjacentTet { index: t })?;
+            let d = space.face_dofs(gf);
+            out[2 * n_edges + 2 * t] = d[0] as usize;
+            out[2 * n_edges + 2 * t + 1] = d[1] as usize;
+        }
+        Ok(out)
+    }
+
     /// Lift a face p=2 vector (the [`PortFaceModeP2::dofs`] layout) onto the
     /// full DOF vector of the **p=2** `space` (module docs: a unit-sign
     /// scatter). Off-face DOFs are zero.
@@ -401,27 +469,10 @@ impl PortFaceProjection {
     ) -> Result<Vec<f64>, PortFaceError> {
         assert_eq!(space.order(), ElementOrder::P2, "lift_p2 needs a p=2 space");
         assert_eq!(face_dofs.len(), self.n_dofs_p2(), "face DOF vector length");
-        let n_edges = self.edges.len();
+        let lift = self.lift_map_p2(space)?;
         let mut out = vec![0.0_f64; space.n_dofs()];
-        for (e, g) in self.global_edges.iter().enumerate() {
-            let ge = space
-                .edges()
-                .binary_search(g)
-                .map_err(|_| PortFaceError::EdgeNotInMesh { edge: *g })?;
-            let d = space.edge_dofs(ge);
-            out[d[0] as usize] = face_dofs[2 * e];
-            out[d[1] as usize] = face_dofs[2 * e + 1];
-        }
-        for (t, tri) in self.tri_mesh.tris.iter().enumerate() {
-            let mut g = tri.map(|l| self.local_to_global[l as usize]);
-            g.sort_unstable();
-            let gf = space
-                .faces()
-                .binary_search(&g)
-                .map_err(|_| PortFaceError::NoAdjacentTet { index: t })?;
-            let d = space.face_dofs(gf);
-            out[d[0] as usize] = face_dofs[2 * n_edges + 2 * t];
-            out[d[1] as usize] = face_dofs[2 * n_edges + 2 * t + 1];
+        for (&g, &v) in lift.iter().zip(face_dofs) {
+            out[g] = v;
         }
         Ok(out)
     }
@@ -864,35 +915,20 @@ fn mixed_p2<B: burn::tensor::backend::Backend>(
     )
 }
 
-/// The geometric ports of a spec list at p=2, or the Phase 3b error for the
-/// first hybrid port.
-fn geometric_ports_p2(
-    space: &HcurlSpace,
-    wave: &[WavePortSpec],
-) -> Result<Vec<WavePort>, DrivenError> {
-    wave.iter()
-        .map(|spec| match spec {
-            WavePortSpec::Geometric(p) => Ok(p.clone()),
-            WavePortSpec::Hybrid(_) => Err(DrivenError::UnsupportedAtOrder {
-                order: space.order(),
-                feature: "hybrid (inhomogeneous cross-section) wave ports (Epic #836 Phase 3b)",
-            }),
-        })
-        .collect()
-}
-
 /// [`super::solve_mixed_port_spec_sweep_with_mode`] on an order-pluggable
-/// [`HcurlSpace`] (issue #884).
+/// [`HcurlSpace`] (issues #884 and #1908).
 ///
 /// - **p=1:** calls it verbatim, so the result is bit-identical.
-/// - **p=2:** geometric ports only, through
-///   [`solve_mixed_port_sweep_on_space`]. There are no hybrid reports or
-///   warnings.
+/// - **p=2:** the order-generic spec driver of the hybrid-port path (its
+///   module docs, section "p=2"): geometric ports through
+///   [`solve_mixed_port_sweep_on_space`]'s p=2 channels and operator, hybrid
+///   ports through the p=2 face pencil with the Phase 2 reports and warnings.
 ///
 /// # Errors
 ///
-/// [`DrivenError::UnsupportedAtOrder`] at p=2 for any hybrid port (Epic #836
-/// Phase 3b); otherwise as [`solve_mixed_port_sweep_on_space`].
+/// As [`solve_mixed_port_sweep_on_space`]; at p=2,
+/// [`DrivenError::UnsupportedAtOrder`] for a lossy / dispersive hybrid face
+/// (issue #1905).
 #[allow(clippy::too_many_arguments)]
 pub fn solve_mixed_port_spec_sweep_on_space<B: burn::tensor::backend::Backend>(
     space: &HcurlSpace,
@@ -922,30 +958,24 @@ pub fn solve_mixed_port_spec_sweep_on_space<B: burn::tensor::backend::Backend>(
             device,
         );
     }
-    let ports = geometric_ports_p2(space, wave)?;
-    let points = solve_mixed_port_sweep_on_space::<B>(
+    super::hybrid::mixed_spec_sweep_on_space::<B>(
         space,
         mesh,
         materials,
         sigma_tet,
         bcs,
         lumped,
-        &ports,
+        wave,
         surfaces,
         omegas,
         solver_mode,
         device,
-    )?;
-    Ok(MixedPortSpecSweep {
-        points,
-        hybrid: Vec::new(),
-        warnings: Vec::new(),
-    })
+    )
 }
 
 /// [`super::solve_wave_port_spec_sweep_with_mode`] on an order-pluggable
-/// [`HcurlSpace`] (issue #884). The p=1 arm calls it verbatim; at p=2 the
-/// ports must be geometric.
+/// [`HcurlSpace`] (issues #884 and #1908). The p=1 arm calls it verbatim; at
+/// p=2 it is [`solve_mixed_port_spec_sweep_on_space`] without lumped ports.
 ///
 /// # Errors
 ///
@@ -977,22 +1007,28 @@ pub fn solve_wave_port_spec_sweep_on_space<B: burn::tensor::backend::Backend>(
             device,
         );
     }
-    let geometric = geometric_ports_p2(space, ports)?;
-    let points = solve_wave_port_sweep_on_space::<B>(
+    if ports.is_empty() {
+        return Err(DrivenError::InvalidPort {
+            index: 0,
+            reason: "wave-port S-parameter extraction needs at least one port".to_string(),
+        });
+    }
+    let out = solve_mixed_port_spec_sweep_on_space::<B>(
         space,
         mesh,
         materials,
         sigma_tet,
         bcs,
-        &geometric,
+        &[],
+        ports,
         surfaces,
         omegas,
         solver_mode,
         device,
     )?;
     Ok(WavePortSpecSweep {
-        points,
-        hybrid: Vec::new(),
-        warnings: Vec::new(),
+        points: out.points.into_iter().map(wave_point).collect(),
+        hybrid: out.hybrid,
+        warnings: out.warnings,
     })
 }

@@ -37,6 +37,45 @@
 //! impedance depends on the shield. A small box lowers `Z₀` (about −3.3 %
 //! for an `8h × 5h` box at `w/h = 1.9`, `ε_r = 4.4`). That is physics, so
 //! no refinement removes it and this estimate does not flag it.
+//!
+//! # p=2 (Epic #836 Phase 3b, issue #1908)
+//!
+//! [`LineGeom::new_p2`] is the same operators on the p=2 face layout, for the
+//! line-impedance estimate of a p=2 hybrid wave port: the p=2 blocks and
+//! matched gradient, each conductor at its P2-Lagrange nodes and each
+//! voltage path as the Whitney line integrals of its mesh-edge steps. The
+//! localisation below and the lossy evaluation read the P1 layout and stay
+//! p=1.
+//!
+//! # Localisation (Epic #835 Phase 5b, issue #1898)
+//!
+//! The same two line evaluations also say **where** on the coarse face the
+//! error of a selected impedance lives ([`impedance_local_indicator`]). Every
+//! impedance is a ratio `Z = n/d` of two per-triangle sums: `Z_PI = 2P/Q`
+//! with `Q = Σ_c I_c²`, `Z_PV = V²/(2P)` with `V² = Σ_c V_c²`, and
+//! `Z_VI = √(V²/Q)`. The conductor currents and path voltages are split into
+//! per-triangle shares that add up to them ([`TriangleLines`]); on the `h/2`
+//! face the four children of a coarse triangle are one share. The power is
+//! not: the modes are B-normalised, so `P = β/(2k₀η₀)` on every level and its
+//! change between the levels is a global scale, which is attributed to each
+//! triangle in proportion to the refined power density. With
+//! `δn_T = n_{h,T} − n_{h/2,T}` (likewise `d`),
+//!
+//! ```text
+//!   Z_h − Z_{h/2} = Σ_T g_T,    g_T = (d_{h/2} δn_T − n_{h/2} δd_T) / (d_h d_{h/2}) / s,
+//! ```
+//!
+//! exactly (`s = 1`; for `Z_VI`, whose difference of square roots is
+//! rationalised, `s = Z_h + Z_{h/2}`). The signed contributions `g_T` are the
+//! localisation; the indicator handed to the Dörfler rule is
+//! `η_T = |g_T| / |Z_{h/2}|`, whose sum bounds the measured relative change
+//! from above. The shares are taken in the modes' own normalization, the one
+//! the line reports are computed in.
+//!
+//! The adaptive loop's marking ([`crate::adapt::port_marking`]) takes its
+//! `Z₀` estimate from here but refines on the mode's field indicator
+//! instead: under refinement the signed contributions largely cancel, so
+//! their magnitudes do not locate the error.
 
 use std::collections::HashMap;
 
@@ -48,10 +87,15 @@ use super::hybrid_report::{
     HybridComplexLineReport, HybridLineReport, PortAccuracyOpts, PortWarning, PortWarningKind,
 };
 use crate::analytic::lossy_port_modes::{LossyHybridMode, dot_u, lossy_pairing_vector, rmatvec};
+use crate::analytic::port_mode_accuracy::UniformRefinement;
 use crate::analytic::port_modes::{
-    HybridBlocks, HybridPortMode, assemble_hybrid_blocks, discrete_gradient, sparse_matvec,
+    HybridBlocks, HybridPortMode, assemble_hybrid_blocks, assemble_hybrid_blocks_p2,
+    conductor_nodes_p2, discrete_gradient, discrete_gradient_p2, n_dof_2d_p2_lagrange,
+    sparse_matvec,
 };
-use crate::analytic::waveguide::{TriMesh, tri_p1_local};
+use crate::analytic::waveguide::{
+    TRI_LOCAL_EDGES, TriMesh, n_dof_2d_nedelec2, tri_bary_grads, tri_nedelec_local, tri_p1_local,
+};
 
 const ZERO: c64 = c64 { re: 0.0, im: 0.0 };
 
@@ -120,7 +164,10 @@ pub struct ImpedanceEstimate {
 }
 
 impl ImpedanceEstimate {
-    fn new(z: c64, z_refined: c64, rate: Option<f64>) -> Self {
+    /// The estimate of `z` against its refined value `z_refined`, with the
+    /// Richardson rate `rate` ([`observed_impedance_rate`]; `None`: the
+    /// conservative singular rate).
+    pub(crate) fn new(z: c64, z_refined: c64, rate: Option<f64>) -> Self {
         let rel_change = (z - z_refined).norm() / z_refined.norm();
         let (rate, rate_observed) = match rate {
             Some(p) => (p, true),
@@ -318,10 +365,15 @@ impl LineLevel {
 /// The line-quantity operators of one face level.
 pub(super) struct LineGeom {
     mesh: TriMesh,
+    eps_r: Vec<f64>,
     blocks: HybridBlocks,
     d: SparseColMat<usize, f64>,
     conductors: Vec<Vec<bool>>,
     paths: Vec<Vec<(usize, f64)>>,
+    /// `true` on the p=2 layout ([`Self::new_p2`]): P2-Lagrange conductor
+    /// masks and the localisation / lossy evaluations, which read the P1
+    /// layout, are unavailable.
+    p2: bool,
 }
 
 impl LineGeom {
@@ -343,11 +395,68 @@ impl LineGeom {
             .collect::<Option<Vec<_>>>()?;
         Some(Self {
             mesh: mesh.clone(),
+            eps_r: eps_r.to_vec(),
             d: discrete_gradient(mesh),
             blocks,
             conductors: level.conductors.clone(),
             paths,
+            p2: false,
         })
+    }
+
+    /// [`Self::new`] on the **p=2** layout of `level` (issue #1908): the
+    /// p=2 blocks and matched gradient, each conductor at its P2-Lagrange
+    /// nodes ([`conductor_nodes_p2`]: its vertices and the midpoints of the
+    /// PEC edges `!pec_edges` with both ends on it) and each voltage path as
+    /// the Whitney DOFs of its mesh-edge steps — the line integrals of the
+    /// p=2 field, exact on every mesh edge, so the refined level's path
+    /// through the edge midpoints is read the same way. `None` if the blocks
+    /// do not assemble or a path step is not a mesh edge.
+    pub(super) fn new_p2(
+        mesh: &TriMesh,
+        eps_r: &[f64],
+        level: &LineLevel,
+        pec_edges: &[bool],
+    ) -> Option<Self> {
+        let blocks = assemble_hybrid_blocks_p2(mesh, eps_r).ok()?;
+        let idx: HashMap<(u32, u32), usize> = mesh
+            .edges()
+            .iter()
+            .enumerate()
+            .map(|(i, e)| ((e[0], e[1]), i))
+            .collect();
+        let paths = level
+            .paths
+            .iter()
+            .map(|p| signed_path_at(p, &idx, 2))
+            .collect::<Option<Vec<_>>>()?;
+        let conductors = level
+            .conductors
+            .iter()
+            .map(|c| conductor_nodes_p2(mesh, c, pec_edges))
+            .collect();
+        Some(Self {
+            mesh: mesh.clone(),
+            eps_r: eps_r.to_vec(),
+            d: discrete_gradient_p2(mesh),
+            blocks,
+            conductors,
+            paths,
+            p2: true,
+        })
+    }
+
+    /// `true` when `m` lives on this level's lossless layout: at p=1 one
+    /// `ẽ_t` coefficient per mesh edge and one `ẽ_z` coefficient per node;
+    /// at p=2 the Nédélec-2 trace layout and the P2-Lagrange nodes. A mode
+    /// of the other order would index past these operators.
+    pub(super) fn fits(&self, m: &HybridPortMode) -> bool {
+        if self.p2 {
+            m.e_t.len() == n_dof_2d_nedelec2(&self.mesh)
+                && m.e_z.len() == n_dof_2d_p2_lagrange(&self.mesh)
+        } else {
+            m.e_t.len() == self.mesh.edges().len() && m.e_z.len() == self.mesh.n_nodes()
+        }
     }
 
     /// [`line_real`] on this level.
@@ -356,12 +465,17 @@ impl LineGeom {
     }
 
     /// [`line_complex`] on this level with per-triangle complex `eps`.
+    ///
+    /// # Panics
+    ///
+    /// Panics in debug builds on a p=2 level (the lossy path is p=1).
     pub(super) fn line_lossy(
         &self,
         m: &LossyHybridMode,
         k0: f64,
         eps: &[c64],
     ) -> Option<HybridComplexLineReport> {
+        debug_assert!(!self.p2, "the lossy line evaluation reads the P1 layout");
         line_complex(
             &self.blocks,
             &self.d,
@@ -373,6 +487,172 @@ impl LineGeom {
             eps,
         )
     }
+
+    /// The per-triangle shares of `m`'s line quantities on this level
+    /// ([`TriangleLines`]), which add up to the quantities of [`Self::line`].
+    /// `None` as there: without conductors or for `β² ≤ 0`; also `None` on a
+    /// p=2 level (the shares are evaluated on the P1 layout).
+    pub(super) fn triangle_lines(&self, m: &HybridPortMode, k0: f64) -> Option<TriangleLines> {
+        if self.p2 || self.conductors.is_empty() || !m.is_propagating() {
+            return None;
+        }
+        let beta = m.beta.re;
+        let eta = crate::constants::ETA_0_OHM;
+        let n_tris = self.mesh.n_tris();
+        let mut w = sparse_matvec(self.d.as_ref(), &m.e_z);
+        for (wi, &t) in w.iter_mut().zip(&m.e_t) {
+            *wi += t;
+        }
+        let tri_edges = self.mesh.tri_edges();
+        // How many triangles contain each edge: a path edge's line integral
+        // belongs to the edge, so it is split equally among them.
+        let mut containing: HashMap<u32, usize> = HashMap::with_capacity(m.e_t.len());
+        for row in &tri_edges {
+            for (e, _) in row {
+                *containing.entry(*e).or_default() += 1;
+            }
+        }
+        let mut out = TriangleLines {
+            power: vec![0.0; n_tris],
+            currents: vec![vec![0.0; n_tris]; self.conductors.len()],
+            voltages: vec![vec![0.0; n_tris]; self.paths.len()],
+        };
+        let points = |tri: [u32; 3]| tri.map(|n| self.mesh.nodes[n as usize]);
+        for (t, ((tri, row), &eps)) in self
+            .mesh
+            .tris
+            .iter()
+            .zip(&tri_edges)
+            .zip(&self.eps_r)
+            .enumerate()
+        {
+            let coords = points(*tri);
+            let (_, m_loc, _) = tri_nedelec_local(&coords);
+            let e_t = row.map(|(e, s)| f64::from(s) * m.e_t[e as usize]);
+            let d = row.map(|(e, s)| f64::from(s) * w[e as usize]);
+            out.power[t] = (0..3)
+                .map(|i| (0..3).map(|j| e_t[i] * m_loc[i][j] * d[j]).sum::<f64>())
+                .sum::<f64>()
+                / (2.0 * k0 * eta * beta);
+
+            // This triangle's share of the nodal Ampère sum, at its nodes.
+            let (s_loc, t_loc, _) = tri_p1_local(&coords);
+            let (_, gram, _, area) = tri_bary_grads(&coords);
+            let q: [f64; 3] = std::array::from_fn(|k| {
+                (0..3)
+                    .map(|i| {
+                        let (a, b) = TRI_LOCAL_EDGES[i];
+                        let (e, s) = row[i];
+                        f64::from(s) * (area / 3.0) * (gram[b][k] - gram[a][k]) * m.e_t[e as usize]
+                    })
+                    .chain((0..3).map(|p| {
+                        (s_loc[k][p] - k0 * k0 * eps * t_loc[k][p]) * m.e_z[tri[p] as usize]
+                    }))
+                    .sum()
+            });
+            for (shares, mask) in out.currents.iter_mut().zip(&self.conductors) {
+                shares[t] = -q
+                    .iter()
+                    .zip(tri)
+                    .filter(|(_, k)| mask[**k as usize])
+                    .map(|(x, _)| x)
+                    .sum::<f64>()
+                    / (k0 * eta);
+            }
+            for (shares, path) in out.voltages.iter_mut().zip(&self.paths) {
+                shares[t] = row
+                    .iter()
+                    .filter_map(|(e, _)| {
+                        path.iter()
+                            .find(|(p, _)| *p == *e as usize)
+                            .map(|&(_, sg)| sg * m.e_t[*e as usize] / containing[e] as f64)
+                    })
+                    .sum::<f64>()
+                    / beta;
+            }
+        }
+        Some(out)
+    }
+}
+
+/// Per-triangle shares of a mode's line quantities on one face level
+/// (module docs, *Localisation*): each adds up to the quantity of
+/// [`line_real`].
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct TriangleLines {
+    power: Vec<f64>,
+    currents: Vec<Vec<f64>>,
+    voltages: Vec<Vec<f64>>,
+}
+
+impl TriangleLines {
+    /// Triangles of the level.
+    fn n_tris(&self) -> usize {
+        self.power.len()
+    }
+
+    /// The shares of the coarse triangles of a uniformly refined level: each
+    /// `per` consecutive triangles (the children of one coarse triangle) are
+    /// one share.
+    fn folded(&self, per: usize) -> Self {
+        let fold = |v: &[f64]| v.chunks(per).map(|c| c.iter().sum()).collect::<Vec<f64>>();
+        Self {
+            power: fold(&self.power),
+            currents: self.currents.iter().map(|c| fold(c)).collect(),
+            voltages: self.voltages.iter().map(|c| fold(c)).collect(),
+        }
+    }
+
+    /// Per triangle, the share of `Q = Σ_c I_c²`: `Q_T = Σ_c I_{c,T} I_c`.
+    fn current_squared(&self, currents: &[f64]) -> Vec<f64> {
+        (0..self.n_tris())
+            .map(|t| {
+                self.currents
+                    .iter()
+                    .zip(currents)
+                    .map(|(shares, &i)| shares[t] * i)
+                    .sum()
+            })
+            .collect()
+    }
+
+    /// Per triangle, the share of `V² = Σ_c V_c²`: `V²_T = Σ_c V_{c,T} V_c`;
+    /// `None` where a conductor has no voltage.
+    fn voltage_squared(&self, voltages: &[Option<f64>]) -> Option<Vec<f64>> {
+        (0..self.n_tris())
+            .map(|t| {
+                self.voltages
+                    .iter()
+                    .zip(voltages)
+                    .map(|(shares, v)| Some(shares[t] * (*v)?))
+                    .sum()
+            })
+            .collect()
+    }
+
+    /// The power density of the level ([`PowerDensity`]).
+    fn density(&self) -> PowerDensity {
+        let total = self.power.iter().sum();
+        PowerDensity {
+            share: self.power.iter().map(|p| p / total).collect(),
+            total,
+        }
+    }
+}
+
+/// The power of one level over its triangles: the share `w_T = P_T / P` of
+/// each triangle, which sums to one (module docs, *Localisation*).
+struct PowerDensity {
+    share: Vec<f64>,
+    total: f64,
+}
+
+impl PowerDensity {
+    /// A level's power `total` attributed to the triangles by the density:
+    /// `total · w_T`.
+    fn spread(&self, total: f64) -> Vec<f64> {
+        self.share.iter().map(|&w| total * w).collect()
+    }
 }
 
 /// A node path as signed edges (`+1` along the edge's `lo → hi`).
@@ -380,11 +660,21 @@ pub(super) fn signed_path(
     p: &[u32],
     idx: &HashMap<(u32, u32), usize>,
 ) -> Option<Vec<(usize, f64)>> {
+    signed_path_at(p, idx, 1)
+}
+
+/// [`signed_path`] with the Whitney DOF of an edge at `stride · e` (the p=2
+/// transverse layout puts it at `2e`): the line integral over the edge.
+fn signed_path_at(
+    p: &[u32],
+    idx: &HashMap<(u32, u32), usize>,
+    stride: usize,
+) -> Option<Vec<(usize, f64)>> {
     p.windows(2)
         .map(|w| {
             let (a, b) = (w[0], w[1]);
             let e = *idx.get(&(a.min(b), a.max(b)))?;
-            Some((e, if a < b { 1.0 } else { -1.0 }))
+            Some((stride * e, if a < b { 1.0 } else { -1.0 }))
         })
         .collect()
 }
@@ -752,6 +1042,181 @@ pub(super) fn channel_z_outcomes(
         .collect()
 }
 
+/// The error of one line impedance of a matched mode pair, and where it
+/// lives on the coarse face ([`impedance_local_indicator`]; module docs,
+/// *Localisation*).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImpedanceLocalisation {
+    /// The estimate that is localised.
+    pub estimate: ImpedanceEstimate,
+    /// Per coarse triangle `T`, the share `η_T = |g_T| / |Z_{h/2}|` of the
+    /// impedance's change `Z_h − Z_{h/2} = Σ_T g_T`: the signed contributions
+    /// in magnitude, relative to the refined impedance. `Σ_T η_T` bounds
+    /// [`ImpedanceEstimate::rel_change`] from above.
+    pub eta_t: Vec<f64>,
+}
+
+impl ImpedanceLocalisation {
+    /// From the line evaluation (`l`) and the per-triangle shares (`t`) of
+    /// the pair on the coarse (`h`) and refined (`r`) level, with the
+    /// estimate at `rate` ([`ImpedanceEstimate`]). `None` when either mode
+    /// carries no net conductor current (#953), when `which` needs a voltage
+    /// a conductor of either level lacks, when the refined impedance or a
+    /// denominator is not a finite positive number, or when the coarse
+    /// impedance is not finite and non-negative. A coarse impedance of
+    /// exactly zero is kept, as [`impedance_accuracy`] keeps it.
+    fn new(
+        which: LineImpedance,
+        coarse: (&HybridLineReport, &TriangleLines),
+        refined: (&HybridLineReport, &TriangleLines),
+        rate: Option<f64>,
+    ) -> Option<Self> {
+        let ((l_h, t_h), (l_r, t_r)) = (coarse, refined);
+        if l_h.no_net_current || l_r.no_net_current || t_h.n_tris() != t_r.n_tris() {
+            return None;
+        }
+        let density = t_r.density();
+        let r_h = ratio(which, l_h, t_h, &density)?;
+        let r_r = ratio(which, l_r, t_r, &density)?;
+        let (z_h, z_r) = (r_h.z, r_r.z);
+        let positive = |x: f64| x.is_finite() && x > 0.0;
+        if !(z_h.is_finite() && z_h >= 0.0)
+            || ![z_r, r_h.d, r_r.d, density.total].into_iter().all(positive)
+        {
+            return None;
+        }
+        let eta_t = contributions(&r_h, &r_r, which)
+            .into_iter()
+            .map(|g| g.abs() / z_r)
+            .collect();
+        Some(Self {
+            estimate: ImpedanceEstimate::new(c64::new(z_h, 0.0), c64::new(z_r, 0.0), rate),
+            eta_t,
+        })
+    }
+}
+
+/// Per triangle, the signed share `g_T` of `Z_h − Z_{h/2}` (module docs,
+/// *Localisation*) of `which`, from the two levels' ratios.
+fn contributions(r_h: &Ratio, r_r: &Ratio, which: LineImpedance) -> Vec<f64> {
+    let scale = match which {
+        LineImpedance::VoltageCurrent => r_h.z + r_r.z,
+        _ => 1.0,
+    };
+    (0..r_h.n_t.len())
+        .map(|t| {
+            (r_r.d * (r_h.n_t[t] - r_r.n_t[t]) - r_r.n * (r_h.d_t[t] - r_r.d_t[t]))
+                / (r_h.d * r_r.d)
+                / scale
+        })
+        .collect()
+}
+
+/// One impedance on one level as the ratio `Z = n/d` of two per-triangle
+/// sums: the totals, the shares `n_T`, `d_T`, and `Z`.
+struct Ratio {
+    n: f64,
+    d: f64,
+    n_t: Vec<f64>,
+    d_t: Vec<f64>,
+    z: f64,
+}
+
+/// [`Ratio`] of `which` from the level's line report and shares, the power
+/// spread over the triangles by the refined `density` (module docs); `None`
+/// when `which` needs a voltage a conductor lacks.
+fn ratio(
+    which: LineImpedance,
+    l: &HybridLineReport,
+    t: &TriangleLines,
+    density: &PowerDensity,
+) -> Option<Ratio> {
+    let power = |total: f64| density.spread(total);
+    let current = t.current_squared(&l.currents);
+    let q: f64 = l.currents.iter().map(|i| i * i).sum();
+    let voltage = || {
+        Some((
+            l.voltages
+                .iter()
+                .map(|v| v.map(|v| v * v))
+                .sum::<Option<f64>>()?,
+            t.voltage_squared(&l.voltages)?,
+        ))
+    };
+    let (n, d, n_t, d_t, z) = match which {
+        LineImpedance::PowerCurrent => (2.0 * l.power, q, power(2.0 * l.power), current, l.z_pi),
+        LineImpedance::PowerVoltage => {
+            let (v2, v2_t) = voltage()?;
+            (v2, 2.0 * l.power, v2_t, power(2.0 * l.power), l.z_pv?)
+        }
+        LineImpedance::VoltageCurrent => {
+            let (v2, v2_t) = voltage()?;
+            (v2, q, v2_t, current, l.z_vi?)
+        }
+    };
+    Some(Ratio { n, d, n_t, d_t, z })
+}
+
+/// Where the error of `which` lives on the coarse face: the localisation of
+/// the line impedance of a **matched** mode pair (module docs,
+/// *Localisation*).
+///
+/// `coarse` is the face's own mode and `refined` its counterpart on
+/// `refinement` ([`match_refined_modes`]), both at `k₀`; the line operators
+/// of the two levels are built as the sweep builds them. `rate` is the
+/// Richardson rate of the estimate ([`ImpedanceEstimate`]; `None`: the
+/// conservative singular rate).
+///
+/// Returns `None` when the pair has no localisable impedance: a level's line
+/// operators do not assemble (or a voltage path leaves its mesh), a mode is
+/// not propagating, the face has no conductor, a mode carries no net
+/// conductor current (#953), or `which` needs a voltage path a conductor of
+/// either level does not have, or either mode is not on the lossless **P1**
+/// layout of the face (a [`solve_hybrid_port_modes_p2`] mode has more edge
+/// and node coefficients than the P1 line operators index).
+///
+/// [`solve_hybrid_port_modes_p2`]: crate::analytic::port_modes::solve_hybrid_port_modes_p2
+/// [`match_refined_modes`]: crate::analytic::port_mode_accuracy::match_refined_modes
+pub fn impedance_local_indicator(
+    which: LineImpedance,
+    rate: Option<f64>,
+    face: &HybridPortFace,
+    coarse: &HybridPortMode,
+    refinement: &UniformRefinement,
+    refined: &HybridPortMode,
+    k0: f64,
+) -> Option<ImpedanceLocalisation> {
+    let mesh = &face.projection.tri_mesh;
+    let level = LineLevel::of_face(face);
+    let g_h = LineGeom::new(mesh, &face.eps_r, &level)?;
+    let g_r = LineGeom::new(
+        &refinement.mesh,
+        &refinement.eps_r,
+        &level.refine(mesh, &face.interior_edge_mask),
+    )?;
+    impedance_indicator(which, rate, (&g_h, coarse), (&g_r, refined), k0)
+}
+
+/// [`impedance_local_indicator`] on line operators the caller already holds:
+/// the sweep's own `h/2` operators need not be assembled a second time.
+pub(super) fn impedance_indicator(
+    which: LineImpedance,
+    rate: Option<f64>,
+    coarse: (&LineGeom, &HybridPortMode),
+    refined: (&LineGeom, &HybridPortMode),
+    k0: f64,
+) -> Option<ImpedanceLocalisation> {
+    let ((g_h, m_h), (g_r, m_r)) = (coarse, refined);
+    if !g_h.fits(m_h) || !g_r.fits(m_r) {
+        return None;
+    }
+    let l_h = g_h.line(m_h, k0)?;
+    let l_r = g_r.line(m_r, k0)?;
+    let t_h = g_h.triangle_lines(m_h, k0)?;
+    let t_r = g_r.triangle_lines(m_r, k0)?.folded(4);
+    ImpedanceLocalisation::new(which, (&l_h, &t_h), (&l_r, &t_r), rate)
+}
+
 /// Pending impedance warnings of one port over a sweep: the worst
 /// above-threshold estimate, the first unavailable one and the first
 /// no-net-current one (#953) per channel.
@@ -1092,5 +1557,123 @@ mod tests {
                 ..
             }) if *rate == 1.5 && (*estimate - want).abs() < 1e-12
         ));
+    }
+
+    /// A line report over two conductors from its quantities, the way
+    /// [`line_real`] derives the impedances.
+    fn line(power: f64, currents: [f64; 2], voltages: Option<[f64; 2]>) -> HybridLineReport {
+        let v2 = voltages.map(|v| v.iter().map(|x| x * x).sum::<f64>());
+        let z_pi = 2.0 * power / currents.iter().map(|i| i * i).sum::<f64>();
+        let z_pv = v2.map(|v2| v2 / (2.0 * power));
+        HybridLineReport {
+            power,
+            currents: currents.to_vec(),
+            voltages: voltages.map_or_else(
+                || vec![None, None],
+                |v| v.iter().map(|&x| Some(x)).collect(),
+            ),
+            z_pi,
+            z_pv,
+            z_vi: z_pv.map(|z| (z * z_pi).sqrt()),
+            no_net_current: false,
+        }
+    }
+
+    /// Per-triangle shares of two triangles that add up to the given
+    /// quantities.
+    fn shares(
+        power: [f64; 2],
+        currents: [[f64; 2]; 2],
+        voltages: Option<[[f64; 2]; 2]>,
+    ) -> TriangleLines {
+        TriangleLines {
+            power: power.to_vec(),
+            currents: currents.iter().map(|c| c.to_vec()).collect(),
+            voltages: voltages
+                .unwrap_or([[0.0; 2]; 2])
+                .iter()
+                .map(|c| c.to_vec())
+                .collect(),
+        }
+    }
+
+    /// The signed contributions of every impedance add up to its change
+    /// between the two levels, and their magnitudes bound the measured
+    /// relative change from above. A mode with no net conductor current has
+    /// no localisation, and neither has a voltage-based impedance without a
+    /// voltage.
+    #[test]
+    fn localisation_adds_up_to_the_impedance_change() {
+        let l_h = line(2.0, [3.0, 1.5], Some([4.0, 2.0]));
+        let l_r = line(2.1, [3.1, 1.4], Some([4.2, 1.9]));
+        let t_h = shares(
+            [1.2, 0.8],
+            [[1.0, 2.0], [0.5, 1.0]],
+            Some([[1.5, 2.5], [0.7, 1.3]]),
+        );
+        let t_r = shares(
+            [1.3, 0.8],
+            [[1.1, 2.0], [0.6, 0.8]],
+            Some([[1.6, 2.6], [0.6, 1.3]]),
+        );
+        for which in [
+            LineImpedance::PowerCurrent,
+            LineImpedance::PowerVoltage,
+            LineImpedance::VoltageCurrent,
+        ] {
+            let loc = ImpedanceLocalisation::new(which, (&l_h, &t_h), (&l_r, &t_r), None)
+                .expect("every quantity is present");
+            let (z_h, z_r) = (loc.estimate.z.re, loc.estimate.z_refined.re);
+            let density = t_r.density();
+            let (r_h, r_r) = (
+                ratio(which, &l_h, &t_h, &density).unwrap(),
+                ratio(which, &l_r, &t_r, &density).unwrap(),
+            );
+            let change: f64 = contributions(&r_h, &r_r, which).into_iter().sum();
+            assert!(
+                (change - (z_h - z_r)).abs() <= 1e-12 * z_r.abs(),
+                "{which:?}: Σ g_T = {change} vs Z_h − Z_r = {}",
+                z_h - z_r
+            );
+            let total: f64 = loc.eta_t.iter().sum();
+            assert!(
+                total >= loc.estimate.rel_change * (1.0 - 1e-12),
+                "{which:?}"
+            );
+            assert_eq!(loc.eta_t.len(), 2);
+        }
+
+        let mut no_current = l_h.clone();
+        no_current.no_net_current = true;
+        assert!(
+            ImpedanceLocalisation::new(
+                LineImpedance::PowerCurrent,
+                (&no_current, &t_h),
+                (&l_r, &t_r),
+                None
+            )
+            .is_none()
+        );
+
+        let (l_h, l_r) = (line(2.0, [3.0, 1.5], None), line(2.1, [3.1, 1.4], None));
+        let (t_h, t_r) = (
+            shares([1.2, 0.8], [[1.0, 2.0], [0.5, 1.0]], None),
+            shares([1.3, 0.8], [[1.1, 2.0], [0.6, 0.8]], None),
+        );
+        assert!(
+            ImpedanceLocalisation::new(
+                LineImpedance::PowerCurrent,
+                (&l_h, &t_h),
+                (&l_r, &t_r),
+                None
+            )
+            .is_some()
+        );
+        for which in [LineImpedance::PowerVoltage, LineImpedance::VoltageCurrent] {
+            assert!(
+                ImpedanceLocalisation::new(which, (&l_h, &t_h), (&l_r, &t_r), None).is_none(),
+                "{which:?}"
+            );
+        }
     }
 }

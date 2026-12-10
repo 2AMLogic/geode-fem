@@ -35,7 +35,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Line impedance of a port (Epic #835 Phase 5; not yet available).",
+          "description": "Line impedance of a hybrid `wave_ports` entry, by `physical_group`\n(Epic #835 Phase 5): the port's `Z₀` accuracy estimate marks the\ntets behind its face. `driven` specs only.",
           "properties": {
             "z0": {
               "type": "string"
@@ -64,7 +64,7 @@
           ]
         },
         "goal_value": {
-          "description": "The goal's value: `η_rel` for `\"energy\"`, the tracked\neigenfrequency in Hz for `\"eigenfrequency\"`, the linear magnitude\n`|S_ij|` of the level's S-parameter for an S goal.",
+          "description": "The goal's value: `η_rel` for `\"energy\"` and `\"z0\"` (the volume\nestimate the loop stops on; a `z0` goal's port marks are not a\nscalar), the tracked eigenfrequency in Hz for `\"eigenfrequency\"`,\nthe linear magnitude `|S_ij|` of the level's S-parameter for an S\ngoal.",
           "format": "double",
           "type": "number"
         },
@@ -201,7 +201,7 @@
           "type": "integer"
         },
         "goal": {
-          "description": "The goal that steered the refinement: `\"energy\"`, `\"eigenfrequency\"`,\nor the core's name of an S-parameter goal (`\"s21\"` for\n`adaptive_mesh.goal = {\"s_param\": [1, 0]}`).",
+          "description": "The goal that steered the refinement: `\"energy\"`, `\"eigenfrequency\"`,\n`\"z0\"` (the line impedance of a hybrid wave port) or the core's\nname of an S-parameter goal (`\"s21\"` for\n`adaptive_mesh.goal = {\"s_param\": [1, 0]}`).",
           "type": "string"
         },
         "history": {
@@ -268,7 +268,7 @@
         "goal": {
           "$ref": "#/$defs/AdaptiveGoal",
           "default": "energy",
-          "description": "What the refinement is steered by: `\"energy\"` (the residual\nenergy-norm estimate; default), `\"eigenfrequency\"` (`eigen` specs)\nor `{\"s_param\": [i, j]}` (the lumped-port S-parameter `S_{i+1,j+1}`\nof a `driven` spec, by goal-oriented DWR; Epic #835 Phase 4). The\nindices are zero-based positions in `ports`: port `i` is the\noutput, port `j` the excited input. An S goal adapts at exactly\none frequency: select it in `adapt_frequencies` when `frequencies`\nsweeps several. `{\"z0\": port}` arrives with Phase 5."
+          "description": "What the refinement is steered by: `\"energy\"` (the residual\nenergy-norm estimate; default), `\"eigenfrequency\"` (`eigen` specs)\nor `{\"s_param\": [i, j]}` (the lumped-port S-parameter `S_{i+1,j+1}`\nof a `driven` spec, by goal-oriented DWR; Epic #835 Phase 4). The\nindices are zero-based positions in `ports`: port `i` is the\noutput, port `j` the excited input. An S goal adapts at exactly\none frequency: select it in `adapt_frequencies` when `frequencies`\nsweeps several. `{\"z0\": port}` (Epic #835 Phase 5) names a hybrid\n`wave_ports` entry by `physical_group`, with a floating conductor\non its face: with `adaptive_mesh` on, every hybrid port's `β` /\n`Z₀` accuracy estimates mark the tets behind its face, and the\n`z0` goal records that the run refines for that port's line\nimpedance (the volume indicator stays the energy norm). `driven`\nspecs only."
         },
         "marking_fraction": {
           "default": 0.5,
@@ -286,6 +286,12 @@
         "max_iterations": {
           "default": 12,
           "description": "Maximum number of levels solved, the initial mesh being level 0\n(default `12`, `≥ 1`).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "port_grading_depth": {
+          "description": "Layers of face adjacency by which the tets marked behind a hybrid\nport's face are graded along the feed (Epic #835 Phase 5; default\n`0`: the tets on the marked face triangles only). `driven` specs\nonly: a non-zero depth on an `eigen` spec is rejected, and on a\n`driven` spec without a hybrid `wave_ports` entry it has no effect\n(not checked: a port's route is known only once the mesh is read).\n`0` keeps every existing spec's behaviour.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"

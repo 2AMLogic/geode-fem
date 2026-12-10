@@ -6,10 +6,11 @@ one JSON report comes out on stdout (or `-o <path>`).
 
 ```sh
 cargo install --locked --path crates/geode-cli      # or: cargo build --release -p geode-cli
-geode --version                                     # geode 0.3.0 (<git-sha>[-dirty])
+geode --version                                     # geode 0.9.0 (<git-sha>[-dirty])
 geode check  spec.json                              # validate + DOF counts, no solve
 geode driven spec.json -o report.json               # frequency sweep → Z / Y / S, L / R / Q
 geode driven spec.toml --threads 8 --backend ndarray
+geode optimize opt_spec.json -o opt_report.json     # adjoint L-BFGS-B / MMA inverse-design loop
 geode eigen  cavity.json -o modes.json              # PEC-cavity modes → f (and Q if lossy / open)
 geode extract inductor.json -o l0.json              # sweep → L / R / Q, f→0 L₀, SRF
 geode capacitance caps.json -o c.json               # static Maxwell capacitance matrix (F)
@@ -42,6 +43,7 @@ one worked example per analysis, with the output to expect.
 |---|---|
 | `check`   | live — parse + validate spec, load mesh, resolve every named physical group, report DOF counts and an order-of-magnitude memory / cost estimate (#703); never solves |
 | `driven`  | live — lumped-port (or wave-port, #683, or mixed lumped + wave-port, #759) frequency sweep with PEC / Leontovich (optionally rough, #758) / Silver-Müller BCs and matched box-UPML absorbing regions (#683), direct LU or COCG; optional Touchstone 2.0 `.sNp` (#703); opt-in adaptive (reduced-order-model) sweep, parallel frequency points and JSONL progress (#708, see [Adaptive sweep](#adaptive-sweep-parallel-frequencies-and-progress-issue-708)) |
+| `optimize` | live (#1261) — discrete shape and material adjoint design loop (`L-BFGS-B` unconstrained, `MMA` with inequality constraints) over a driven `sensitivity` spec with per-tet mesh-quality volume guard, optional multi-rung `remesh`, passivity tripwire, checkpoint/resume and final FD verification (see [Design optimization](#design-optimization-geode-optimize-issue-1261)) |
 | `eigen`   | live (#681) — PEC-cavity eigenmodes near a shift frequency, sparse shift-invert Lanczos; lossless (`Q` is `null`), or lossy / open (#706: complex `eps_r` and / or box-UPML `absorbing_regions` → complex `k₀`, finite `Q`) |
 | `extract` | live (#682) — the `driven` sweep post-processed per port into L / R / Q, the quasi-static `L₀` (f → 0 Richardson extrapolation, with a consistency error estimate and an optional convergence gate) and the SRF |
 | `capacitance` | live (#705) — static **Maxwell capacitance matrix** (farads) between named conductor surfaces, from one electrostatic solve per terminal (P1 scalar, direct LU); non-driven conductors are **grounded**, never floating (see [Capacitance](#static-capacitance-geode-capacitance-issue-705)); optional SPICE `.subckt` (#715) |
@@ -59,7 +61,7 @@ backend with `faer-parallel`, no GPU and no `arpack`, so the binary has no
 native runtime dependencies beyond the platform C library.
 
 **Prebuilt binaries** (issue #709). Each published
-[GitHub Release](https://github.com/rjwalters/geode-fem/releases) carries
+[GitHub Release](https://github.com/2AMLogic/geode-fem/releases) carries
 `geode-<version>-<target>.tar.gz` (the `geode` binary + `LICENSE` + this
 README) and a matching `.sha256`, built by `.github/workflows/release.yml` (releases that predate the
 workflow have assets only if backfilled via its `workflow_dispatch`
@@ -72,9 +74,9 @@ trigger with `upload: true`):
 | `aarch64-apple-darwin`      | `macos-15`         | macOS 11+ on Apple silicon |
 
 ```sh
-V=0.6.0; T=x86_64-unknown-linux-gnu   # pick your target
-curl -LO https://github.com/rjwalters/geode-fem/releases/download/v$V/geode-$V-$T.tar.gz
-curl -LO https://github.com/rjwalters/geode-fem/releases/download/v$V/geode-$V-$T.tar.gz.sha256
+V=0.9.0; T=x86_64-unknown-linux-gnu   # pick your target
+curl -LO https://github.com/2AMLogic/geode-fem/releases/download/v$V/geode-$V-$T.tar.gz
+curl -LO https://github.com/2AMLogic/geode-fem/releases/download/v$V/geode-$V-$T.tar.gz.sha256
 sha256sum -c geode-$V-$T.tar.gz.sha256          # macOS: shasum -a 256 -c …
 tar -xzf geode-$V-$T.tar.gz && install geode-$V-$T/geode ~/.local/bin/
 geode --version                                 # geode <version> (<tag's commit sha>)
@@ -89,7 +91,7 @@ may quarantine a browser-downloaded binary (`xattr -d com.apple.quarantine geode
 `rust-version`), pinned to a release tag:
 
 ```sh
-cargo install --locked --git https://github.com/rjwalters/geode-fem --rev v0.6.0 geode-cli
+cargo install --locked --git https://github.com/2AMLogic/geode-fem --tag v0.9.0 geode-cli
 ```
 
 **Container** with Gmsh preinstalled: build
@@ -629,16 +631,23 @@ So `δ = max(5 %, 0.025·(k_c·h_n)²)`: 5 % up to `k_c·h_n ≈ 1.41`, about
 resolution. The 16 × 8 face over layers of 0.5 gets 7.7 %, a limit of
 3.24, below its 3-D 3.318.
 
-**Boxes shorter than the guard's window only.** Every mesh behind these
-numbers is a box shorter than the window (`3·2π/k_c`, above). On a coarse guide
-longer than it, the limit is **not** a bound: on the 216 long Gmsh
-guides (5.5 to 12 deep) of `geode-core`'s `tm_guard_p2_long_guide_table`,
-the p=1 limit is at or above a TM-like mode of the 3-D p=1 model on 12
-(20 by the sampled share),
-by up to 198.7 % (`3 × 1 × 9.75`, about 3×; issues #990, #1005). These
-are coarse-mesh defect modes, some below TE₁₀, and whether a TE₁₀ drive
-excites them is not measured. `check` and `driven` warn on that regime
-(below) and do not reject it.
+**Boxes shorter than the guard's window only, and not all of those.** Every
+mesh behind these numbers is a box shorter than the window (`3·2π/k_c`,
+above). On a coarse guide longer than it, the limit is **not** a bound: on
+the 216 long Gmsh guides (5.5 to 12 deep) of `geode-core`'s
+`tm_guard_p2_long_guide_table` (Gmsh 4.15.2, the release build), the p=1
+limit is at or above a TM-like mode of the 3-D p=1 model on 10 guides
+(17 by the sampled share),
+by up to 530 % (`2 × 1 × 11.75`, about 6×; issues #990, #1005, #1916).
+These are coarse-mesh defect modes, some below TE₁₀, and whether a TE₁₀
+drive excites the release-build ones is not measured (on the rows of the
+earlier Gmsh build nearly every one was excited; issue #1032). A short
+box is not covered
+either: on three `3 × 1` guides 3.65 to 4.3 deep, inside the window, the
+p=2 limit is above a TM-like mode of the 3-D p=2 model, and the p=1 limit
+is above that same mode (the 3-D p=1 mode there was not measured; issue
+#1916). `check` and `driven` warn on the long-guide regime (below) and do
+not reject it.
 
 `h_n` has to be read over the guide, not only at the face. The 3-D
 cutoff is set by the guide's coarsest cells. A 2 × 1 guide with a layer
@@ -708,12 +717,14 @@ over the port face extends beyond the guard's window. The sweep still
 runs. The warning says the TM limit is not a bound there and gives the
 fix: refine the whole guide to `h ≤ 2.5/k_c` along its axis, or shorten
 it to within the window. The threshold marks a regime, not a predicted
-failure. All 12 long-guide misses (20 by the sampled share) have `k_c·h_n` ≥ 2.532, and the 5
+failure. The minimum p=1 `k_c·h_n` is 2.622 across the 10 exact-classifier misses
+and 2.563 across the 17 sampled-classifier misses. The 5
 long guides at or below 2.5 have none. But 211 of the 216 long guides
-are above 2.5 and only 12 of them miss (20 by the sampled share), and no fine long guide was
+are above 2.5 and only 10 of them miss (17 by the sampled share), and no fine long guide was
 measured, so how often the warning fires on a guide whose limit does
-hold is unknown. The headroom is thin, 1.3 % below the lowest failing
-row; issue #1041 re-checked the 2.5 threshold under the exact classifier and it held.
+hold is unknown. The headroom is thin, 4.65 % below the lowest failing row
+(2.45 % by the sampled share); issue #1041 re-checked the 2.5 threshold
+under the exact classifier and it held on both Gmsh builds.
 A guide footprint can include a device region behind the port, so the
 warning says "if the guide continues" that far.
 
@@ -862,7 +873,7 @@ treated as vacuum:
   a dispersive fill is checked at every swept frequency, so one that
   crosses zero inside the sweep is rejected too). Such a guide has no
   propagating mode and no real cutoff
-  ([#781](https://github.com/rjwalters/geode-fem/issues/781)).
+  ([#781](https://github.com/2AMLogic/geode-fem/issues/781)).
 
 ### Hybrid wave ports: microstrip, stripline, inhomogeneous faces (issue #807)
 
@@ -2953,10 +2964,12 @@ Order 2 runs for **`eigen`** specs (lossless and lossy, isotropic or
 diagonal-anisotropic) and **`driven`** specs with lumped ports, the direct
 solver and a dense sweep. Everything else is rejected with `invalid_spec`
 naming the feature, never solved at order 1: `extract`, `capacitance`,
-`inductance`, `wave_ports` (hybrid ports need #836 Phase 3b), `sensitivity`
-(Phase 4), `absorbing_regions`, dispersive materials, `solver.mode =
-"iterative"` (matrix-free / AMS), `sweep.adaptive` and `--outdir`. The
-single support table is `problem::p2_support` / `validate_element_order`.
+`inductance`, `wave_ports` (the wave-port sweep is not wired to the order-2
+CLI path; the library runs order-2 geometric and hybrid wave ports through
+its `*_spec_sweep_on_space` entry points), `sensitivity` (Phase 4),
+`absorbing_regions`, dispersive materials, `solver.mode = "iterative"`
+(matrix-free / AMS), `sweep.adaptive` and `--outdir`. The single support
+table is `problem::p2_support` / `validate_element_order`.
 
 The report's `mesh` block records `element_order` and `n_dofs` (global DOFs
 before PEC elimination); `n_interior` is the order-2 system size. At order 2

@@ -6,9 +6,10 @@
 //! spectrum of a uniform fill. It is the p=2 counterpart of
 //! `hybrid_port_modes.rs`, on the same fixture.
 //!
-//! Fixture: PEC guide `a = 2`, `b = 1`, slab `0 ≤ y ≤ d = b/2`, structured
-//! [`rect_tri_mesh`] with `nx = 2·ny` and `ny` even so the interface lies on
-//! mesh edges. "Fine" is `h = b/16`.
+//! Fixture: the shared slab-loaded port face of `common/slab_port_fixture.rs`:
+//! PEC guide `a = 2`, `b = 1`, slab `0 ≤ y ≤ d = b/2`, structured mesh with
+//! `nx = 2·ny` and `ny` even so the interface lies on mesh edges. "Fine" is
+//! `h = b/16`.
 //!
 //! Run: `cargo test -p geode-core --release --test hybrid_port_modes_p2 -- --nocapture`.
 //! The numbers recorded in each test's doc comment are the measured values
@@ -19,6 +20,8 @@
 //! cover the p=2 mask rule (both edge DOFs and the midpoint of a PEC edge
 //! eliminated, a node Dirichlet iff it touches a PEC edge).
 
+#[path = "common/slab_port_fixture.rs"]
+mod slab_port_fixture;
 use faer::c64;
 use geode_core::analytic::loaded_guide::{LoadedGuideMode, LsFamily, SlabLoadedGuide};
 use geode_core::analytic::port_mode_accuracy::{
@@ -33,11 +36,8 @@ use geode_core::analytic::port_modes::{
     solve_hybrid_port_modes, solve_hybrid_port_modes_p2, sparse_matvec,
     transverse_pairing_vector_p2,
 };
-use geode_core::analytic::waveguide::{TriMesh, rect_tri_mesh};
-
-const A: f64 = 2.0;
-const B: f64 = 1.0;
-const D: f64 = 0.5;
+use geode_core::analytic::waveguide::TriMesh;
+use slab_port_fixture::{A, B, D, slab_port_face};
 
 /// Relative `β` error allowed at `h = b/16` (the issue's bar).
 const BETA_TOL: f64 = 5e-3;
@@ -55,29 +55,26 @@ struct Fixture {
 /// Slab-loaded guide on an `(2·ny) × ny` structured mesh; `eps_slab` below
 /// `y = d`, `eps_top` above (pass equal values for a uniform fill).
 fn fixture(ny: usize, eps_slab: f64, eps_top: f64) -> Fixture {
-    assert!(
-        ny.is_multiple_of(2),
-        "ny must be even so y = d is a grid line"
-    );
-    let mesh = rect_tri_mesh(2 * ny, ny, A, B);
-    let eps_r = mesh
-        .tris
+    let face = slab_port_face(ny);
+    let eps_r = face
+        .in_slab
         .iter()
-        .map(|t| {
-            let yc = t.iter().map(|&v| mesh.nodes[v as usize][1]).sum::<f64>() / 3.0;
-            if yc < D { eps_slab } else { eps_top }
-        })
+        .map(|&s| if s { eps_slab } else { eps_top })
         .collect();
-    let masks = HybridPecMasks::from_mesh(&mesh, None).p2_masks(&mesh);
+    let masks = HybridPecMasks::from_mesh(&face.mesh, None).p2_masks(&face.mesh);
     assert_eq!(
         masks.interior_dof_mask.len(),
-        2 * mesh.edges().len() + 2 * mesh.n_tris()
+        2 * face.mesh.edges().len() + 2 * face.mesh.n_tris()
     );
     assert_eq!(
         masks.free_node_mask.len(),
-        mesh.n_nodes() + mesh.edges().len()
+        face.mesh.n_nodes() + face.mesh.edges().len()
     );
-    Fixture { mesh, eps_r, masks }
+    Fixture {
+        mesh: face.mesh,
+        eps_r,
+        masks,
+    }
 }
 
 fn solve(f: &Fixture, k0: f64, n_evanescent: usize) -> HybridPortModeSet {

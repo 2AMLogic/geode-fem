@@ -288,8 +288,12 @@ impl PortMaterials<'_> {
         };
         // Floating conductors (the geometry alone decides them).
         let ones = vec![1.0; mesh.n_tets()];
-        let probe = HybridPortFace::from_volume(mesh, faces, &ones)
-            .and_then(|f| f.with_interior_pec(edges, pec_mask));
+        let boundary_only = HybridPortFace::from_volume(mesh, faces, &ones);
+        let n_boundary = boundary_only
+            .as_ref()
+            .map(|f| f.conductors.len())
+            .unwrap_or(0);
+        let probe = boundary_only.and_then(|f| f.with_interior_pec(edges, pec_mask));
         let n_conductors = match probe {
             Ok(f) => f.conductors.len(),
             // A homogeneous face the hybrid face cannot even be built on (e.g.
@@ -457,6 +461,7 @@ impl PortMaterials<'_> {
             opts,
             termination_clamped,
             impedance_definition,
+            sheet_conductor: n_conductors > n_boundary,
         }))
     }
 
@@ -499,11 +504,16 @@ impl PortMaterials<'_> {
     /// to `k_c·h_n ≈ 1.41`, wider on a coarser axial mesh, and a rejection
     /// then says how far to refine the guide (the whole window, not only
     /// the cells at the face) to admit the sweep. The margin covers the
-    /// 3-D cutoff **only for boxes shorter than the window**: every box
-    /// it was measured on was. On guides longer than the window, coarse
-    /// ones, the guard is not a bound (issue #1005: at or above a p=1
-    /// TM-like mode on 12 of 216 long Gmsh guides (20 by the sampled share), by up to 198.7 %;
-    /// `tm_guard_margin`, "Long guides: where the guard fails"). The
+    /// 3-D cutoff on the boxes shorter than the window it was measured on,
+    /// with three exceptions on the Gmsh 4.15.2 release build. On
+    /// guides longer than the window, coarse ones, the guard is not a bound
+    /// (issue #1005: at or above a p=1 TM-like mode on 10 of 216 long Gmsh
+    /// guides (17 by the sampled share), by up to 530 %; `tm_guard_margin`,
+    /// "Long guides: where the guard fails"). The three exceptions are
+    /// short `3 × 1` guides 3.65 to 4.3 deep: there a p=2 TM-like mode of
+    /// the 3-D model lies below the p=2 guard and below this p=1 guard (the
+    /// box's p=1 mode was not measured; issue #1916), and no warning fires.
+    /// The
     /// filled limit is `guard_k_c/√(Re ε_n·μ_t)` ([`PortMedium::tm_cutoff_k0`]),
     /// evaluated at every sweep frequency for a dispersive fill; a fill
     /// with `Re ε_n·μ_t ≤ 0` has no TM cutoff and is rejected outright.
@@ -909,9 +919,10 @@ impl TmAxialMesh<'_> {
     /// do not reject): `k_c^TM·h_n` > [`TM_GUARD_LONG_GUIDE_KH`] and the
     /// guide footprint extends beyond the guard's window
     /// ([`GuideScan::far_extent`] > `reach`). There the p=1 guard is not a
-    /// bound: on 12 of 216 (20 by the sampled share) long coarse Gmsh guides it was at or above a
-    /// TM-like mode of the 3-D p=1 model. The threshold marks that regime;
-    /// it does not predict a failure.
+    /// bound: on 10 of 216 (17 by the sampled share) long coarse Gmsh guides
+    /// (Gmsh 4.15.2, the release build) it was at or above a TM-like mode
+    /// of the 3-D p=1 model. The threshold marks that regime; it does not
+    /// predict a failure.
     fn long_guide_warning(&self) -> Option<String> {
         let k_c = self.est.k_c();
         let kh = self.est.axial_kh();
@@ -929,11 +940,11 @@ impl TmAxialMesh<'_> {
              face extends {far:.6} mesh units from the port, beyond that window. If the guide \
              continues that far, the TM limit is not a bound: on 216 long coarse Gmsh guides \
              measured, the p=1 limit was at or above a TM-like (coarse-mesh defect) mode of \
-             the 3-D model on 12 (20 by the sampled share), by up to 198.7 % (about 3×; issues #990, #1005). This marks \
+             the 3-D model on 10 (17 by the sampled share), by up to 530 % (about 6×; issues #990, #1005). This marks \
              a regime, not a predicted failure: 211 of those 216 guides are above \
-             k_c^TM·h_n = {TM_GUARD_LONG_GUIDE_KH} and only 12 failed (20 by the sampled share), long guides finer than \
-             that were not measured, and the threshold is 1.3 % below the lowest failing row \
-             (2.532; issue #1041 re-checked the 2.5 threshold under the exact classifier and it held). The sweep runs. To leave the regime, refine the \
+             k_c^TM·h_n = {TM_GUARD_LONG_GUIDE_KH} and only 10 failed (17 by the sampled share), long guides finer than \
+             that were not measured, and the threshold is 4.65 % below the lowest failing p=1 estimate \
+             (2.622; 2.45 % below 2.563 by the sampled share; issue #1041 re-checked the 2.5 threshold under the exact classifier and it held). The sweep runs. To leave the regime, refine the \
              mesh along the whole guide feeding port `{}` to h ≤ {:.6} mesh units along its \
              axis, or shorten the guide to within {:.6} mesh units of the port",
             self.name,

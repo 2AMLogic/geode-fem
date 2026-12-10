@@ -1671,8 +1671,9 @@ impl DrivenOperator {
     /// mesh. The solver-side p=2 limits (matrix-free, AMS) are reported by
     /// [`DrivenOperator::prepare_at`]. Geometric wave ports run at p=2 through
     /// the `*_on_space` sweeps of [`crate::driven::ports`] and the adaptive
-    /// PROM (issue #884, Epic #836 Phase 3a); hybrid ports at p=2 are
-    /// Phase 3b.
+    /// PROM (issue #884, Epic #836 Phase 3a); hybrid ports at p=2 through the
+    /// `*_spec_sweep_on_space` sweeps on a real (lossless) face (issue
+    /// #1908).
     #[allow(clippy::too_many_arguments)]
     pub fn assemble_with_space<B: Backend>(
         space: &crate::assembly::hcurl_space::HcurlSpace,

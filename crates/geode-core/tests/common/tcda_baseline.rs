@@ -38,6 +38,10 @@
 //! port planes, which is exactly what `FloquetElementParam`'s tapers
 //! guarantee (and what `floquet_sensitivity`'s fences enforce).
 //!
+//! The parts are built at p=1 by default ([`build_parts`]) — the space of
+//! every recorded number before #1581 — or at a chosen element order with
+//! [`build_parts_ordered`], for the p=2 re-solve of a recorded design.
+//!
 //! [`build_cell_scaled`] builds the same element with every length
 //! multiplied by a scale factor, so the normalized baseline can be
 //! expressed in millimetres (where the 0.15 mm trace/gap limits of #1535
@@ -165,6 +169,10 @@ pub struct BaselineParts {
     /// Length units of the mesh per normalized unit (1.0 for the recorded
     /// baseline). A normalized `ω` is evaluated at `ω / scale`.
     pub scale: f64,
+    /// The element order `mask` was built for: its length is the DOF count
+    /// of that order's H(curl) space, and [`Self::assemble`] builds the cell
+    /// at the same order (issue #1581).
+    pub order: ElementOrder,
 }
 
 impl BaselineParts {
@@ -208,7 +216,7 @@ impl BaselineParts {
                 eps_r: 1.0,
             },
             FloquetSettings::default(),
-            ElementOrder::P1,
+            self.order,
             &test_device(),
         )
         .map_err(|e| e.to_string())
@@ -256,12 +264,26 @@ pub fn build_cell_scaled(p: &BaselineParams, scale: f64) -> BaselineCell {
 }
 
 /// Build the mesh, maps, mask and materials of the cell of `p`, scaled by
-/// `scale`, without assembling it.
+/// `scale`, without assembling it: the p=1 cell, the one every recorded
+/// number before #1581 was solved on.
 ///
 /// # Panics
 ///
 /// As [`build_cell_scaled`].
 pub fn build_parts(p: &BaselineParams, scale: f64) -> BaselineParts {
+    build_parts_ordered(p, scale, ElementOrder::P1)
+}
+
+/// [`build_parts`] with the H(curl) space at `order` (issue #1581): the PEC
+/// mask is built on that space, so its length is `2·n_edges + 2·n_faces` at
+/// p=2 rather than `n_edges`. The mesh, the periodic map, the feed edge
+/// (a mesh edge index, the same at every order) and the materials do not
+/// depend on the order.
+///
+/// # Panics
+///
+/// As [`build_cell_scaled`].
+pub fn build_parts_ordered(p: &BaselineParams, scale: f64, order: ElementOrder) -> BaselineParts {
     assert!(
         scale.is_finite() && scale > 0.0,
         "scale must be finite and positive (got {scale})"
@@ -298,7 +320,7 @@ pub fn build_parts(p: &BaselineParams, scale: f64) -> BaselineParts {
             }
         }
     }
-    let space = HcurlSpace::build(&mesh, ElementOrder::P1);
+    let space = HcurlSpace::build(&mesh, order);
     let mask = space.pec_interior_mask(&mesh, &[&pec]).unwrap();
     let feed_edge = space
         .edges()
@@ -313,7 +335,12 @@ pub fn build_parts(p: &BaselineParams, scale: f64) -> BaselineParts {
                 || (near(b, c - hx / 2.0) && near(a, c + hx / 2.0))
         })
         .expect("feed gap edge");
-    assert!(mask[feed_edge], "the gap edge must be free");
+    // At p=1 an edge's index is its DOF; at p=2 it is not. The feed's
+    // state in the mask is that of the edge's Whitney DOF, its first DOF
+    // at every order (`FloquetCell::edge_scan_impedance` resolves it the
+    // same way).
+    let whitney = space.edge_dofs(feed_edge)[0] as usize;
+    assert!(mask[whitney], "the gap edge must be free");
     // Superstrate: tets whose centroid lies in (h_dip, h_dip + l_sub*dz).
     let z_sub = h_dip + p.dz * scale * p.l_sub as f64;
     let superstrate: Vec<bool> = mesh
@@ -345,6 +372,7 @@ pub fn build_parts(p: &BaselineParams, scale: f64) -> BaselineParts {
             patch_y: [c - w / 2.0, c + w / 2.0],
         },
         scale,
+        order,
     }
 }
 

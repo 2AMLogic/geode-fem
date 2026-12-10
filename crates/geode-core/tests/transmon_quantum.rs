@@ -21,9 +21,8 @@
 mod common;
 #[path = "common/transmon_util.rs"]
 mod transmon_util;
-use transmon_util::scaled_mesh;
+use transmon_util::{scaled_mesh, vals_to_host};
 
-use burn::tensor::Tensor;
 use faer::c64;
 
 use geode_core::assembly::electrostatic::{
@@ -102,10 +101,6 @@ fn analytic_quantum_layer_end_to_end() {
 // -------------------------------------------------------------------------
 // CI-fast: Minev p_m ≡ Phase-B participation identity (synthetic).
 // -------------------------------------------------------------------------
-
-fn vals_to_host(t: Tensor<B, 1>) -> Vec<f64> {
-    t.into_data().iter::<f64>().collect()
-}
 
 /// The Minev energy-participation ratio (junction inductive / total
 /// inductive energy) is ALGEBRAICALLY the Phase-B stiffness participation

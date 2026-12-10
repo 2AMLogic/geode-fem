@@ -73,7 +73,12 @@ fn fixtures() -> PathBuf {
 
 #[path = "support/cli.rs"]
 mod cli_support;
+#[path = "support/scratch.rs"]
+mod scratch_support;
+#[path = "support/static_spec.rs"]
+mod static_spec;
 use cli_support::geode;
+use scratch_support::Scratch;
 
 fn run_ok(sub: &str, spec: &Path) -> serde_json::Value {
     let out = geode(&[sub, spec.to_str().unwrap()]);
@@ -300,7 +305,7 @@ fn triax_smoke_matches_analytic_2x2_and_library() {
 fn eps_r_scales_capacitance_linearly() {
     // Same coax with eps_r = 2.25 on both annuli: C must scale by exactly
     // 2.25 (the operator is linear in ε) — a units / binding tripwire.
-    let dir = scratch("eps-linear");
+    let dir = Scratch::new("geode-capacitance-", "eps-linear");
     let spec = dir.join("coax_eps.json");
     let mut v: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(fixtures().join("capacitance_coax_smoke.json")).unwrap(),
@@ -380,16 +385,10 @@ fn benchmark_tier_holds_oracle_and_converges() {
 
 // ---- validation ----------------------------------------------------------
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("capacitance-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 /// [`cli_support::run_err_in`] bound to this file's scratch directory.
 fn run_err(sub: &str, name: &str, spec: serde_json::Value) -> (String, String) {
-    cli_support::run_err_in(&scratch(name), sub, name, spec)
+    let dir = Scratch::new("geode-capacitance-", name);
+    cli_support::run_err_in(&dir, sub, name, spec)
 }
 
 fn smoke_mesh() -> String {
@@ -433,42 +432,17 @@ fn wrong_subcommand_is_rejected_before_the_mesh_is_read() {
 #[test]
 fn static_solve_rejects_frequency_domain_features_pre_mesh() {
     let base = cap_spec("does-not-exist.msh");
+    static_spec::assert_rejects_full_wave_sections(
+        &Scratch::new("geode-capacitance-", "full-wave"),
+        "capacitance",
+        &base,
+    );
     let with = |key: &str, val: serde_json::Value| {
         let mut v = base.clone();
         v[key] = val;
         v
     };
     let cases: Vec<(&str, serde_json::Value, &str)> = vec![
-        (
-            "ports",
-            with(
-                "ports",
-                serde_json::json!([{"physical_group": "p", "e_hat": [0, 0, 1],
-                                     "resistance_ohm": 50}]),
-            ),
-            "`ports`",
-        ),
-        (
-            "wave-ports",
-            with("wave_ports", serde_json::json!([{"physical_group": "w"}])),
-            "`wave_ports`",
-        ),
-        (
-            "frequencies",
-            with(
-                "frequencies",
-                serde_json::json!({"unit": "ghz", "values": [1]}),
-            ),
-            "`frequencies`",
-        ),
-        (
-            "upml",
-            with(
-                "absorbing_regions",
-                serde_json::json!([{"physical_group": "u", "thickness": 1, "sigma_0": 25}]),
-            ),
-            "`absorbing_regions`",
-        ),
         (
             "leontovich",
             with(
@@ -499,11 +473,6 @@ fn static_solve_rejects_frequency_domain_features_pre_mesh() {
                                      "eps_r": [4.4, -0.08]}]),
             ),
             "Im != 0",
-        ),
-        (
-            "iterative",
-            with("solver", serde_json::json!({"mode": "iterative"})),
-            "direct",
         ),
         (
             "eigen-too",

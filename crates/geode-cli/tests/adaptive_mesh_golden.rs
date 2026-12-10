@@ -18,6 +18,12 @@
 //!   refines the two-port box for the off-diagonal `S21`, reports each
 //!   level's `S21` and estimator, selects one adaptation frequency of an
 //!   output sweep, and leaves the final sweep the ordinary one;
+//! * a hybrid wave port (Epic #835 Phase 5, issue #1898) reaches the loop,
+//!   which refines the tets behind its face from the port's own `β` /
+//!   `Z₀` accuracy estimates; `goal = {"z0": port}` names one and is
+//!   reported as `z0`. A geometric port, a zero-thickness strip sheet and
+//!   a `z0` goal on a port without a line impedance are `invalid_spec`
+//!   once the mesh is read;
 //! * `geode check` reports the worst-case resources and initial kh / PPW
 //!   without solving;
 //! * with `--outdir`, an adaptive run's field `.vtu` (`E_*.vtu` driven,
@@ -31,7 +37,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use geode_core::driven::ports::extruded_rect_waveguide_mesh;
+use geode_core::analytic::microstrip::{ShieldedStripFace, StripMeshOpts};
+use geode_core::driven::ports::{extruded_rect_waveguide_mesh, strip_line_section};
 
 #[path = "support/msh.rs"]
 mod msh;
@@ -100,6 +107,128 @@ fn eigen_spec(mesh: &Path, adaptive: Option<Value>) -> Value {
         v["adaptive_mesh"] = a;
     }
     v
+}
+
+/// Substrate `ε_r` of the microstrip fixture (FR-4-like).
+const EPS_SUB: f64 = 4.4;
+/// `ε_r` of the slab-loaded guide's filled half.
+const EPS_SLAB: f64 = 2.2;
+/// Metres per mesh unit of the strip fixtures (mm).
+const MM: f64 = 1e-3;
+
+/// The coarse `8h × 5h` shielded microstrip of `geode-core`'s
+/// `tests/adapt_loop.rs` Golden 5h (`w/h = 1.91`, `ε_r = 4.4`, `h = 1`):
+/// the strip `thickness` thick, extruded through two slabs of length `h`
+/// into a section in `dir` (mm). Volumes `substrate` / `air`, PEC groups
+/// `shield` (the box walls) and `strip`, and the two end faces as
+/// `port_in` / `port_out`. With a thickness the strip is **carved out**
+/// of the mesh (a tunnel whose walls are boundary faces, as a `geode mesh`
+/// layout produces it); with `0` it is a zero-thickness PEC **sheet**
+/// (`strip` holds interior faces).
+fn write_microstrip(dir: &Path, thickness: f64) -> PathBuf {
+    let mut geometry = ShieldedStripFace::microstrip(8.0, 5.0, 1.0, 1.91, EPS_SUB);
+    geometry.thickness = thickness;
+    let face = geometry.build(&StripMeshOpts {
+        h_min: 0.4,
+        h_max: 1.0,
+        ratio: 1.5,
+        mirror_symmetric: true,
+    });
+    let ex = &strip_line_section(&face, 2, 1.0).extruded;
+    let (mut substrate, mut air) = (Vec::new(), Vec::new());
+    for (t, &tet) in ex.mesh.tets.iter().enumerate() {
+        if face.eps_r[ex.tet_source_tri[t]] > 1.0 {
+            substrate.push(tet);
+        } else {
+            air.push(tet);
+        }
+    }
+    let edges = face.mesh.edges();
+    let (mut shield, mut strip) = (Vec::new(), Vec::new());
+    for (e, &pec) in face.masks.pec_edges.iter().enumerate() {
+        if !pec {
+            continue;
+        }
+        // An edge off the box rim is the strip's (its sheet, or the rim
+        // of its tunnel); the box rim itself is the shield.
+        let on_rim = edges[e].iter().all(|&n| face.shield_nodes[n as usize]);
+        let group = if on_rim { &mut shield } else { &mut strip };
+        for slab in 0..ex.n_slabs() {
+            group.extend(ex.lateral_triangles(e, slab));
+        }
+    }
+    let text = msh::write_msh_volumes(
+        &ex.mesh.nodes,
+        &[(1, "substrate", &substrate), (2, "air", &air)],
+        &[
+            (11, "port_in", &ex.port1_faces),
+            (12, "port_out", &ex.port2_faces),
+            (13, "shield", &shield),
+            (14, "strip", &strip),
+        ],
+    );
+    let path = dir.join("strip.msh");
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+/// The slab-loaded guide (`left` filled with [`EPS_SLAB`]) in `dir`: an
+/// inhomogeneous face **without** a conductor, so a hybrid port with no
+/// line impedance.
+fn write_slab_guide(dir: &Path) -> PathBuf {
+    let g = extruded_rect_waveguide_mesh(8, 4, 4, A, B_DIM, LEN);
+    let (left, right): (Vec<[u32; 4]>, Vec<[u32; 4]>) =
+        g.mesh.tets.iter().partition(|t| {
+            t.iter().map(|&n| g.mesh.nodes[n as usize][0]).sum::<f64>() / 4.0 < A / 2.0
+        });
+    let text = msh::write_msh_volumes(
+        &g.mesh.nodes,
+        &[(1, "left", &left), (2, "right", &right)],
+        &[
+            (11, "port_in", &g.port1_faces),
+            (12, "port_out", &g.port2_faces),
+            (13, "walls", &g.sidewall_faces),
+        ],
+    );
+    let path = dir.join("slab.msh");
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+/// A two-port hybrid spec on a strip section (substrate [`EPS_SUB`], mm),
+/// with `adaptive` under `adaptive_mesh` when given.
+fn strip_spec(mesh: &Path, adaptive: Option<Value>) -> Value {
+    let mut v = json!({
+        "schema_version": 1,
+        "mesh": {"path": mesh, "length_unit_m": MM},
+        "materials": [{"physical_group": "substrate", "eps_r": [EPS_SUB, 0.0]}],
+        "boundary_conditions": {"pec": ["shield", "strip"]},
+        "wave_ports": [{"physical_group": "port_in"}, {"physical_group": "port_out"}],
+        "frequencies": {"unit": "ghz", "values": [2.0]},
+        "solver": {"mode": "direct"},
+    });
+    if let Some(a) = adaptive {
+        v["adaptive_mesh"] = a;
+    }
+    v
+}
+
+/// `(n_free_edges, n_free_nodes, mesh_size)` of every wave port's hybrid
+/// face in report `v`: the size of the port face the report was built on.
+fn face_sizes(v: &Value) -> Vec<(u64, u64, f64)> {
+    v["wave_ports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| {
+            let h = &w["hybrid"];
+            (
+                h["n_free_edges"].as_u64().unwrap(),
+                h["n_free_nodes"].as_u64().unwrap(),
+                f64_at(&h["mesh_size"]),
+            )
+        })
+        .collect()
 }
 
 fn run(cmd: &str, spec: &Path) -> Output {
@@ -484,6 +613,237 @@ fn driven_s_param_goal_selects_one_frequency_of_a_sweep() {
     );
 }
 
+/// Epic #835 Phase 5 (issue #1898): the CLI hands a `driven` spec's hybrid
+/// wave ports to the adaptive loop. On the coarse shielded microstrip
+/// (its strip carved out of the mesh) the quasi-TEM mode's `Z₀` accuracy
+/// estimate is over its 1 % threshold, so the loop refines the tets
+/// behind the port faces until the faces themselves grow, while the
+/// volume estimate stays zero (a level's volume solve carries no port
+/// termination and the spec has no volume source), and the report
+/// records the `z0` goal.
+#[test]
+fn driven_hybrid_ports_refine_near_the_port_and_report_the_z0_goal() {
+    let dir = Scratch::new("geode-adaptive-", "hybrid-z0");
+    let mesh = write_microstrip(&dir, 0.25);
+    // The coarse faces, without the accuracy estimate (no h/2 solves).
+    let mut plain = strip_spec(&mesh, None);
+    for w in plain["wave_ports"].as_array_mut().unwrap() {
+        w["hybrid"] = json!({ "accuracy": false });
+    }
+    let before = face_sizes(&ok_report(&run(
+        "check",
+        &write_spec(&dir, "check.json", &plain),
+    )));
+    assert_eq!(before.len(), 2, "{before:?}");
+
+    let adaptive = json!({
+        "target_error": 0.1,
+        "max_iterations": 3,
+        "goal": {"z0": "port_in"},
+    });
+    let spec = write_spec(&dir, "spec.json", &strip_spec(&mesh, Some(adaptive)));
+    let v = ok_report(&run("driven", &spec));
+
+    let am = &v["adaptive_mesh"];
+    assert_eq!(am["goal"], "z0", "report: {am:#}");
+    for w in v["wave_ports"].as_array().unwrap() {
+        assert_eq!(w["route"], "hybrid", "{w:#}");
+        assert!(
+            w["hybrid"]["impedance_accuracy_threshold"].is_number(),
+            "the ports keep their Z₀ threshold: {w:#}"
+        );
+    }
+    let hist = am["history"].as_array().unwrap();
+    assert_eq!(
+        hist.len(),
+        3,
+        "an unmet port accuracy runs to max_iterations: {am:#}"
+    );
+    assert_eq!(am["stop_reason"], "max_iterations");
+    for (i, it) in hist.iter().enumerate() {
+        // The goal value is the volume estimate, as for `energy`: a `z0`
+        // goal's history carries no S-goal fields.
+        assert_eq!(it["goal_value"], it["estimate"], "history[{i}]");
+        assert!(
+            it.get("goal_value_complex").is_none() && it.get("estimator").is_none(),
+            "history[{i}]: {it:#}"
+        );
+        let last = i + 1 == hist.len();
+        assert_eq!(it["marked_fraction"].is_null(), last, "history[{i}]");
+    }
+    assert!(
+        hist.windows(2)
+            .all(|w| w[1]["n_tets"].as_u64() > w[0]["n_tets"].as_u64()),
+        "every level refines: {am:#}"
+    );
+    let n_tets = v["mesh"]["n_tets"].as_u64();
+    assert_eq!(hist.last().unwrap()["n_tets"].as_u64(), n_tets);
+    assert_eq!(am["final_n_tets"].as_u64(), n_tets);
+    assert!(hist[0]["n_tets"].as_u64() < n_tets, "refined at least once");
+    // Every level met the volume target; a port estimate kept the loop
+    // going.
+    let over: Vec<&Value> = am["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| {
+            w.as_str()
+                .is_some_and(|s| s.contains("a port-accuracy estimate is over its threshold"))
+        })
+        .collect();
+    assert_eq!(over.len(), hist.len(), "{:#}", am["warnings"]);
+    assert!(
+        !am["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().is_some_and(|s| s.contains("incomplete")))
+    );
+    // The refinement went to the ports: both faces grew (the sweep's
+    // port faces are the final mesh's).
+    let after = face_sizes(&v);
+    eprintln!("hybrid z0: faces {before:?} -> {after:?}");
+    for k in 0..2 {
+        assert!(
+            after[k].0 > before[k].0 && after[k].1 > before[k].1,
+            "port {k}'s face was not refined: {before:?} -> {after:?}"
+        );
+    }
+    // The sweep ran on the final mesh and is physical: a through line of
+    // two like ports transmits.
+    assert_eq!(v["results"].as_array().unwrap().len(), 1);
+    let s21 = complex(&v["results"][0]["s"][1][0]);
+    let s21 = (s21[0] * s21[0] + s21[1] * s21[1]).sqrt();
+    assert!(s21.is_finite() && (s21 - 1.0).abs() < 0.05, "|S21| = {s21}");
+}
+
+/// Epic #835 Phase 5 (issue #1898, slice 3c): `adaptive_mesh.port_grading_depth`
+/// is accepted and grades the port marks along the feed (the first level
+/// marks at least as many tets as depth 0, strictly more here), and the
+/// port-accuracy warnings of the final-mesh sweep say what the loop did
+/// ("auto-refined port …") while the same spec without `adaptive_mesh`
+/// keeps the v0.8 "refine the port face" text.
+#[test]
+fn port_grading_depth_and_auto_refined_warnings() {
+    let dir = Scratch::new("geode-adaptive-", "hybrid-grading");
+    let mesh = write_microstrip(&dir, 0.25);
+    let marked_at = |depth: Option<u64>| {
+        let mut a = json!({
+            "target_error": 0.1, "max_iterations": 2, "goal": {"z0": "port_in"},
+        });
+        if let Some(d) = depth {
+            a["port_grading_depth"] = json!(d);
+        }
+        let spec = write_spec(&dir, "g.json", &strip_spec(&mesh, Some(a)));
+        let v = ok_report(&run("driven", &spec));
+        let h = &v["adaptive_mesh"]["history"];
+        (h[0]["marked_fraction"].as_f64().expect("level 0 marked"), v)
+    };
+    let (m0, v0) = marked_at(None);
+    let (m2, _) = marked_at(Some(2));
+    assert!(m2 > m0, "depth 2 marks more than depth 0: {m2} vs {m0}");
+
+    // Reworded only with `adaptive_mesh` on.
+    let auto: Vec<&str> = v0["warnings"]
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|w| w["message"].as_str())
+        .filter(|m| m.contains("auto-refined port"))
+        .collect();
+    assert!(
+        !auto.is_empty(),
+        "no reworded warning: {:#}",
+        v0["warnings"]
+    );
+    for m in &auto {
+        assert!(
+            m.contains(" from h=") && m.contains(" to h=") && m.contains("final "),
+            "{m}"
+        );
+        assert!(!m.contains("refine the port face"), "{m}");
+    }
+    let plain = write_spec(&dir, "plain.json", &strip_spec(&mesh, None));
+    let v = ok_report(&run("driven", &plain));
+    let texts: Vec<&str> = v["warnings"]
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|w| w["message"].as_str())
+        .collect();
+    assert!(
+        texts.iter().any(|m| m.contains("refine the port face")),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().all(|m| !m.contains("auto-refined")),
+        "{texts:?}"
+    );
+}
+
+/// The `adaptive_mesh` rules that need the routed wave ports (issue
+/// #1898): a geometric wave port has no port-accuracy estimate to mark
+/// from, a hybrid port's conductor must be carved out of the mesh (the
+/// loop classifies boundary faces only), and a `z0` goal names a hybrid
+/// port with a line impedance. Each is `invalid_spec` once the mesh is
+/// read; without `adaptive_mesh` the same specs load.
+#[test]
+fn adaptive_mesh_rejects_geometric_sheet_and_lineless_ports() {
+    let dir = Scratch::new("geode-adaptive-", "hybrid-invalid");
+    let base = json!({"target_error": 0.1});
+
+    // A geometric wave port: homogeneously filled, no conductor.
+    let mesh = write_box(&dir);
+    let mut v = driven_spec(&mesh, Some(base.clone()));
+    v["boundary_conditions"]["pec"] = json!(["walls"]);
+    v["wave_ports"] = json!([{ "physical_group": "far" }]);
+    let m = invalid_spec(&run("driven", &write_spec(&dir, "g.json", &v)));
+    assert!(
+        m.contains("`wave_ports` on the geometric route") && m.contains("`far`"),
+        "{m}"
+    );
+
+    // A zero-thickness strip sheet: the loop neither eliminates the sheet
+    // in its level solves nor sees the conductor it makes on the face.
+    let sheet = write_microstrip(&dir, 0.0);
+    let spec = write_spec(&dir, "s.json", &strip_spec(&sheet, Some(base.clone())));
+    let m = invalid_spec(&run("driven", &spec));
+    assert!(
+        m.contains("zero-thickness PEC sheet") && m.contains("`port_in`"),
+        "{m}"
+    );
+    // Without `adaptive_mesh` it is the ordinary hybrid path.
+    let mut plain = strip_spec(&sheet, None);
+    for w in plain["wave_ports"].as_array_mut().unwrap() {
+        w["hybrid"] = json!({ "accuracy": false });
+    }
+    let v = ok_report(&run("check", &write_spec(&dir, "p.json", &plain)));
+    for w in v["wave_ports"].as_array().unwrap() {
+        assert_eq!(w["route"], "hybrid", "{w:#}");
+        assert_eq!(w["hybrid"]["conductors"].as_array().unwrap().len(), 1);
+    }
+
+    // `z0` on a hybrid port without a conductor: no line impedance.
+    let slab = write_slab_guide(&dir);
+    let mut v = strip_spec(
+        &slab,
+        Some(json!({
+            "target_error": 0.1, "goal": {"z0": "port_in"},
+        })),
+    );
+    v["mesh"]["length_unit_m"] = json!(LENGTH_UNIT_M);
+    v["materials"] = json!([{ "physical_group": "left", "eps_r": [EPS_SLAB, 0.0] }]);
+    v["boundary_conditions"]["pec"] = json!(["walls"]);
+    v["frequencies"] = json!({"unit": "k0", "values": [1.6]});
+    let m = invalid_spec(&run("driven", &write_spec(&dir, "z.json", &v)));
+    assert!(
+        m.contains("`z0`") && m.contains("`port_in`") && m.contains("without a floating conductor"),
+        "{m}"
+    );
+}
+
 /// `invalid_spec` cases, all rejected before the mesh is read.
 #[test]
 fn adaptive_mesh_misuse_is_invalid_spec() {
@@ -495,10 +855,19 @@ fn adaptive_mesh_misuse_is_invalid_spec() {
     };
     let base = || json!({"target_error": 0.1});
 
+    // The `z0` goal names a `wave_ports` entry (Epic #835 Phase 5): not a
+    // lumped port, and not on an `eigen` spec.
     let mut a = base();
     a["goal"] = json!({"z0": "port"});
     let m = driven(a);
-    assert!(m.contains("z0") && m.contains("Phase 5"), "{m}");
+    assert!(m.contains("`z0`") && m.contains("`wave_ports`"), "{m}");
+    let mut e = eigen_spec(&mesh, Some(base()));
+    e["adaptive_mesh"]["goal"] = json!({"z0": "port"});
+    let m = invalid_spec(&run("eigen", &write_spec(&dir, "e.json", &e)));
+    assert!(
+        m.contains("`z0`") && m.contains("`driven`") && m.contains("`eigen`"),
+        "{m}"
+    );
 
     // The S-parameter goal (Epic #835 Phase 4) on a spec that cannot
     // deliver it. Every case is rejected before the mesh is read, so the
@@ -547,12 +916,6 @@ fn adaptive_mesh_misuse_is_invalid_spec() {
     v["adaptive_mesh"]["adapt_frequencies"] = json!({"unit": "ghz", "values": [4.0, 5.0]});
     let m = invalid_spec(&run("driven", &write_spec(&dir, "d.json", &v)));
     assert!(m.contains("adapt_frequencies"), "{m}");
-    // An unsupported port kind: the adaptive loop takes lumped ports only.
-    let mut v = s_goal(1);
-    v["adaptive_mesh"]["goal"] = json!({"s_param": [0, 0]});
-    v["wave_ports"] = json!([{"physical_group": "far"}]);
-    let m = invalid_spec(&run("driven", &write_spec(&dir, "d.json", &v)));
-    assert!(m.contains("wave_ports"), "{m}");
     let mut a = base();
     a["goal"] = json!("eigenfrequency");
     assert!(driven(a).contains("eigenfrequency"));
@@ -615,12 +978,81 @@ fn adaptive_mesh_misuse_is_invalid_spec() {
     v["adaptive_mesh"]["adapt_frequencies"] = json!({"unit": "ghz", "values": [4.0]});
     let m = invalid_spec(&run("eigen", &write_spec(&dir, "e.json", &v)));
     assert!(m.contains("adapt_frequencies"), "{m}");
+    // The grading depth of a hybrid port's marks (issue #1964): rejected
+    // by every subcommand that validates the spec, mesh never read.
+    let mut v = eigen_spec(&bogus, Some(base()));
+    v["adaptive_mesh"]["port_grading_depth"] = json!(4);
+    for cmd in ["eigen", "check"] {
+        let m = invalid_spec(&run(cmd, &write_spec(&dir, "e.json", &v)));
+        assert!(
+            m.contains("adaptive_mesh.port_grading_depth") && m.contains("`driven`"),
+            "{cmd}: {m}"
+        );
+    }
 
     // Unsupported features are rejected rather than silently ignored.
     let mut v = driven_spec(&mesh, Some(base()));
     v["absorbing_regions"] = json!([{"physical_group": "air", "thickness": 1.0, "sigma_0": 1.0}]);
     let m = invalid_spec(&run("driven", &write_spec(&dir, "u.json", &v)));
     assert!(m.contains("absorbing_regions"), "{m}");
+}
+
+/// `adaptive_mesh.port_grading_depth` off its documented scope (issue
+/// #1964). The analysis half of "read only by a `driven` spec with a
+/// hybrid `wave_ports` entry" is enforced like `adapt_frequencies` (a
+/// non-zero depth on an `eigen` spec is `invalid_spec`, in
+/// `adaptive_mesh_misuse_is_invalid_spec`) and `0` is still accepted on
+/// an `eigen` spec. The hybrid-port half is not checked before the mesh is read
+/// (a port's route is known once the mesh is), so on a `driven` spec
+/// without a hybrid port a non-zero depth validates and has no effect:
+/// the loop grades port marks only and this spec has none, so its
+/// refinement history is that of the same spec without the key.
+#[test]
+fn port_grading_depth_is_inert_without_a_hybrid_port() {
+    let dir = Scratch::new("geode-adaptive-", "grading-scope");
+    let mesh = write_box(&dir);
+
+    let mut e = eigen_spec(&mesh, Some(json!({"target_error": 0.1})));
+    e["adaptive_mesh"]["port_grading_depth"] = json!(0);
+    let v = ok_report(&run("check", &write_spec(&dir, "e.json", &e)));
+    assert_eq!(v["kind"], "check");
+
+    let base = json!({"target_error": 0.01, "max_iterations": 2});
+    let history = |depth: Option<u64>| {
+        let mut a = base.clone();
+        if let Some(d) = depth {
+            a["port_grading_depth"] = json!(d);
+        }
+        let spec = write_spec(&dir, "d.json", &driven_spec(&mesh, Some(a)));
+        ok_report(&run("driven", &spec))["adaptive_mesh"].clone()
+    };
+    let (plain, graded) = (history(None), history(Some(4)));
+    assert_eq!(plain["stop_reason"], "max_iterations", "{plain:#}");
+    let levels = plain["history"].as_array().unwrap().as_slice();
+    let graded_levels = graded["history"].as_array().unwrap().as_slice();
+    assert_eq!(levels.len(), 2, "{plain:#}");
+    assert_eq!(graded_levels.len(), levels.len(), "{graded:#}");
+    for (p, g) in levels.iter().zip(graded_levels) {
+        // The mesh, the marking and the mesh quality: exact. The solves'
+        // floats: to round-off. Only `wall_s`, a timing, may differ.
+        for k in [
+            "level",
+            "n_tets",
+            "n_dofs",
+            "marked_fraction",
+            "min_dihedral_deg",
+            "pre_asymptotic",
+        ] {
+            assert_eq!(g[k], p[k], "{k}: {g:#}");
+        }
+        for k in ["estimate", "goal_value"] {
+            let (x, y) = (f64_at(&p[k]), f64_at(&g[k]));
+            assert!(
+                (x - y).abs() <= 1e-12 * x.abs().max(y.abs()),
+                "{k}: {x:e} vs {y:e}"
+            );
+        }
+    }
 }
 
 /// Golden 4: `geode check` never solves or refines; it reports the

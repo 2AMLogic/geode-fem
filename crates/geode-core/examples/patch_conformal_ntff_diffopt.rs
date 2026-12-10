@@ -37,10 +37,6 @@
 //! (override the root with `$PATCH_NTFF_BENCH_DIR`), consumed by
 //! `tests/ntff_fom_shape_gradient.rs`.
 
-#[path = "../tests/common/transmon_util.rs"]
-mod transmon_util;
-use transmon_util::signed_det6;
-
 use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
@@ -62,7 +58,7 @@ use geode_core::mesh::{
     PatchFixture, TetMesh, pec_interior_mask_from_triangles, read_patch_smoke_fixture,
 };
 use geode_core::postproc::ntff::far_field_covectors;
-use geode_core::shape::{BoundaryMotionDof, FreeformBoundaryMorph};
+use geode_core::shape::{BoundaryMotionDof, FreeformBoundaryMorph, min_tet_volume_ratio};
 use geode_core::testing::{TestBackend, test_device as device};
 use geode_util::fixture::BackendInfo;
 use geode_util::units::omega_to_ghz_mm;
@@ -107,7 +103,6 @@ struct Step {
 
 struct Model {
     base: PatchFixture,
-    base_det6: Vec<f64>,
     morph: FreeformBoundaryMorph,
     eps: Vec<[[c64; 3]; 3]>,
     nu: Vec<[[c64; 3]; 3]>,
@@ -130,14 +125,7 @@ impl Model {
     }
 
     fn min_vol_ratio(&self, x: &[f64]) -> f64 {
-        let mesh = self.moved_mesh(x);
-        let mut worst = f64::INFINITY;
-        for (t, tet) in mesh.tets.iter().enumerate() {
-            let v: [[f64; 3]; 4] = std::array::from_fn(|k| mesh.nodes[tet[k] as usize]);
-            let d0 = self.base_det6[t];
-            worst = worst.min(if d0 != 0.0 { signed_det6(&v) / d0 } else { 1.0 });
-        }
-        worst
+        min_tet_volume_ratio(&self.base.mesh, &self.moved_mesh(x))
     }
 
     /// Realized-gain objective for `mesh` (covectors rebuilt on that mesh).
@@ -306,19 +294,9 @@ fn build_model() -> Model {
     let source = CurrentSource {
         j_tet: vec![[c64::new(0.0, 0.0); 3]; base.mesh.n_tets()],
     };
-    let base_det6: Vec<f64> = base
-        .mesh
-        .tets
-        .iter()
-        .map(|tet| {
-            let v: [[f64; 3]; 4] = std::array::from_fn(|k| base.mesh.nodes[tet[k] as usize]);
-            signed_det6(&v)
-        })
-        .collect();
 
     Model {
         base,
-        base_det6,
         morph,
         eps,
         nu,

@@ -19,6 +19,19 @@
 //! [`check_face_matches_volume`]) are visible outside this module, plus the
 //! small linear-algebra helpers [`sym_eig`] and [`complete_basis`] the lossy
 //! path shares.
+//!
+//! # Order (Epic #836 Phase 3b, issue #1908)
+//!
+//! [`FaceCtx`] is built for one element order: on the mesh's Whitney edges
+//! ([`FaceCtx::new`], the Phase 2 path, unchanged) or on a p=2
+//! [`HcurlSpace`] ([`FaceCtx::new_p2`]). The order changes what the face
+//! context assembles — the face blocks and gradient of the p=2 pencil, the
+//! unit-sign scatter of the transverse field onto the space's DOFs and the
+//! p=2 trace kernel `S_p` behind the modal flux, the conductor's P2-Lagrange
+//! node masks, Whitney line-integral paths and the p=2 samples of the sign
+//! rule — never the tracking, the certificates or the reports: those read
+//! `HybridPortMode` vectors and the context's operators, whose layouts are
+//! the pencil's own at either order.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -37,18 +50,23 @@ use super::hybrid_z::{
     line_real, line_z, unavailable_z,
 };
 use super::mode_gauge::{reference_sign, whitney_samples};
+use super::wave_face::PortFaceProjection;
 use crate::analytic::port_mode_accuracy::{
-    ModeAccuracy, UniformRefinement, match_refined_modes, mode_accuracy_from_matches,
-    observed_rate, solve_refined,
+    ModeAccuracy, RefinedLevel, UniformRefinement, match_refined_modes, mode_accuracy_from_matches,
+    observed_rate, p2_matched_level, solve_refined,
 };
 use crate::analytic::port_modes::{
     DEGENERATE_REL_TOL, HybridBlocks, HybridComplexMode, HybridComplexPair, HybridPortError,
-    HybridPortMode, HybridPortModeSet, HybridPortOpts, assemble_hybrid_blocks, discrete_gradient,
+    HybridPortMode, HybridPortModeSet, HybridPortOpts, assemble_hybrid_blocks,
+    assemble_hybrid_blocks_p2, conductor_nodes_p2, discrete_gradient, discrete_gradient_p2,
     sparse_matvec,
 };
 use crate::analytic::waveguide::TriMesh;
+use crate::assembly::hcurl_space::HcurlSpace;
 use crate::assembly::surface::assemble_surface_mass_triplets;
+use crate::assembly::surface_p2::assemble_p2_surface_mass_triplets;
 use crate::driven::solve::{DrivenError, DrivenMaterials};
+use crate::elements::ElementOrder;
 use crate::mesh::TetMesh;
 
 // ---------------------------------------------------------------------------
@@ -151,8 +169,20 @@ pub(super) fn check_face_matches_volume(
     Ok(())
 }
 
+/// The p=2 data of a [`FaceCtx`] (issue #1908): the face p=2 DOF → 3-D DOF
+/// scatter of [`PortFaceProjection::lift_map_p2`] and the p=2 trace surface
+/// mass `S_p` over the space's DOFs (the kernel of [`FaceCtx::flux`]).
+struct FaceCtxP2 {
+    projection: PortFaceProjection,
+    lift: Vec<usize>,
+    s_p: Vec<(usize, usize, f64)>,
+}
+
 /// Static 2-D ↔ 3-D data of a hybrid face.
 pub(super) struct FaceCtx {
+    /// The DOF count of the space (the mesh's edges at p=1): the length of
+    /// the full vectors of [`Self::flux`] and [`Self::lift_transverse`].
+    n_dofs: usize,
     /// 2-D edge → 3-D edge index.
     pub(super) lift: Vec<usize>,
     /// Port-face surface mass `S_p` restricted to the face edges, in 2-D
@@ -166,7 +196,8 @@ pub(super) struct FaceCtx {
     pub(super) blocks: HybridBlocks,
     /// Conductor node masks (face conductor order).
     pub(super) conductors: Vec<Vec<bool>>,
-    /// Voltage path of each conductor as signed 2-D edges (empty: no path).
+    /// Voltage path of each conductor as signed Whitney DOFs (empty: no
+    /// path): edge `e` at p=1, its first DOF `2e` at p=2.
     pub(super) paths: Vec<Vec<(usize, f64)>>,
     /// `max ε_r` of the face (the `k₀²ε_max` scale of the degeneracy test).
     pub(super) eps_max: f64,
@@ -177,6 +208,8 @@ pub(super) struct FaceCtx {
     /// sign at the first frequency (issue #888).
     face_mesh: TriMesh,
     face_edges: Vec<[u32; 2]>,
+    /// `Some` on a p=2 space ([`Self::new_p2`]); `None` at p=1.
+    p2: Option<FaceCtxP2>,
 }
 
 /// Solve outcome of [`FaceCtx::solve`].
@@ -186,6 +219,12 @@ pub(super) struct FaceSolve {
 }
 
 impl FaceCtx {
+    /// The p=1 context: the mesh's Whitney edges and P1 nodes (module docs).
+    ///
+    /// # Errors
+    ///
+    /// [`DrivenError::InvalidPort`]: a face edge missing from `mesh`, or a
+    /// failed face assembly.
     pub(super) fn new(
         mesh: &TetMesh,
         edges: &[[u32; 2]],
@@ -241,6 +280,7 @@ impl FaceCtx {
             })
             .collect();
         Ok(Self {
+            n_dofs: edges.len(),
             lift,
             s_local,
             m1: blocks.m1.clone(),
@@ -258,7 +298,121 @@ impl FaceCtx {
             h_min: super::hybrid_z::min_edge(&proj.tri_mesh),
             face_mesh: proj.tri_mesh.clone(),
             face_edges: proj.edges.clone(),
+            p2: None,
         })
+    }
+
+    /// The p=2 context of a face on `space` (module docs, "Order"): the p=2
+    /// face blocks and matched gradient, the unit-sign scatter of the
+    /// transverse field onto the space's DOFs, the p=2 trace kernel `S_p`
+    /// of the port face over those DOFs, the conductors at their P2-Lagrange
+    /// nodes and whole-edge Whitney voltage paths. `mesh` is the space's
+    /// mesh.
+    ///
+    /// # Errors
+    ///
+    /// [`DrivenError::InvalidPort`]: a failed face assembly or sparse
+    /// materialization; [`DrivenError::SurfaceNotOnMesh`] for a port-face
+    /// triangle that is not a face of the mesh.
+    pub(super) fn new_p2(
+        space: &HcurlSpace,
+        mesh: &TetMesh,
+        port: &HybridWavePort,
+        index: usize,
+    ) -> Result<Self, DrivenError> {
+        let proj = &port.face.projection;
+        let invalid = |what: String| DrivenError::InvalidPort {
+            index,
+            reason: format!("hybrid port-face p=2 {what}"),
+        };
+        let blocks = assemble_hybrid_blocks_p2(&proj.tri_mesh, &port.face.eps_r)
+            .map_err(|e| invalid(format!("assembly: {e}")))?;
+        let trips = assemble_p2_surface_mass_triplets(space, mesh, &proj.faces).map_err(|t| {
+            DrivenError::SurfaceNotOnMesh {
+                surface: "hybrid wave port".to_string(),
+                triangle: t,
+                dangling: 1,
+                total: proj.faces.len(),
+            }
+        })?;
+        let lift = proj
+            .lift_map_p2(space)
+            .map_err(|e| invalid(format!("lift: {e}")))?;
+        let local_edge: HashMap<(u32, u32), usize> = proj
+            .edges
+            .iter()
+            .enumerate()
+            .map(|(i, e)| ((e[0], e[1]), i))
+            .collect();
+        let paths = port
+            .face
+            .conductors
+            .iter()
+            .map(|c| {
+                c.voltage_path
+                    .windows(2)
+                    .map(|w| {
+                        let (a, b) = (w[0], w[1]);
+                        let e = local_edge[&(a.min(b), a.max(b))];
+                        (2 * e, if a < b { 1.0 } else { -1.0 })
+                    })
+                    .collect()
+            })
+            .collect();
+        let pec_edges: Vec<bool> = port.face.interior_edge_mask.iter().map(|&f| !f).collect();
+        let conductors = port
+            .face
+            .conductors
+            .iter()
+            .map(|c| conductor_nodes_p2(&proj.tri_mesh, &c.nodes, &pec_edges))
+            .collect();
+        Ok(Self {
+            n_dofs: space.n_dofs(),
+            lift: Vec::new(),
+            s_local: Vec::new(),
+            m1: blocks.m1.clone(),
+            d: discrete_gradient_p2(&proj.tri_mesh),
+            blocks,
+            conductors,
+            paths,
+            eps_max: port.face.eps_r.iter().copied().fold(1.0_f64, f64::max),
+            h: port.face.mesh_size(),
+            h_min: super::hybrid_z::min_edge(&proj.tri_mesh),
+            face_mesh: proj.tri_mesh.clone(),
+            face_edges: proj.edges.clone(),
+            p2: Some(FaceCtxP2 {
+                projection: proj.clone(),
+                lift,
+                s_p: trips,
+            }),
+        })
+    }
+
+    /// [`Self::new_p2`] on a p=2 `space`, [`Self::new`] without one.
+    ///
+    /// # Errors
+    ///
+    /// As those.
+    pub(super) fn on_space(
+        space: Option<&HcurlSpace>,
+        mesh: &TetMesh,
+        edges: &[[u32; 2]],
+        port: &HybridWavePort,
+        index: usize,
+    ) -> Result<Self, DrivenError> {
+        match space {
+            Some(s) => Self::new_p2(s, mesh, port, index),
+            None => Self::new(mesh, edges, port, index),
+        }
+    }
+
+    /// The element order of the space the context was built for.
+    pub(super) fn order(&self) -> ElementOrder {
+        if self.p2.is_some() {
+            ElementOrder::P2
+        } else {
+            ElementOrder::P1
+        }
     }
 
     /// The canonical sign (`±1`) of a simple reported mode at the first
@@ -267,7 +421,8 @@ impl FaceCtx {
     /// `ẽ_t` (real `re`, plus `im` for a lossy mode), in the face's canonical
     /// frame. The solver's own sign (its largest edge DOF) depends on the
     /// mesh, so two ports of one guide could disagree and turn the
-    /// cross-port S of the mode by 180°.
+    /// cross-port S of the mode by 180°. At p=2 the field is sampled through
+    /// the Nédélec-2 trace basis ([`PortFaceProjection::p2_samples_of`]).
     pub(super) fn reference_sign(
         &self,
         re: &[f64],
@@ -277,7 +432,10 @@ impl FaceCtx {
     ) -> Result<f64, DrivenError> {
         let mut vectors = vec![re];
         vectors.extend(im);
-        let (quad, fields) = whitney_samples(&self.face_mesh, &self.face_edges, &vectors);
+        let (quad, fields) = match &self.p2 {
+            None => whitney_samples(&self.face_mesh, &self.face_edges, &vectors),
+            Some(p2) => p2.projection.p2_samples_of(&vectors),
+        };
         reference_sign(&quad, &fields[0], fields.get(1).map(Vec::as_slice), mode).map_err(|e| {
             DrivenError::InvalidPort {
                 index: port,
@@ -291,7 +449,8 @@ impl FaceCtx {
     /// Mode solve at `omega` with `extra` evanescent slots beyond the
     /// reported + termination ones; pairs carried. One retry with the bare
     /// minimum on a shortfall; one retry with twice the Krylov cap when the
-    /// multiplicity pass could not certify.
+    /// multiplicity pass could not certify. The pencil is the face's at the
+    /// context's order (p=1 Whitney + P1, p=2 Nédélec-2 + P2-Lagrange).
     pub(super) fn solve(
         &self,
         port: &HybridWavePort,
@@ -308,12 +467,16 @@ impl FaceCtx {
             carry_complex_pairs: true,
             verify_multiplicity: port.opts.verify_multiplicity,
         };
+        let solve = |opts: &HybridPortOpts| match self.p2 {
+            None => port.face.solve_modes(omega, opts),
+            Some(_) => port.face.solve_modes_p2(omega, opts),
+        };
         let run = |opts: &mut HybridPortOpts| -> Result<HybridPortModeSet, HybridPortError> {
-            match port.face.solve_modes(omega, opts) {
+            match solve(opts) {
                 Ok(s) => Ok(s),
                 Err(HybridPortError::Shortfall { n_propagating, .. }) if extra > 0 => {
                     opts.n_evanescent = base.saturating_sub(n_propagating);
-                    port.face.solve_modes(omega, opts)
+                    solve(opts)
                 }
                 Err(e) => Err(e),
             }
@@ -408,14 +571,48 @@ impl FaceCtx {
         line_real(&self.blocks, &self.d, &self.conductors, &self.paths, m, k0)
     }
 
-    /// Lift a 2-D edge vector (complex) through `S_p`: the sparse full-length
-    /// flux.
+    /// Lift a face transverse vector (complex) through `S_p`: the sparse
+    /// full-length flux over the space's DOFs. At p=1 `w_local` is a 2-D
+    /// edge vector and the flux `S_p w` over the 3-D edges; at p=2 it is on
+    /// the face's p=2 transverse layout and the flux is `S_p · lift(w)` with
+    /// the p=2 trace kernel — the p=2 geometric flux
+    /// ([`super::wave_p2::modal_flux_on_space`]), over the space's DOFs.
     pub(super) fn flux(&self, w_local: &[c64]) -> Vec<(usize, c64)> {
-        let mut f = vec![c64::new(0.0, 0.0); self.lift.len()];
-        for &(r, c, v) in &self.s_local {
-            f[r] += w_local[c] * v;
+        let Some(p2) = &self.p2 else {
+            let mut f = vec![c64::new(0.0, 0.0); self.lift.len()];
+            for &(r, c, v) in &self.s_local {
+                f[r] += w_local[c] * v;
+            }
+            return self.lift.iter().copied().zip(f).collect();
+        };
+        let zero = c64::new(0.0, 0.0);
+        let mut lifted = vec![zero; self.n_dofs];
+        for (&g, &v) in p2.lift.iter().zip(w_local) {
+            lifted[g] = v;
         }
-        self.lift.iter().copied().zip(f).collect()
+        let mut f = vec![zero; self.n_dofs];
+        for &(r, c, v) in &p2.s_p {
+            f[r] += lifted[c] * v;
+        }
+        f.into_iter()
+            .enumerate()
+            .filter(|(_, x)| *x != zero)
+            .collect()
+    }
+
+    /// A face transverse vector (complex) on the context's layout, scattered
+    /// onto the space's DOFs with unit sign: over the 3-D edges at p=1, over
+    /// the p=2 DOFs at p=2 ([`PortFaceProjection::lift_p2`]).
+    pub(super) fn lift_transverse(&self, e_local: &[c64]) -> Vec<c64> {
+        let lift = match &self.p2 {
+            None => &self.lift,
+            Some(p2) => &p2.lift,
+        };
+        let mut e = vec![c64::new(0.0, 0.0); self.n_dofs];
+        for (l, &g) in lift.iter().enumerate() {
+            e[g] = e_local[l];
+        }
+        e
     }
 
     /// Channel data of a (sign-fixed) real mode.
@@ -485,6 +682,47 @@ fn transverse_pairing_from(d: &SparseColMat<usize, f64>, m: &HybridPortMode) -> 
         *wi += ti;
     }
     w
+}
+
+/// The `h/2` solve of the accuracy estimate on `refinement` (built from
+/// `coarse_mesh`) and the matches of `coarse` onto its modes: the p=1
+/// Whitney prolongation at p=1, the p=2 Nédélec-2 one at p=2
+/// ([`p2_matched_level`]; issue #1908).
+fn refined_level(
+    order: ElementOrder,
+    coarse_mesh: &TriMesh,
+    refinement: &UniformRefinement,
+    coarse: &[&HybridPortMode],
+    k0: f64,
+    opts: &HybridPortOpts,
+) -> Result<RefinedLevel, HybridPortError> {
+    match order {
+        ElementOrder::P1 => {
+            let modes = solve_refined(refinement, k0, opts)?;
+            let matches = match_refined_modes(refinement, coarse, &modes);
+            Ok(RefinedLevel { modes, matches })
+        }
+        ElementOrder::P2 => p2_matched_level(coarse_mesh, refinement, k0, coarse, opts),
+    }
+}
+
+/// The line operators of `level` on `mesh` with real `eps_r`, whose free
+/// edges are `interior_edge_mask` (read at p=2 only, for the conductors' PEC
+/// edge midpoints). `None` if they do not assemble.
+fn line_geom(
+    order: ElementOrder,
+    mesh: &TriMesh,
+    eps_r: &[f64],
+    level: &LineLevel,
+    interior_edge_mask: &[bool],
+) -> Option<LineGeom> {
+    match order {
+        ElementOrder::P1 => LineGeom::new(mesh, eps_r, level),
+        ElementOrder::P2 => {
+            let pec_edges: Vec<bool> = interior_edge_mask.iter().map(|&f| !f).collect();
+            LineGeom::new_p2(mesh, eps_r, level, &pec_edges)
+        }
+    }
 }
 
 /// Pending complex-pair warning of one port.
@@ -1462,19 +1700,29 @@ impl HybridState {
             residual_tol: port.opts.residual_tol,
             ..HybridPortOpts::default()
         };
-        let Ok(set_h2) = solve_refined(refined, omega, &opts) else {
+        let coarse: Vec<&HybridPortMode> = tracked.iter().collect();
+        let (order, coarse_mesh) = (self.ctx.order(), &port.face.projection.tri_mesh);
+        let Ok(RefinedLevel {
+            modes: set_h2,
+            matches: matched_h2,
+        }) = refined_level(order, coarse_mesh, refined, &coarse, omega, &opts)
+        else {
             return (
                 vec![None; tracked.len()],
                 unavailable_z(&coarse_z, "the refined (h/2) solve failed"),
             );
         };
-        let coarse: Vec<&HybridPortMode> = tracked.iter().collect();
-        let matched_h2 = match_refined_modes(refined, &coarse, &set_h2);
         let face_mesh = &port.face.projection.tri_mesh;
         if want_z && self.z_h2.is_none() {
             let level =
                 LineLevel::of_face(&port.face).refine(face_mesh, &port.face.interior_edge_mask);
-            self.z_h2 = Some(LineGeom::new(&refined.mesh, &refined.eps_r, &level));
+            self.z_h2 = Some(line_geom(
+                order,
+                &refined.mesh,
+                &refined.eps_r,
+                &level,
+                &refined.interior_edge_mask,
+            ));
         }
         if first && acc.observe_rate && self.acc.rates().is_none() {
             let base = mode_accuracy_from_matches(&coarse, &set_h2, &matched_h2, None);
@@ -1488,19 +1736,27 @@ impl HybridState {
             });
             let nominal = crate::analytic::port_mode_accuracy::NOMINAL_RATE;
             let mut z_rates = vec![[None; 3]; tracked.len()];
-            let rates = match solve_refined(refined2, omega, &opts) {
-                Ok(set_h4) => {
-                    let mid: Vec<&HybridPortMode> = matched_h2
-                        .iter()
-                        .filter_map(|m| m.map(|(j, _)| &set_h2.modes[j]))
-                        .collect();
-                    let fine = match_refined_modes(refined2, &mid, &set_h4);
+            let mid: Vec<&HybridPortMode> = matched_h2
+                .iter()
+                .filter_map(|m| m.map(|(j, _)| &set_h2.modes[j]))
+                .collect();
+            let rates = match refined_level(order, &refined.mesh, refined2, &mid, omega, &opts) {
+                Ok(RefinedLevel {
+                    modes: set_h4,
+                    matches: fine,
+                }) => {
                     let z_h4 = want_z
                         .then(|| {
                             let level = LineLevel::of_face(&port.face)
                                 .refine(face_mesh, &port.face.interior_edge_mask)
                                 .refine(&refined.mesh, &refined.interior_edge_mask);
-                            LineGeom::new(&refined2.mesh, &refined2.eps_r, &level)
+                            line_geom(
+                                order,
+                                &refined2.mesh,
+                                &refined2.eps_r,
+                                &level,
+                                &refined2.interior_edge_mask,
+                            )
                         })
                         .flatten();
                     let mut rates = Vec::with_capacity(tracked.len());
@@ -1617,7 +1873,57 @@ fn pair_hint(beta_sq: c64, set_h2: &HybridPortModeSet, h: f64) -> Option<f64> {
 mod tests {
     use super::*;
     use crate::analytic::microstrip::{ShieldedStripFace, StripMeshOpts};
-    use crate::driven::ports::{DEFAULT_MIN_TRACK_OVERLAP, HybridWavePortOpts, strip_line_section};
+    use crate::driven::ports::{
+        DEFAULT_MIN_TRACK_OVERLAP, HybridWavePortOpts, StripLineSection, strip_line_section,
+    };
+
+    /// The face context of `port` on `sec`'s mesh at p=1, or at p=2 on the
+    /// section's p=2 space (issue #1908).
+    fn face_ctx(sec: &StripLineSection, port: &HybridWavePort, p2: bool) -> FaceCtx {
+        let mesh = &sec.extruded.mesh;
+        if p2 {
+            let space = HcurlSpace::build(mesh, ElementOrder::P2);
+            FaceCtx::new_p2(&space, mesh, port, 0).unwrap()
+        } else {
+            let edges = mesh.edges();
+            FaceCtx::new(mesh, &edges, port, 0).unwrap()
+        }
+    }
+
+    /// The two-strip stripline of the subspace tests: an exactly degenerate
+    /// TEM pair (`eps_below == eps_above`) or two distinct even / odd modes.
+    fn coupled_face(eps_below: f64, eps_above: f64) -> crate::analytic::microstrip::StripFaceMesh {
+        ShieldedStripFace {
+            box_width: 8.0,
+            box_height: 4.0,
+            h: 2.0,
+            strips: vec![[-1.75, -0.25], [0.25, 1.75]],
+            thickness: 0.0,
+            eps_below,
+            eps_above,
+        }
+        .build(&StripMeshOpts {
+            h_min: 0.15,
+            h_max: 1.0,
+            ratio: 1.6,
+            mirror_symmetric: true,
+        })
+    }
+
+    /// The port and section of the subspace tests: two channels, no
+    /// accuracy estimate.
+    fn two_strip_port(
+        face: &crate::analytic::microstrip::StripFaceMesh,
+    ) -> (StripLineSection, HybridWavePort) {
+        let sec = strip_line_section(face, 2, 1.0);
+        let [f1, _] = sec.port_faces().unwrap();
+        let port =
+            HybridWavePort::new(f1, vec![c64::new(1.0, 0.0); 2]).with_opts(HybridWavePortOpts {
+                accuracy: None,
+                ..Default::default()
+            });
+        (sec, port)
+    }
 
     /// A refined-face mode set holding only the complex pairs `pairs`.
     fn pair_set(pairs: &[c64]) -> HybridPortModeSet {
@@ -1705,76 +2011,61 @@ mod tests {
     /// The solver's basis inside an exactly degenerate cluster is arbitrary:
     /// emulate a different one at the second frequency by rotating the stored
     /// previous channels 45° inside the cluster. Per-vector overlaps are then
-    /// ambiguous (measured 0.80 / 0.60, both above the 0.5 threshold, so the
-    /// per-vector P2 tracker raised "mode identity lost"),
+    /// ambiguous (measured 0.82 / 0.58 at p=1 and 0.85 / 0.53 at p=2, both
+    /// above the 0.5 threshold, so the per-vector P2 tracker raised "mode
+    /// identity lost"),
     /// while the subspace tracker captures the cluster (principal cosines 1)
-    /// and its Procrustes rotation reproduces the rotated channels.
+    /// and its Procrustes rotation reproduces the rotated channels. At both
+    /// orders (issue #1908): the tracker reads the context's `M₁` and
+    /// gradient, whose layouts are the pencil's own.
     #[test]
     fn subspace_tracking_survives_an_arbitrary_cluster_basis() {
-        let eps = 2.2;
-        let face = ShieldedStripFace {
-            box_width: 8.0,
-            box_height: 4.0,
-            h: 2.0,
-            strips: vec![[-1.75, -0.25], [0.25, 1.75]],
-            thickness: 0.0,
-            eps_below: eps,
-            eps_above: eps,
+        for p2 in [false, true] {
+            let face = coupled_face(2.2, 2.2);
+            let (sec, port) = two_strip_port(&face);
+            let mut st = HybridState::new(face_ctx(&sec, &port, p2), 2, 2);
+            st.channels_at(&port, 0, 0.1, 0, true).unwrap();
+            assert_eq!(st.prev.len(), 2);
+            // Rotate the stored channels by 45° inside the cluster.
+            let (a, b) = (st.prev[0].clone(), st.prev[1].clone());
+            let c = std::f64::consts::FRAC_1_SQRT_2;
+            let rot = [
+                combine_modes(&[&a, &b], &[c, c]),
+                combine_modes(&[&a, &b], &[-c, c]),
+            ];
+            st.prev = rot.to_vec();
+            // Per-vector overlaps against the new solve are ambiguous.
+            let set = st.ctx.solve(&port, 0.12, 2).unwrap().set;
+            let me = sparse_matvec(st.ctx.m1.as_ref(), &st.prev[0].e_t);
+            let ov: Vec<f64> = set
+                .modes
+                .iter()
+                .take(2)
+                .map(|m| {
+                    let w = transverse_pairing_from(&st.ctx.d, m);
+                    me.iter().zip(&w).map(|(x, y)| x * y).sum::<f64>().abs()
+                        / (st.prev[0].norm * m.norm).abs().sqrt()
+                })
+                .collect();
+            println!(
+                "p = {}: per-vector overlaps of rotated channel 0: {ov:?}",
+                st.ctx.order()
+            );
+            assert!(ov.iter().all(|&o| o >= DEFAULT_MIN_TRACK_OVERLAP));
+            // The subspace tracker succeeds and lands on the rotated basis.
+            st.channels_at(&port, 0, 0.12, 1, false).unwrap();
+            let pt = st.acc.point(1).unwrap();
+            for (ch, want) in pt.channels.iter().zip(&rot) {
+                let ovl = ch.track_overlap.unwrap();
+                assert!(ovl >= 1.0 - 1e-9, "overlap {ovl}");
+                let l = ch.line.as_ref().unwrap();
+                let w = st.ctx.line(want, 0.1).unwrap();
+                // Same direction: the current ratio is ω-independent for TEM.
+                let (r, rw) = (l.currents[1] / l.currents[0], w.currents[1] / w.currents[0]);
+                assert!((r - rw).abs() <= 1e-9 * rw.abs().max(1.0), "{r} vs {rw}");
+            }
+            assert!(st.acc.cluster_kinds().is_empty());
         }
-        .build(&StripMeshOpts {
-            h_min: 0.15,
-            h_max: 1.0,
-            ratio: 1.6,
-            mirror_symmetric: true,
-        });
-        let sec = strip_line_section(&face, 2, 1.0);
-        let [f1, _] = sec.port_faces().unwrap();
-        let port =
-            HybridWavePort::new(f1, vec![c64::new(1.0, 0.0); 2]).with_opts(HybridWavePortOpts {
-                accuracy: None,
-                ..Default::default()
-            });
-        let edges = sec.extruded.mesh.edges();
-        let ctx = FaceCtx::new(&sec.extruded.mesh, &edges, &port, 0).unwrap();
-        let mut st = HybridState::new(ctx, 2, 2);
-        st.channels_at(&port, 0, 0.1, 0, true).unwrap();
-        assert_eq!(st.prev.len(), 2);
-        // Rotate the stored channels by 45° inside the cluster.
-        let (a, b) = (st.prev[0].clone(), st.prev[1].clone());
-        let c = std::f64::consts::FRAC_1_SQRT_2;
-        let rot = [
-            combine_modes(&[&a, &b], &[c, c]),
-            combine_modes(&[&a, &b], &[-c, c]),
-        ];
-        st.prev = rot.to_vec();
-        // Per-vector overlaps against the new solve are ambiguous.
-        let set = st.ctx.solve(&port, 0.12, 2).unwrap().set;
-        let me = sparse_matvec(st.ctx.m1.as_ref(), &st.prev[0].e_t);
-        let ov: Vec<f64> = set
-            .modes
-            .iter()
-            .take(2)
-            .map(|m| {
-                let w = transverse_pairing_from(&st.ctx.d, m);
-                me.iter().zip(&w).map(|(x, y)| x * y).sum::<f64>().abs()
-                    / (st.prev[0].norm * m.norm).abs().sqrt()
-            })
-            .collect();
-        println!("per-vector overlaps of rotated channel 0: {ov:?}");
-        assert!(ov.iter().all(|&o| o >= DEFAULT_MIN_TRACK_OVERLAP));
-        // The subspace tracker succeeds and lands on the rotated basis.
-        st.channels_at(&port, 0, 0.12, 1, false).unwrap();
-        let pt = st.acc.point(1).unwrap();
-        for (ch, want) in pt.channels.iter().zip(&rot) {
-            let ovl = ch.track_overlap.unwrap();
-            assert!(ovl >= 1.0 - 1e-9, "overlap {ovl}");
-            let l = ch.line.as_ref().unwrap();
-            let w = st.ctx.line(want, 0.1).unwrap();
-            // Same direction: the current ratio is ω-independent for TEM.
-            let (r, rw) = (l.currents[1] / l.currents[0], w.currents[1] / w.currents[0]);
-            assert!((r - rw).abs() <= 1e-9 * rw.abs().max(1.0), "{r} vs {rw}");
-        }
-        assert!(st.acc.cluster_kinds().is_empty());
     }
 
     /// `ClusterSplit` on the real path. An *inhomogeneous* coupled
@@ -1785,84 +2076,71 @@ mod tests {
     /// sees a single degenerate cluster. At the next frequency the solve
     /// returns two simple modes; the cluster's subspace is still captured
     /// (principal cosines above the threshold) but spread over two units, so
-    /// the tracker assigns inside it and records the split.
+    /// the tracker assigns inside it and records the split (smallest
+    /// principal cosine 0.978 at both orders; issue #1908).
     #[test]
     fn cluster_split_fires_when_a_tracked_cluster_becomes_two_simple_modes() {
-        let face = ShieldedStripFace {
-            box_width: 8.0,
-            box_height: 4.0,
-            h: 2.0,
-            strips: vec![[-1.75, -0.25], [0.25, 1.75]],
-            thickness: 0.0,
-            eps_below: 4.4,
-            eps_above: 1.0,
-        }
-        .build(&StripMeshOpts {
-            h_min: 0.15,
-            h_max: 1.0,
-            ratio: 1.6,
-            mirror_symmetric: true,
-        });
-        let sec = strip_line_section(&face, 2, 1.0);
-        let [f1, _] = sec.port_faces().unwrap();
-        let port =
-            HybridWavePort::new(f1, vec![c64::new(1.0, 0.0); 2]).with_opts(HybridWavePortOpts {
-                accuracy: None,
-                ..Default::default()
-            });
-        let edges = sec.extruded.mesh.edges();
-        let ctx = FaceCtx::new(&sec.extruded.mesh, &edges, &port, 0).unwrap();
-        let mut st = HybridState::new(ctx, 2, 2);
-        st.channels_at(&port, 0, 0.1, 0, true).unwrap();
-        assert_eq!(st.prev.len(), 2);
-        // The first solve sees two simple modes (no cluster, no warning).
-        assert!(
-            (st.prev[0].beta_sq - st.prev[1].beta_sq).abs() > DEGENERATE_REL_TOL * st.prev_scale
-        );
-        assert!(st.acc.cluster_kinds().is_empty());
-        // Replace the stored channels by a fake degenerate cluster: the 45°
-        // combinations of the even/odd pair, sharing one β².
-        let (a, b) = (st.prev[0].clone(), st.prev[1].clone());
-        let c = std::f64::consts::FRAC_1_SQRT_2;
-        let mut rot = [
-            combine_modes(&[&a, &b], &[c, c]),
-            combine_modes(&[&a, &b], &[-c, c]),
-        ];
-        let shared = a.beta_sq;
-        for m in &mut rot {
-            m.beta_sq = shared;
-        }
-        st.prev = rot.to_vec();
-        assert_eq!(channel_groups(&st.prev, st.prev_scale), vec![vec![0, 1]]);
-        // The split is tracked (no error) and warned about.
-        st.channels_at(&port, 0, 0.12, 1, false).unwrap();
-        println!("cluster_warn: {:?}", st.acc.cluster_kinds());
-        assert_eq!(st.acc.cluster_kinds().len(), 1);
-        match &st.acc.cluster_kinds()[0] {
-            PortWarningKind::ClusterSplit {
-                channels,
-                omega,
-                min_cosine,
-            } => {
-                assert_eq!(channels, &vec![0, 1]);
-                assert_eq!(*omega, 0.12);
+        for p2 in [false, true] {
+            let face = coupled_face(4.4, 1.0);
+            let (sec, port) = two_strip_port(&face);
+            let mut st = HybridState::new(face_ctx(&sec, &port, p2), 2, 2);
+            st.channels_at(&port, 0, 0.1, 0, true).unwrap();
+            assert_eq!(st.prev.len(), 2);
+            // The first solve sees two simple modes (no cluster, no warning).
+            assert!(
+                (st.prev[0].beta_sq - st.prev[1].beta_sq).abs()
+                    > DEGENERATE_REL_TOL * st.prev_scale
+            );
+            assert!(st.acc.cluster_kinds().is_empty());
+            // Replace the stored channels by a fake degenerate cluster: the
+            // 45° combinations of the even/odd pair, sharing one β².
+            let (a, b) = (st.prev[0].clone(), st.prev[1].clone());
+            let c = std::f64::consts::FRAC_1_SQRT_2;
+            let mut rot = [
+                combine_modes(&[&a, &b], &[c, c]),
+                combine_modes(&[&a, &b], &[-c, c]),
+            ];
+            let shared = a.beta_sq;
+            for m in &mut rot {
+                m.beta_sq = shared;
+            }
+            st.prev = rot.to_vec();
+            assert_eq!(channel_groups(&st.prev, st.prev_scale), vec![vec![0, 1]]);
+            // The split is tracked (no error) and warned about.
+            st.channels_at(&port, 0, 0.12, 1, false).unwrap();
+            println!(
+                "p = {}: cluster_warn: {:?}",
+                st.ctx.order(),
+                st.acc.cluster_kinds()
+            );
+            assert_eq!(st.acc.cluster_kinds().len(), 1);
+            match &st.acc.cluster_kinds()[0] {
+                PortWarningKind::ClusterSplit {
+                    channels,
+                    omega,
+                    min_cosine,
+                } => {
+                    assert_eq!(channels, &vec![0, 1]);
+                    assert_eq!(*omega, 0.12);
+                    assert!(
+                        *min_cosine >= DEFAULT_MIN_TRACK_OVERLAP && *min_cosine < 1.0 - 1e-6,
+                        "min cosine {min_cosine}"
+                    );
+                }
+                w => panic!("expected ClusterSplit, got {w:?}"),
+            }
+            // Both channels are still assigned, with overlaps above the
+            // threshold.
+            let pt = st.acc.point(1).unwrap();
+            assert_eq!(pt.channels.len(), 2);
+            for ch in &pt.channels {
+                let ovl = ch.track_overlap.unwrap();
+                println!("p = {}: split-channel overlap {ovl:.4}", st.ctx.order());
                 assert!(
-                    *min_cosine >= DEFAULT_MIN_TRACK_OVERLAP && *min_cosine < 1.0 - 1e-6,
-                    "min cosine {min_cosine}"
+                    (DEFAULT_MIN_TRACK_OVERLAP..1.0 - 1e-6).contains(&ovl),
+                    "overlap {ovl}"
                 );
             }
-            w => panic!("expected ClusterSplit, got {w:?}"),
-        }
-        // Both channels are still assigned, with overlaps above the threshold.
-        let pt = st.acc.point(1).unwrap();
-        assert_eq!(pt.channels.len(), 2);
-        for ch in &pt.channels {
-            let ovl = ch.track_overlap.unwrap();
-            println!("split-channel overlap {ovl:.4}");
-            assert!(
-                (DEFAULT_MIN_TRACK_OVERLAP..1.0 - 1e-6).contains(&ovl),
-                "overlap {ovl}"
-            );
         }
     }
 

@@ -604,18 +604,37 @@ pub struct AdaptiveMeshSpec {
     /// indices are zero-based positions in `ports`: port `i` is the
     /// output, port `j` the excited input. An S goal adapts at exactly
     /// one frequency: select it in `adapt_frequencies` when `frequencies`
-    /// sweeps several. `{"z0": port}` arrives with Phase 5.
+    /// sweeps several. `{"z0": port}` (Epic #835 Phase 5) names a hybrid
+    /// `wave_ports` entry by `physical_group`, with a floating conductor
+    /// on its face: with `adaptive_mesh` on, every hybrid port's `β` /
+    /// `Z₀` accuracy estimates mark the tets behind its face, and the
+    /// `z0` goal records that the run refines for that port's line
+    /// impedance (the volume indicator stays the energy norm). `driven`
+    /// specs only.
     #[serde(default)]
     pub goal: AdaptiveGoal,
     /// Frequencies the driven estimate is maximised over. Omitted: every
     /// frequency of `frequencies`. Driven specs only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adapt_frequencies: Option<FrequencySpec>,
+    /// Layers of face adjacency by which the tets marked behind a hybrid
+    /// port's face are graded along the feed (Epic #835 Phase 5; default
+    /// `0`: the tets on the marked face triangles only). `driven` specs
+    /// only: a non-zero depth on an `eigen` spec is rejected, and on a
+    /// `driven` spec without a hybrid `wave_ports` entry it has no effect
+    /// (not checked: a port's route is known only once the mesh is read).
+    /// `0` keeps every existing spec's behaviour.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub port_grading_depth: usize,
     /// Write the final mesh here as Gmsh MSH 4.1 ASCII (relative to the
     /// spec's directory). Re-solving it without `adaptive_mesh`
     /// reproduces the reported result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub export_mesh: Option<PathBuf>,
+}
+
+fn is_zero_usize(n: &usize) -> bool {
+    *n == 0
 }
 
 fn default_adaptive_mesh_max_iterations() -> usize {
@@ -643,7 +662,9 @@ pub enum AdaptiveGoal {
     /// DWR, Epic #835 Phase 4): `S_{i+1,j+1}`, output port `i` for the
     /// excitation of input port `j`. `driven` specs only.
     SParam([usize; 2]),
-    /// Line impedance of a port (Epic #835 Phase 5; not yet available).
+    /// Line impedance of a hybrid `wave_ports` entry, by `physical_group`
+    /// (Epic #835 Phase 5): the port's `Z₀` accuracy estimate marks the
+    /// tets behind its face. `driven` specs only.
     Z0(String),
 }
 

@@ -1,0 +1,504 @@
+{
+ "issue": 1187,
+ "generated_at": "2026-12-06T10:16:19Z",
+ "host": {
+  "kernel": "7.0.0-1014-aws",
+  "machine": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz",
+  "python": "3.12.3",
+  "nproc": 16,
+  "physical_cores": 8,
+  "image": {
+   "schema": "eda-batch-image/1",
+   "profile": "heavy",
+   "issue": "2am-3632",
+   "built_at": "2026-11-11T19:14:18Z",
+   "pin_digest": "82dfbbbf638f934eb74099e1faff5eeca4de66352daf4cf2f89229e9f18d829f",
+   "base_ami": "ami-08b275ac6cc5dbefb",
+   "source_commit": "1329fd0b9",
+   "security": {
+    "ca_certificates": "20260816ubuntu0.24.04.2",
+    "libnss3": "2:3.98-1ubuntu0.3",
+    "distrusted_root": "emSign ECC Root CA - G3|AAA Certificate Services",
+    "eda_certifi": "2026.10.19",
+    "awscli_certifi": "2026.10.19",
+    "awscli_botocore": "1.43.62 /opt/aws-cli/lib/python3.12/site-packages/awscli/botocore/__init__.py",
+    "awscli_pyvenv_cfg": "include-system-site-packages=false",
+    "bundles": {
+     "system": {
+      "path": "/etc/ssl/certs/ca-certificates.crt",
+      "certs": 120,
+      "sha256": "e05a523d99de77c6b1f2c7b7c3af502c8378f29e6e8484358ec55f96b0972ad6"
+     },
+     "system_python": {
+      "path": "/etc/ssl/certs/ca-certificates.crt",
+      "certs": 120,
+      "sha256": "e05a523d99de77c6b1f2c7b7c3af502c8378f29e6e8484358ec55f96b0972ad6"
+     },
+     "eda_venv": {
+      "path": "/opt/eda/venv/lib/python3.12/site-packages/certifi/cacert.pem",
+      "certs": 120,
+      "sha256": "50f79f98dac192b20dbf73f35c56f0b0c557ab267ff5199d1117cc1180b70785"
+     },
+     "awscli_botocore": {
+      "path": "/opt/aws-cli/lib/python3.12/site-packages/certifi/cacert.pem",
+      "certs": 120,
+      "sha256": "50f79f98dac192b20dbf73f35c56f0b0c557ab267ff5199d1117cc1180b70785"
+     }
+    }
+   },
+   "tools": {
+    "awscli": "1.46.3",
+    "klt": "0.9.0",
+    "klt_build": "0.9.0",
+    "yosys": "0.68",
+    "openroad": "26Q4-1310-g98c6045c72",
+    "sby": "v0.70",
+    "z3": "4.8.12-3.1build1",
+    "orfs_commit": "7bf5a814e47c54ec6c64692b464d398184d99891",
+    "tool_bytes": "4209819730"
+   }
+  },
+  "thread_env": {
+   "EDA_JOB_CONCURRENCY": "8"
+  },
+  "os": "Ubuntu 24.04.5 LTS",
+  "mem_total_gib": 63253.42,
+  "instance_type": "m6i.4xlarge"
+ },
+ "provenance": {
+  "issue": 1187,
+  "repo": "2AMLogic/geode-fem",
+  "toolchain": "1.100.0",
+  "level": 3,
+  "mesh": {
+   "file": "icem_initial_sector_L3.msh",
+   "sha256": "b8643d42703a5a4378e9e6e2fb2f9d23f7ae73e51a9ea9ce63119b8995f60590",
+   "bytes": 14153740,
+   "matches_committed_pin": false,
+   "committed_pin_sha256": "614bf98c36e105adca2b6f811f09ebe4aa1c4d1c0a456eb8c3041bf81bdd584a",
+   "nodes": 139300,
+   "triangles": 275800,
+   "coupling_segments_N": 960,
+   "committed_nodes": 139268,
+   "committed_triangles": 275736,
+   "gmsh_version": "4.15.2",
+   "generator_report": "icem_initial_sector_L3_report.json"
+  },
+  "tree_paths": [
+   "Cargo.toml",
+   "Cargo.lock",
+   "rust-toolchain.toml",
+   "crates",
+   "examples",
+   "vendor",
+   "benchmarks/motor_reference/reference_data.json",
+   "benchmarks/motor_reference/geometry/exact_areas.json",
+   "benchmarks/motor_reference/geometry/meshes/icem_initial_sector_L0.msh",
+   "benchmarks/motor_reference/forward_harmonic/many_modes/driver.py"
+  ],
+  "builds": [
+   {
+    "name": "main",
+    "constraint_c": "sparse",
+    "commit": "5b484c2154773d9168aac03b5e24f5c27e2680ab",
+    "label": "main: C stored as sparse columns (#1292 and later)",
+    "tree": null
+   },
+   {
+    "name": "pre",
+    "constraint_c": "dense",
+    "commit": "135b57e75cc1cebd9bf8ec542153862b861f9054",
+    "label": "main before #1292 merged: C dense",
+    "tree": "pre_change.tar.gz"
+   }
+  ]
+ },
+ "case_order": [
+  "smoke",
+  "h45",
+  "h381",
+  "hall"
+ ],
+ "builds": {
+  "main": {
+   "label": "main: C stored as sparse columns (#1292 and later)",
+   "commit": "5b484c2154773d9168aac03b5e24f5c27e2680ab",
+   "constraint_c": "sparse",
+   "runs": {
+    "smoke": {
+     "exit_code": 0,
+     "wall_s": 0.34,
+     "user_s": 0.322,
+     "sys_s": 0.019,
+     "peak_rss_kb": 21220,
+     "peak_rss_mib": 20.7,
+     "args": [
+      "--level",
+      "0",
+      "--coupling",
+      "harmonic:all",
+      "--currents",
+      "0",
+      "--angles",
+      "0"
+     ],
+     "solve": {
+      "level": 0,
+      "nodes": 3153,
+      "triangles": 5938,
+      "n_coupling": 120,
+      "orders": 60,
+      "constraints": 120,
+      "i_peak_A": 0.0,
+      "angle_deg": 0,
+      "setup_s": 0.0073,
+      "solve_wall_s": 0.3287,
+      "newton_iterations": 9,
+      "status": "tolerance",
+      "residual": 0.0003357884,
+      "tolerance": 0.0004165503,
+      "T_arkkio": 1.190480188303973e-05,
+      "T_coupling": 1.129542830944306e-05,
+      "constraint_violation": 1.495e-19
+     }
+    },
+    "h45": {
+     "exit_code": 0,
+     "wall_s": 21.572,
+     "user_s": 68.332,
+     "sys_s": 32.164,
+     "peak_rss_kb": 570624,
+     "peak_rss_mib": 557.2,
+     "args": [
+      "--level",
+      "3",
+      "--coupling",
+      "harmonic:3:6:45",
+      "--currents",
+      "2",
+      "--angles",
+      "0"
+     ],
+     "solve": {
+      "level": 3,
+      "nodes": 139300,
+      "triangles": 275800,
+      "n_coupling": 960,
+      "orders": 8,
+      "constraints": 16,
+      "i_peak_A": 9.677657374172274,
+      "angle_deg": 0,
+      "setup_s": 0.2771,
+      "solve_wall_s": 21.2092,
+      "newton_iterations": 12,
+      "status": "tolerance",
+      "residual": 2.072394e-05,
+      "tolerance": 0.0004189012,
+      "T_arkkio": 1.5547106915894866,
+      "T_coupling": 1.5547399709765861,
+      "constraint_violation": 1.893e-18
+     }
+    },
+    "h381": {
+     "exit_code": 0,
+     "wall_s": 50.949,
+     "user_s": 212.086,
+     "sys_s": 116.081,
+     "peak_rss_kb": 797340,
+     "peak_rss_mib": 778.7,
+     "args": [
+      "--level",
+      "3",
+      "--coupling",
+      "harmonic:3:6:381",
+      "--currents",
+      "2",
+      "--angles",
+      "0"
+     ],
+     "solve": {
+      "level": 3,
+      "nodes": 139300,
+      "triangles": 275800,
+      "n_coupling": 960,
+      "orders": 64,
+      "constraints": 128,
+      "i_peak_A": 9.677657374172274,
+      "angle_deg": 0,
+      "setup_s": 0.2748,
+      "solve_wall_s": 50.5658,
+      "newton_iterations": 12,
+      "status": "tolerance",
+      "residual": 2.084357e-05,
+      "tolerance": 0.0004189012,
+      "T_arkkio": 1.5569139915852446,
+      "T_coupling": 1.5569138030559047,
+      "constraint_violation": 1.15e-18
+     }
+    },
+    "hall": {
+     "exit_code": 0,
+     "wall_s": 160.351,
+     "user_s": 454.191,
+     "sys_s": 214.92,
+     "peak_rss_kb": 2669464,
+     "peak_rss_mib": 2606.9,
+     "args": [
+      "--level",
+      "3",
+      "--coupling",
+      "harmonic:all",
+      "--currents",
+      "2",
+      "--angles",
+      "0"
+     ],
+     "solve": {
+      "level": 3,
+      "nodes": 139300,
+      "triangles": 275800,
+      "n_coupling": 960,
+      "orders": 480,
+      "constraints": 960,
+      "i_peak_A": 9.677657374172274,
+      "angle_deg": 0,
+      "setup_s": 0.2795,
+      "solve_wall_s": 159.9543,
+      "newton_iterations": 12,
+      "status": "tolerance",
+      "residual": 2.084358e-05,
+      "tolerance": 0.0004189012,
+      "T_arkkio": 1.5569139989565686,
+      "T_coupling": 1.5569138762935688,
+      "constraint_violation": 1.174e-18
+     }
+    }
+   },
+   "build": {
+    "command": [
+     "cargo",
+     "build",
+     "--locked",
+     "-p",
+     "geode-core",
+     "--example",
+     "icem_initial_torque",
+     "--release"
+    ],
+    "wall_s": 135.6,
+    "binary_sha256": "fa50301f1c0949571c200567d323ceb081767a8aac8004d8443edac4d68e2f75"
+   }
+  },
+  "pre": {
+   "label": "main before #1292 merged: C dense",
+   "commit": "135b57e75cc1cebd9bf8ec542153862b861f9054",
+   "constraint_c": "dense",
+   "runs": {
+    "smoke": {
+     "exit_code": 0,
+     "wall_s": 0.803,
+     "user_s": 0.788,
+     "sys_s": 0.017,
+     "peak_rss_kb": 24244,
+     "peak_rss_mib": 23.7,
+     "args": [
+      "--level",
+      "0",
+      "--coupling",
+      "harmonic:all",
+      "--currents",
+      "0",
+      "--angles",
+      "0"
+     ],
+     "solve": {
+      "level": 0,
+      "nodes": 3153,
+      "triangles": 5938,
+      "n_coupling": 120,
+      "orders": 60,
+      "constraints": 120,
+      "i_peak_A": 0.0,
+      "angle_deg": 0,
+      "setup_s": 0.0073,
+      "solve_wall_s": 0.7923,
+      "newton_iterations": 9,
+      "status": "tolerance",
+      "residual": 0.0003357884,
+      "tolerance": 0.0004165503,
+      "T_arkkio": 1.190480188303973e-05,
+      "T_coupling": 1.129542830944306e-05,
+      "constraint_violation": 1.495e-19
+     }
+    },
+    "h45": {
+     "exit_code": 0,
+     "wall_s": 39.742,
+     "user_s": 267.968,
+     "sys_s": 68.887,
+     "peak_rss_kb": 607924,
+     "peak_rss_mib": 593.7,
+     "args": [
+      "--level",
+      "3",
+      "--coupling",
+      "harmonic:3:6:45",
+      "--currents",
+      "2",
+      "--angles",
+      "0"
+     ],
+     "solve": {
+      "level": 3,
+      "nodes": 139300,
+      "triangles": 275800,
+      "n_coupling": 960,
+      "orders": 8,
+      "constraints": 16,
+      "i_peak_A": 9.677657374172274,
+      "angle_deg": 0,
+      "setup_s": 0.2735,
+      "solve_wall_s": 39.2731,
+      "newton_iterations": 12,
+      "status": "tolerance",
+      "residual": 2.072394e-05,
+      "tolerance": 0.0004189012,
+      "T_arkkio": 1.5547106915894866,
+      "T_coupling": 1.5547399709765861,
+      "constraint_violation": 1.893e-18
+     }
+    },
+    "h381": {
+     "exit_code": 0,
+     "wall_s": 112.116,
+     "user_s": 267.297,
+     "sys_s": 115.619,
+     "peak_rss_kb": 940364,
+     "peak_rss_mib": 918.3,
+     "args": [
+      "--level",
+      "3",
+      "--coupling",
+      "harmonic:3:6:381",
+      "--currents",
+      "2",
+      "--angles",
+      "0"
+     ],
+     "solve": {
+      "level": 3,
+      "nodes": 139300,
+      "triangles": 275800,
+      "n_coupling": 960,
+      "orders": 64,
+      "constraints": 128,
+      "i_peak_A": 9.677657374172274,
+      "angle_deg": 0,
+      "setup_s": 0.2737,
+      "solve_wall_s": 111.7291,
+      "newton_iterations": 12,
+      "status": "tolerance",
+      "residual": 2.084357e-05,
+      "tolerance": 0.0004189012,
+      "T_arkkio": 1.5569139915852446,
+      "T_coupling": 1.5569138030559047,
+      "constraint_violation": 1.15e-18
+     }
+    },
+    "hall": {
+     "exit_code": 0,
+     "wall_s": 3474.863,
+     "user_s": 3752.646,
+     "sys_s": 195.122,
+     "peak_rss_kb": 3684944,
+     "peak_rss_mib": 3598.6,
+     "args": [
+      "--level",
+      "3",
+      "--coupling",
+      "harmonic:all",
+      "--currents",
+      "2",
+      "--angles",
+      "0"
+     ],
+     "solve": {
+      "level": 3,
+      "nodes": 139300,
+      "triangles": 275800,
+      "n_coupling": 960,
+      "orders": 480,
+      "constraints": 960,
+      "i_peak_A": 9.677657374172274,
+      "angle_deg": 0,
+      "setup_s": 0.277,
+      "solve_wall_s": 3474.4585,
+      "newton_iterations": 12,
+      "status": "tolerance",
+      "residual": 2.084358e-05,
+      "tolerance": 0.0004189012,
+      "T_arkkio": 1.5569139989565686,
+      "T_coupling": 1.5569138762935688,
+      "constraint_violation": 1.174e-18
+     }
+    }
+   },
+   "build": {
+    "command": [
+     "cargo",
+     "build",
+     "--locked",
+     "-p",
+     "geode-core",
+     "--example",
+     "icem_initial_torque",
+     "--release"
+    ],
+    "wall_s": 123.7,
+    "binary_sha256": "f81eb46a7b7e83c24ba3a1801299fb57d50f586ef76178a0de2c4aa69f9e9226"
+   }
+  }
+ },
+ "compare": {
+  "smoke": {
+   "wall_ratio": 2.3618,
+   "peak_rss_ratio": 1.1425,
+   "peak_rss_saved_mib": 3.0,
+   "same_newton_iterations": true,
+   "rel_T_arkkio_diff": 0.0
+  },
+  "h45": {
+   "wall_ratio": 1.8423,
+   "peak_rss_ratio": 1.0654,
+   "peak_rss_saved_mib": 36.4,
+   "same_newton_iterations": true,
+   "rel_T_arkkio_diff": 0.0
+  },
+  "h381": {
+   "wall_ratio": 2.2006,
+   "peak_rss_ratio": 1.1794,
+   "peak_rss_saved_mib": 139.7,
+   "same_newton_iterations": true,
+   "rel_T_arkkio_diff": 0.0
+  },
+  "hall": {
+   "wall_ratio": 21.6704,
+   "peak_rss_ratio": 1.3804,
+   "peak_rss_saved_mib": 991.7,
+   "same_newton_iterations": true,
+   "rel_T_arkkio_diff": 0.0
+  }
+ },
+ "selftest": {
+  "exit_code": 0,
+  "wall_s": 0.144,
+  "user_s": 0.028,
+  "sys_s": 0.114,
+  "peak_rss_kb": 317396,
+  "peak_rss_mib": 310.0,
+  "self_reported_kb": 317396,
+  "ok": true
+ },
+ "errors": []
+}

@@ -9,8 +9,14 @@ use std::path::PathBuf;
 
 use burn::tensor::Tensor;
 use burn::tensor::backend::Backend;
+use faer::c64;
 use geode_core::assembly::electrostatic::tet_bary_grads;
+use geode_core::assembly::nedelec::{
+    NedelecScatterMap, assemble_global_nedelec_with_full_tensors_sparse,
+};
+use geode_core::assembly::p1::upload_mesh;
 use geode_core::mesh::{TaggedTetMesh, TetMesh, TransmonFixture};
+use geode_core::testing::{TestBackend, test_device};
 
 /// A copy of `mesh` with every node coordinate multiplied by `s`
 /// (e.g. mesh units -> metres).
@@ -42,6 +48,58 @@ pub fn vals_to_host<B: Backend>(t: Tensor<B, 1>) -> Vec<f64> {
     t.into_data().iter::<f64>().collect()
 }
 
+/// Assemble the REAL transmon pencil value vectors `(k_vals, m_vals)` via
+/// the sparse full-tensor path, asserting the imaginary parts vanish.
+///
+/// `epsilon_tensor` is the per-tet real rotated-sapphire (or identity)
+/// tensor; `nu_tensor` is the identity (μ_r = 1, lossless). Returns the
+/// scatter map (owning the pattern) and the two real `[nnz]` value
+/// vectors.
+pub fn assemble_real_pencil(
+    mesh: &TetMesh,
+    tet_sign: &[[i8; 6]],
+    scatter: &NedelecScatterMap,
+    epsilon_tensor: &[[[c64; 3]; 3]],
+) -> (Vec<f64>, Vec<f64>) {
+    let (nodes_t, tets_t) = upload_mesh::<TestBackend>(mesh, &test_device());
+    let identity: [[c64; 3]; 3] = std::array::from_fn(|i| {
+        std::array::from_fn(|j| c64::new(if i == j { 1.0 } else { 0.0 }, 0.0))
+    });
+    let nu_tensor = vec![identity; mesh.n_tets()];
+
+    let sys = assemble_global_nedelec_with_full_tensors_sparse::<TestBackend>(
+        nodes_t,
+        tets_t,
+        tet_sign,
+        scatter,
+        epsilon_tensor,
+        &nu_tensor,
+    );
+
+    let k_re = vals_to_host(sys.k_re_vals);
+    let k_im = vals_to_host(sys.k_im_vals);
+    let m_re = vals_to_host(sys.m_re_vals);
+    let m_im = vals_to_host(sys.m_im_vals);
+
+    let max_k_im = k_im.iter().fold(0.0_f64, |a, &b| a.max(b.abs()));
+    let max_m_im = m_im.iter().fold(0.0_f64, |a, &b| a.max(b.abs()));
+    let scale = k_re
+        .iter()
+        .chain(m_re.iter())
+        .fold(0.0_f64, |a, &b| a.max(b.abs()))
+        .max(1.0);
+    assert!(
+        max_k_im <= 1e-9 * scale,
+        "K imaginary part not negligible: {max_k_im} (scale {scale}) — pencil not real"
+    );
+    assert!(
+        max_m_im <= 1e-9 * scale,
+        "M imaginary part not negligible: {max_m_im} (scale {scale}) — pencil not real"
+    );
+
+    (k_re, m_re)
+}
+
 /// Format a slice as `[a, b, c]` with `prec` decimal places.
 pub fn arr(v: &[f64], prec: usize) -> String {
     format!(
@@ -58,15 +116,6 @@ pub fn arr(v: &[f64], prec: usize) -> String {
 pub fn floor_fmt(x: f64, dp: usize) -> String {
     let p = 10f64.powi(dp as i32);
     format!("{:.dp$}", (x * p).floor() / p)
-}
-
-/// Six times the signed volume of the tetrahedron with vertices `v`.
-pub fn signed_det6(v: &[[f64; 3]; 4]) -> f64 {
-    let e1 = [v[1][0] - v[0][0], v[1][1] - v[0][1], v[1][2] - v[0][2]];
-    let e2 = [v[2][0] - v[0][0], v[2][1] - v[0][1], v[2][2] - v[0][2]];
-    let e3 = [v[3][0] - v[0][0], v[3][1] - v[0][1], v[3][2] - v[0][2]];
-    e1[0] * (e2[1] * e3[2] - e2[2] * e3[1]) - e1[1] * (e2[0] * e3[2] - e2[2] * e3[0])
-        + e1[2] * (e2[0] * e3[1] - e2[1] * e3[0])
 }
 
 /// Look up a dotted key path (`"a.b.c"`) in a TOML document, panicking with

@@ -141,10 +141,10 @@ use faer::sparse::{SparseColMat, SparseColMatRef, Triplet};
 use super::mixed_pencil::{ARNOLDI_BREAKDOWN_REL, ARNOLDI_NULL_NU_REL};
 use super::port_mode_accuracy::{MATCH_MIN_OVERLAP, ModeAccuracy, NOMINAL_RATE, UniformRefinement};
 use super::port_modes::{
-    DEGENERATE_REL_TOL, FreeHybridDofs, HybridBlocks, HybridDofLayout, HybridPortError,
-    HybridPortOpts, NULL_BETA_SQ_TOL, NULL_TRANSVERSE_TOL, PAIR_DEGENERATE_TOL,
+    DEGENERATE_REL_TOL, FreeHybridDofs, HybridDofLayout, HybridPortError, HybridPortOpts,
+    HybridTriplets, NULL_BETA_SQ_TOL, NULL_TRANSVERSE_TOL, PAIR_DEGENERATE_TOL,
     ROUNDOFF_FLOOR_FACTOR, assemble_hybrid_blocks, assemble_hybrid_blocks_p2, discrete_gradient,
-    free_hybrid_dofs, n_dof_2d_p2_lagrange, p2_tri_dofs, visit_free_block,
+    free_hybrid_dofs, hybrid_pencil_triplets, n_dof_2d_p2_lagrange, p2_tri_dofs,
 };
 use super::waveguide::{
     TriMesh, n_dof_2d_nedelec2, tri_nedelec_local, tri_nedelec2_local, tri_p1_local, tri_p2_local,
@@ -191,61 +191,6 @@ fn csparse(
         .map_err(|e| EigenError::FaerGevd(format!("lossy hybrid {what} sparse assembly: {e:?}")))
 }
 
-/// The `ε`-independent triplets of a restricted pencil: the real parts of
-/// `A` and `B` and the energy metric, in the order the real solver assembles
-/// them ([`super::port_modes::assemble_hybrid_pencil`]), so with `Im ε = 0`
-/// the real parts of `A` and `B` equal the real pencil's entries exactly.
-struct RealTriplets {
-    a: Vec<Triplet<usize, usize, c64>>,
-    b: Vec<Triplet<usize, usize, c64>>,
-    e: Vec<Triplet<usize, usize, f64>>,
-}
-
-fn real_triplets(
-    blocks: &HybridBlocks,
-    renum_t: &[Option<usize>],
-    renum_z: &[Option<usize>],
-    k0_sq: f64,
-    eps_max: f64,
-    couple: bool,
-) -> RealTriplets {
-    let re = |v: f64| c64::new(v, 0.0);
-    let mut a_tr = Vec::new();
-    let mut b_tr = Vec::new();
-    let mut e_tr = Vec::new();
-    // Real parts in the same order as the real pencil.
-    visit_free_block(blocks.k.as_ref(), renum_t, renum_t, |r, c, v| {
-        a_tr.push(Triplet::new(r, c, re(v)));
-    });
-    visit_free_block(blocks.m_eps.as_ref(), renum_t, renum_t, |r, c, v| {
-        a_tr.push(Triplet::new(r, c, re(-k0_sq * v)));
-    });
-    visit_free_block(blocks.m1.as_ref(), renum_t, renum_t, |r, c, v| {
-        b_tr.push(Triplet::new(r, c, re(v)));
-        e_tr.push(Triplet::new(r, c, v));
-    });
-    if couple {
-        visit_free_block(blocks.g.as_ref(), renum_t, renum_z, |r, c, v| {
-            b_tr.push(Triplet::new(r, c, re(v)));
-            b_tr.push(Triplet::new(c, r, re(v)));
-        });
-    }
-    visit_free_block(blocks.s.as_ref(), renum_z, renum_z, |r, c, v| {
-        b_tr.push(Triplet::new(r, c, re(v)));
-    });
-    visit_free_block(blocks.t_eps.as_ref(), renum_z, renum_z, |r, c, v| {
-        b_tr.push(Triplet::new(r, c, re(-k0_sq * v)));
-    });
-    visit_free_block(blocks.t1.as_ref(), renum_z, renum_z, |r, c, v| {
-        e_tr.push(Triplet::new(r, c, k0_sq * eps_max * v));
-    });
-    RealTriplets {
-        a: a_tr,
-        b: b_tr,
-        e: e_tr,
-    }
-}
-
 /// The free-DOF renumbering a pencil's imaginary parts are scattered
 /// through.
 struct LossScatter<'a> {
@@ -266,7 +211,7 @@ impl LossScatter<'_> {
         dofs_z: &[usize],
         m: impl Fn(usize, usize) -> f64,
         t: impl Fn(usize, usize) -> f64,
-        re: &mut RealTriplets,
+        re: &mut HybridTriplets<c64>,
     ) {
         for (i, &(gi, si)) in dofs_t.iter().enumerate() {
             let Some(ri) = self.renum_t[gi] else {
@@ -300,7 +245,7 @@ impl LossScatter<'_> {
 /// Assemble the restricted pencil from its real and imaginary triplets.
 fn build_pencil(
     dim: usize,
-    RealTriplets { a, b, e }: RealTriplets,
+    HybridTriplets { a, b, energy: e }: HybridTriplets<c64>,
     free: Vec<usize>,
     n_free_t: usize,
     layout: HybridDofLayout,
@@ -358,7 +303,10 @@ pub fn assemble_lossy_hybrid_pencil(
     let k0_sq = k0 * k0;
     let dim = free.len();
 
-    let mut re = real_triplets(&blocks, &renum_t, &renum_z, k0_sq, eps_max, couple);
+    // Real parts in the same order as the real pencil.
+    let mut re = hybrid_pencil_triplets(&blocks, &renum_t, &renum_z, k0, eps_max, couple, |v| {
+        c64::new(v, 0.0)
+    });
     let scatter = LossScatter {
         renum_t: &renum_t,
         renum_z: &renum_z,
@@ -438,7 +386,9 @@ pub fn assemble_lossy_hybrid_pencil_p2(
     let k0_sq = k0 * k0;
     let dim = free.len();
 
-    let mut re = real_triplets(&blocks, &renum_t, &renum_z, k0_sq, eps_max, couple);
+    let mut re = hybrid_pencil_triplets(&blocks, &renum_t, &renum_z, k0, eps_max, couple, |v| {
+        c64::new(v, 0.0)
+    });
     let scatter = LossScatter {
         renum_t: &renum_t,
         renum_z: &renum_z,

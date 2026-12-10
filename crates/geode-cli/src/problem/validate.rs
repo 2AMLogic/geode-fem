@@ -84,11 +84,31 @@ pub(super) fn validate_adaptive_mesh(
                 analysis.name()
             )));
         }
+        (AdaptiveGoal::Z0(port), Analysis::Driven) => {
+            if !spec.wave_ports.iter().any(|w| &w.physical_group == port) {
+                let known: Vec<String> = spec
+                    .wave_ports
+                    .iter()
+                    .map(|w| format!("`{}`", w.physical_group))
+                    .collect();
+                return Err(invalid(format!(
+                    "adaptive_mesh.goal `z0` names `{port}`, which is not a `wave_ports` entry \
+                     (by `physical_group`): the line impedance is that of a hybrid wave port's \
+                     channel{}",
+                    if known.is_empty() {
+                        " and this spec has no wave ports".to_string()
+                    } else {
+                        format!("; the wave ports are {}", known.join(", "))
+                    }
+                )));
+            }
+        }
         (AdaptiveGoal::Z0(_), _) => {
-            return Err(invalid(
-                "adaptive_mesh.goal `z0` needs goal-oriented error estimation, which arrives \
-                 with Epic #835 Phase 5; use \"energy\" for now",
-            ));
+            return Err(invalid(format!(
+                "adaptive_mesh.goal `z0` applies to `driven` specs only (it is the line \
+                 impedance of a hybrid wave port's channel); this is a `{}` spec",
+                analysis.name()
+            )));
         }
         (AdaptiveGoal::Eigenfrequency, Analysis::Driven) => {
             return Err(invalid(
@@ -102,6 +122,13 @@ pub(super) fn validate_adaptive_mesh(
         return Err(invalid(
             "adaptive_mesh.adapt_frequencies applies to `driven` specs only (an `eigen` spec \
              adapts to its modes)",
+        ));
+    }
+    if a.port_grading_depth != 0 && analysis != Analysis::Driven {
+        return Err(invalid(
+            "adaptive_mesh.port_grading_depth applies to `driven` specs only (it grades the \
+             tets marked behind a hybrid wave port's face, and only a `driven` spec marks \
+             them)",
         ));
     }
     if let Some(f) = &a.adapt_frequencies {
@@ -125,48 +152,52 @@ pub(super) fn validate_adaptive_mesh(
             ));
         }
     }
-    let unsupported = |what: &str| {
-        Err(invalid(format!(
-            "`adaptive_mesh` does not support {what} yet: the adaptive loop models PEC, \
-             natural, impedance-wall and lumped-port boundaries and constant isotropic \
-             materials"
-        )))
-    };
-    if !spec.wave_ports.is_empty() {
-        return unsupported("`wave_ports`");
-    }
     if !spec.absorbing_regions.is_empty() {
-        return unsupported("`absorbing_regions` (UPML)");
+        return Err(adaptive_unsupported("`absorbing_regions` (UPML)"));
     }
     if spec.sensitivity.is_some() {
-        return unsupported("a `sensitivity` section");
+        return Err(adaptive_unsupported("a `sensitivity` section"));
     }
     // The periodic pairing is matched at load time on one snapped mesh;
     // refinement would not preserve it.
     if !spec.boundary_conditions.periodic.is_empty() {
-        return unsupported("`boundary_conditions.periodic`");
+        return Err(adaptive_unsupported("`boundary_conditions.periodic`"));
     }
     if spec.sweep.as_ref().is_some_and(|s| s.adaptive.is_some()) {
-        return unsupported("`sweep.adaptive` together with it");
+        return Err(adaptive_unsupported("`sweep.adaptive` together with it"));
     }
     if spec
         .materials
         .iter()
         .any(|m| m.dispersion.is_some() || m.eps_r_diag.is_some() || m.mu_r_diag.is_some())
     {
-        return unsupported("dispersive or anisotropic materials");
+        return Err(adaptive_unsupported("dispersive or anisotropic materials"));
     }
     if analysis == Analysis::Eigen {
         if spec.materials.iter().any(|m| m.eps_r[1] != 0.0) {
-            return unsupported("a lossy `eigen` problem (complex `eps_r`)");
+            return Err(adaptive_unsupported(
+                "a lossy `eigen` problem (complex `eps_r`)",
+            ));
         }
         if !spec.boundary_conditions.leontovich.is_empty()
             || !spec.boundary_conditions.silver_muller.is_empty()
         {
-            return unsupported("impedance walls in an `eigen` spec");
+            return Err(adaptive_unsupported("impedance walls in an `eigen` spec"));
         }
     }
     Ok(())
+}
+
+/// `adaptive_mesh` does not support `what` yet: the message of every
+/// feature the loop cannot model. The `wave_ports` case needs the routed
+/// ports (hybrid or geometric) and is raised by
+/// [`validate_hybrid_routes`] once the mesh is read.
+fn adaptive_unsupported(what: &str) -> CliError {
+    invalid(format!(
+        "`adaptive_mesh` does not support {what} yet: the adaptive loop models PEC, natural, \
+         impedance-wall, lumped-port and hybrid-port boundaries and constant isotropic \
+         materials"
+    ))
 }
 
 /// Reject every `element_order = 2` combination the CLI cannot honour, with
@@ -219,8 +250,9 @@ pub fn validate_element_order(spec: &ProblemSpec) -> Result<(), CliError> {
         if !spec.wave_ports.is_empty() {
             return no(
                 "`wave_ports`",
-                "hybrid ports at p=2 are Epic #836 Phase 3b, and the geometric wave-port sweep is \
-                 not wired to the CLI yet",
+                "the wave-port sweep is not wired to the order-2 CLI path (the library runs \
+                 geometric and hybrid wave ports at order 2 through the \
+                 `*_spec_sweep_on_space` entry points)",
             );
         }
         if spec.sweep.as_ref().is_some_and(|s| s.adaptive.is_some()) {
@@ -378,6 +410,53 @@ pub(super) fn validate_lumped_ports(spec: &ProblemSpec) -> Result<(), CliError> 
     Ok(())
 }
 
+/// The `adaptive_mesh` rules that need the routed wave ports (Epic #835
+/// Phase 5, issue #1898): every wave port takes the hybrid route (a
+/// geometric port has no port-accuracy estimate to mark from), a hybrid
+/// port's conductors are carved out of the mesh (the loop classifies
+/// boundary faces only), and a `z0` goal names a hybrid port with a line
+/// impedance. Runs once every port is routed, so after the mesh is read.
+fn validate_adaptive_hybrid_ports(
+    a: &crate::spec::AdaptiveMeshSpec,
+    wave_ports: &[WavePortDef],
+) -> Result<(), CliError> {
+    if let Some(g) = wave_ports.iter().find(|w| w.hybrid.is_none()) {
+        return Err(adaptive_unsupported(&format!(
+            "`wave_ports` on the geometric route (`{}` is a homogeneously filled face without \
+             interior conductors, whose TE modes have no port-accuracy estimate to mark from; \
+             an inhomogeneous face or one with a floating conductor takes the hybrid route)",
+            g.surface.name
+        )));
+    }
+    if let Some(w) = wave_ports
+        .iter()
+        .find(|w| w.hybrid.as_ref().is_some_and(|h| h.sheet_conductor))
+    {
+        return Err(invalid(format!(
+            "`adaptive_mesh` does not support hybrid wave port `{}` yet: a conductor of its \
+             face is a zero-thickness PEC sheet (an interior face), which the adaptive loop \
+             neither eliminates in its level solves nor sees when it rebuilds the port on each \
+             level — carve the conductor out of the mesh with a finite thickness, as a `geode \
+             mesh` layout produces it",
+            w.surface.name
+        )));
+    }
+    if let crate::spec::AdaptiveGoal::Z0(port) = &a.goal
+        && let Some(h) = wave_ports
+            .iter()
+            .filter(|w| w.surface.name == *port)
+            .find_map(|w| w.hybrid.as_ref())
+        && h.impedance_definition.is_none()
+    {
+        return Err(invalid(format!(
+            "adaptive_mesh.goal `z0` names wave port `{port}`, a hybrid port on a face without \
+             a floating conductor: a line impedance is defined by a conductor's current and \
+             voltage, and this face has no conductor — use \"energy\"",
+        )));
+    }
+    Ok(())
+}
+
 /// Cross-port rules of the hybrid route (issue #807), checked once every
 /// wave port is routed: the spec features a hybrid port does not compose
 /// with yet are `invalid_spec`, and the hybrid-only spec fields are
@@ -405,6 +484,9 @@ pub(super) fn validate_hybrid_routes(
                 )));
             }
         }
+    }
+    if let Some(a) = &spec.adaptive_mesh {
+        validate_adaptive_hybrid_ports(a, wave_ports)?;
     }
     let Some(h) = wave_ports.iter().find(|w| w.hybrid.is_some()) else {
         return Ok(());

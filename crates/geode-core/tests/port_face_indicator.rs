@@ -24,6 +24,19 @@
 //! before it. On a small extruded guide with known tet IDs, and again on its
 //! refinement (a plain tagged mesh), the tests pin the graded set at depth
 //! zero and at each further depth up to where grading stops.
+//!
+//! The **line impedance** drives the marking too (issue #1898): the `β`
+//! estimate is the wrong proxy for `Z₀` — `ε_eff` is a ratio, so the
+//! strip-edge error cancels in `β` — so
+//! [`impedance_local_indicator`](geode_core::driven::ports::impedance_local_indicator)
+//! splits the matched coarse and `h/2` line evaluations into per-triangle
+//! shares and hands
+//! [`PortMarks::mark_impedance`](geode_core::adapt::port_marking::PortMarks::mark_impedance)
+//! a per-triangle localisation of the selected impedance's error. On the
+//! `8h × 5h` microstrip of the impedance golden, at a level where `β` is
+//! within its threshold and `Z_PI` is not, the tests pin the strip-edge
+//! localisation, the owner tet IDs, the empty selection at the threshold, and
+//! the status of a channel without a usable estimate.
 
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
@@ -31,10 +44,11 @@ use std::sync::OnceLock;
 use faer::c64;
 use geode_core::adapt::driver::dorfler_mark;
 use geode_core::adapt::port_marking::{
-    ModeMarkInput, ModeMarking, PortFaceOwners, PortMarks, TetAdjacency,
+    ImpedanceMarkInput, ImpedanceMarking, ImpedanceStatus, ModeMarkInput, ModeMarking,
+    PortFaceOwners, PortMarks, TetAdjacency,
 };
 use geode_core::adapt::refine::{BisectionMesh, RefineOpts};
-use geode_core::analytic::microstrip::{ShieldedStripFace, StripMeshOpts};
+use geode_core::analytic::microstrip::{ShieldedStripFace, StripFaceMesh, StripMeshOpts};
 use geode_core::analytic::port_mode_accuracy::{
     DEFAULT_ACCURACY_THRESHOLD, MATCH_MIN_OVERLAP, ModeAccuracy, NOMINAL_RATE, UniformRefinement,
     match_refined_modes, mesh_size, mode_accuracy, mode_accuracy_from_matches,
@@ -42,10 +56,13 @@ use geode_core::analytic::port_mode_accuracy::{
 };
 use geode_core::analytic::port_modes::{
     HybridPortMode, HybridPortModeSet, HybridPortOpts, assemble_hybrid_blocks,
-    solve_hybrid_port_modes, sparse_matvec, transverse_pairing_vector,
+    mode_line_quantities, solve_hybrid_port_modes, sparse_matvec, transverse_pairing_vector,
 };
 use geode_core::analytic::waveguide::{TriMesh, rect_tri_mesh};
-use geode_core::driven::ports::{HybridPortFace, strip_line_section};
+use geode_core::driven::ports::{
+    DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD, HybridPortFace, ImpedanceLocalisation, LineImpedance,
+    StripLineSection, impedance_local_indicator, strip_line_section,
+};
 use geode_core::mesh::{TaggedTetMesh, TetMesh, extrude_tri_mesh};
 
 fn solve(
@@ -73,6 +90,16 @@ fn distance_to_strip_edges(mesh: &TriMesh, t: &[u32; 3], strip: [f64; 2], y: f64
         .into_iter()
         .map(|x| (c[0] - x).hypot(c[1] - y))
         .fold(f64::INFINITY, f64::min)
+}
+
+/// The three side lengths of triangle `t` of `mesh`, ascending: the same
+/// triangle in another frame has the same ones.
+fn side_lengths(mesh: &TriMesh, t: &[u32; 3]) -> [f64; 3] {
+    let p = t.map(|v| mesh.nodes[v as usize]);
+    let d = |a: usize, b: usize| (p[a][0] - p[b][0]).hypot(p[a][1] - p[b][1]);
+    let mut sides = [d(0, 1), d(1, 2), d(2, 0)];
+    sides.sort_by(f64::total_cmp);
+    sides
 }
 
 #[test]
@@ -1083,4 +1110,563 @@ fn feed_grading_crosses_into_the_next_slab_at_depth_three() {
             "depth {depth}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Impedance-driven marking (issue #1898): the Z₀ localisation
+// ---------------------------------------------------------------------------
+
+/// Box width, box height, strip width, substrate `ε_r` and `k₀` of the
+/// impedance marking fixture: the `8h × 5h` microstrip at `w/h = 1.91` of the
+/// line-impedance golden (`tests/hybrid_port_phase5.rs`), at its coarsest
+/// graded level. There the quasi-TEM mode's `β` estimate is within its 0.5 %
+/// threshold — `ε_eff` is a ratio, so the strip-edge error cancels in `β` —
+/// while its `Z_PI` estimate is over the 1 % one: a face a `β`-driven loop
+/// leaves alone.
+const Z_GEOMETRY: (f64, f64, f64, f64, f64) = (8.0, 5.0, 1.91, 4.4, 0.005);
+
+/// The coarsest graded level of the impedance golden.
+fn impedance_mesh_opts() -> StripMeshOpts {
+    StripMeshOpts {
+        h_min: 0.4,
+        h_max: 1.0,
+        ratio: 1.5,
+        mirror_symmetric: true,
+    }
+}
+
+/// `face`, extruded through two slabs of unit length into a guide whose two
+/// end faces carry the port tags (as [`marking_face`]).
+fn impedance_section(face: &StripFaceMesh) -> (TaggedTetMesh, StripLineSection) {
+    let section = strip_line_section(face, 2, 1.0);
+    let ex = &section.extruded;
+    let (mut boundary_triangles, mut triangle_physical_tags) = (Vec::new(), Vec::new());
+    for (tris, tag) in [
+        (&ex.port1_faces, TAG_PORT_IN),
+        (&ex.port2_faces, TAG_PORT_OUT),
+    ] {
+        for t in tris {
+            boundary_triangles.push(*t);
+            triangle_physical_tags.push(tag);
+        }
+    }
+    (
+        TaggedTetMesh {
+            tet_physical_tags: vec![1; ex.mesh.n_tets()],
+            mesh: ex.mesh.clone(),
+            boundary_triangles,
+            triangle_physical_tags,
+        },
+        section,
+    )
+}
+
+/// The coarse impedance-golden microstrip, extruded and tagged like
+/// [`marking_face`], with the quasi-TEM mode, its matched `h/2` counterpart,
+/// the mode indicator and the localisation of the `Z_PI` error (at the
+/// conservative singular rate: no `h/4` solve here). One coarse and one
+/// refined solve.
+struct ImpedanceFace {
+    tagged: TaggedTetMesh,
+    port: HybridPortFace,
+    owners: PortFaceOwners,
+    /// The face in the spec's own `(x, y)` frame, triangle for triangle as
+    /// the projection the modes were solved on (which is recentred and
+    /// re-axed): where the strip edges are measured.
+    mesh: TriMesh,
+    /// The strip `[x₀, x₁]` on the interface `y = h`.
+    strip: [f64; 2],
+    h: f64,
+    /// Smallest edge of the face: the strip-edge cell size.
+    h_min: f64,
+    solved: SolvedFace,
+    eta: Vec<f64>,
+    localisation: ImpedanceLocalisation,
+}
+
+fn impedance_face() -> &'static ImpedanceFace {
+    static FACE: OnceLock<ImpedanceFace> = OnceLock::new();
+    FACE.get_or_init(|| {
+        let (wb, wh, w, er, k0) = Z_GEOMETRY;
+        let spec = ShieldedStripFace::microstrip(wb, wh, 1.0, w, er);
+        let face = spec.build(&impedance_mesh_opts());
+        let h_min = face.min_edge();
+        let (tagged, section) = impedance_section(&face);
+        let tagged_faces = tagged.triangles_with_tag(TAG_PORT_IN);
+        let port = HybridPortFace::from_volume_with_pec(
+            &tagged.mesh,
+            &tagged_faces,
+            &section.eps_tet,
+            &section.pec_interior_mask,
+        )
+        .expect("port face from the tagged triangles");
+        let owners =
+            PortFaceOwners::new(&tagged.mesh, &tagged_faces).expect("tets behind the tagged face");
+        assert_eq!(port.conductors.len(), 1, "the strip is the one conductor");
+        // Same triangles, in the same order: only the frame differs.
+        assert_eq!(port.projection.tri_mesh.n_tris(), face.mesh.n_tris());
+        for (a, b) in port.projection.tri_mesh.tris.iter().zip(&face.mesh.tris) {
+            let (projected, own) = (
+                side_lengths(&port.projection.tri_mesh, a),
+                side_lengths(&face.mesh, b),
+            );
+            assert!(
+                projected
+                    .iter()
+                    .zip(own)
+                    .all(|(x, y)| (x - y).abs() <= 1e-9 * y),
+                "triangle {b:?} of the face is not triangle {a:?} of the projection"
+            );
+        }
+        let projection = &port.projection;
+        let solved = solve_pair(
+            &projection.tri_mesh,
+            &port.eps_r,
+            &port.interior_edge_mask,
+            &port.free_node_mask,
+            k0,
+            &marking_solve_opts(),
+        );
+        let (j, _) = solved.matched[0].expect("the quasi-TEM mode is matched");
+        let (tem, refined) = (&solved.coarse.modes[0], &solved.set_h2.modes[j]);
+        let eta = mode_local_indicator(&solved.refined, tem, refined);
+        let localisation = impedance_local_indicator(
+            LineImpedance::PowerCurrent,
+            None,
+            &port,
+            tem,
+            &solved.refined,
+            refined,
+            k0,
+        )
+        .expect("a Z_PI localisation of the quasi-TEM mode");
+        ImpedanceFace {
+            tagged,
+            port,
+            owners,
+            mesh: face.mesh,
+            strip: spec.strips[0],
+            h: spec.h,
+            h_min,
+            solved,
+            eta,
+            localisation,
+        }
+    })
+}
+
+impl ImpedanceFace {
+    /// The quasi-TEM mode, the only propagating one, and its `β` estimate.
+    fn quasi_tem(&self) -> (usize, ModeAccuracy) {
+        assert_eq!(
+            self.solved.coarse.n_propagating, 1,
+            "only the quasi-TEM mode propagates"
+        );
+        let m = 0;
+        (
+            m,
+            self.solved.accuracy[m].expect("the quasi-TEM mode is matched"),
+        )
+    }
+
+    /// The quasi-TEM channel's impedance as the marking reads it: the
+    /// selected `Z_PI` estimate and its localisation.
+    fn impedance_input(&self) -> ImpedanceMarkInput<'_> {
+        ImpedanceMarkInput {
+            status: ImpedanceStatus::Measured(&self.localisation.estimate),
+            eta_t: &self.localisation.eta_t,
+        }
+    }
+}
+
+/// On a face whose `β` estimate is within its threshold, the `Z_PI` estimate
+/// is over its own: the mode marks nothing there. The impedance localisation
+/// agrees with the existing line evaluation of the mode, bounds its relative
+/// change from above, and sits in the strip-edge cells: at least half of its
+/// mass lies within the smallest cell size of the strip ends, where the
+/// `r^{-1/2}` current is singular — on the face the mode leaves alone.
+#[test]
+fn z_pi_error_localises_at_the_strip_edges_with_beta_within_tolerance() {
+    let f = impedance_face();
+    let (m, acc) = f.quasi_tem();
+    let mesh = &f.mesh;
+    let (z, eta) = (&f.localisation.estimate, &f.localisation.eta_t);
+    let h0 = mesh_size(mesh);
+    println!(
+        "coarse face: {} triangles, h₀ = {h0:.3}; β estimate {:.3e} vs {:.1e}; Z_PI {:.3} → {:.3} Ω, \
+         estimate {:.3e} vs {:.1e}",
+        mesh.n_tris(),
+        acc.estimate,
+        DEFAULT_ACCURACY_THRESHOLD,
+        z.z.re,
+        z.z_refined.re,
+        z.estimate,
+        DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD
+    );
+    assert!(
+        acc.estimate <= DEFAULT_ACCURACY_THRESHOLD,
+        "the β estimate must be within its threshold (got {})",
+        acc.estimate
+    );
+    assert!(
+        z.estimate > DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD,
+        "the Z_PI estimate must be over its threshold (got {})",
+        z.estimate
+    );
+    let mut marks = PortMarks::new(0.5).unwrap();
+    marks
+        .mark_face(
+            &f.owners,
+            DEFAULT_ACCURACY_THRESHOLD,
+            &[ModeMarkInput {
+                propagating: true,
+                accuracy: Some(&acc),
+                eta_t: &f.eta,
+            }],
+        )
+        .unwrap();
+    assert_eq!(
+        marks.modes,
+        vec![ModeMarking::WithinThreshold {
+            estimate: acc.estimate
+        }]
+    );
+    assert!(marks.is_empty(), "β is within its threshold");
+
+    let conductor = &f.port.conductors[0];
+    let lq = mode_line_quantities(
+        &f.port.projection.tri_mesh,
+        &f.port.eps_r,
+        &f.solved.coarse.modes[m],
+        Z_GEOMETRY.4,
+        &conductor.nodes,
+        Some(&conductor.voltage_path),
+    )
+    .unwrap()
+    .expect("the quasi-TEM mode has a line impedance");
+    assert!(
+        (z.z.re / lq.z_pi - 1.0).abs() <= 1e-12,
+        "localised Z_PI {} vs the line evaluation {}",
+        z.z.re,
+        lq.z_pi
+    );
+
+    assert_eq!(eta.len(), mesh.n_tris());
+    assert!(eta.iter().all(|&e| e >= 0.0));
+    let total: f64 = eta.iter().sum();
+    assert!(
+        total >= z.rel_change * (1.0 - 1e-12),
+        "Σ η_T {total:.3e} bounds the relative change {:.3e}",
+        z.rel_change
+    );
+
+    // The localisation sits in the strip-edge cells: within the smallest
+    // cell size of the face of the strip ends, which are a tenth of the
+    // triangles, lies at least half of it; its mass-weighted distance from
+    // the ends is at most half the triangles' own mean distance.
+    let (mut near, mut cells, mut mass_distance, mut mean_distance) = (0.0, 0, 0.0, 0.0);
+    for (t, &e) in mesh.tris.iter().zip(eta) {
+        let d = distance_to_strip_edges(mesh, t, f.strip, f.h);
+        mass_distance += e * d;
+        mean_distance += d;
+        if d <= f.h_min {
+            near += e;
+            cells += 1;
+        }
+    }
+    mass_distance /= total;
+    mean_distance /= mesh.n_tris() as f64;
+    let fraction = near / total;
+    println!(
+        "Σ η_T = {total:.3e} (relative change {:.3e}); within h_min = {h_min:.3} of the strip \
+         edges: {:.1} % of the localisation in {} of {} triangles; mean distance from the \
+         strip edges {:.3}, mass-weighted {mass_distance:.3}",
+        z.rel_change,
+        100.0 * fraction,
+        cells,
+        mesh.n_tris(),
+        mean_distance,
+        h_min = f.h_min,
+    );
+    assert!(
+        fraction >= 0.5,
+        "only {:.1} % of the Z_PI error lies within h_min of the strip edges",
+        100.0 * fraction
+    );
+    assert!(
+        mass_distance <= 0.5 * mean_distance,
+        "the Z_PI error is not concentrated at the strip edges: mass-weighted distance \
+         {mass_distance:.3} vs mean {mean_distance:.3}"
+    );
+}
+
+/// Over its threshold, the impedance marks the Dörfler bulk set of its
+/// localisation, and the marked tets are exactly the owners of those
+/// triangles. The marks compose with the mode marks and the feed grading: an
+/// over-threshold `β` on the same face adds the owners of its own bulk set,
+/// each tet once, and the union grades as the union of the two gradings.
+#[test]
+fn over_threshold_impedance_marks_the_tets_behind_its_localisation() {
+    let f = impedance_face();
+    let faces = f.tagged.triangles_with_tag(TAG_PORT_IN);
+    let e = &f.localisation.estimate;
+    let eta = &f.localisation.eta_t;
+    let bulk = dorfler_mark(eta, 0.5, None);
+    assert!(
+        !bulk.is_empty() && bulk.len() < eta.len(),
+        "the bulk set is a strict, non-empty subset"
+    );
+    let total: f64 = eta.iter().sum();
+    println!(
+        "bulk set: {} of {} triangles carry {:.1} % of the Z_PI localisation",
+        bulk.len(),
+        eta.len(),
+        100.0 * carried(eta, &bulk) / total
+    );
+
+    let mut marks = PortMarks::new(0.5).unwrap();
+    marks
+        .mark_impedance(
+            &f.owners,
+            DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD,
+            &[f.impedance_input()],
+        )
+        .unwrap();
+    assert_eq!(
+        marks.impedances,
+        vec![ImpedanceMarking::AboveThreshold {
+            estimate: e.estimate,
+            tris: bulk.clone()
+        }]
+    );
+    assert_eq!(
+        marks.tets,
+        owners_by_search(&f.tagged.mesh, &faces, &bulk),
+        "owner IDs of the marked triangles"
+    );
+    assert!(marks.modes.is_empty());
+
+    let mut mode_marks = PortMarks::new(0.5).unwrap();
+    mode_marks
+        .mark_face(
+            &f.owners,
+            DEFAULT_ACCURACY_THRESHOLD,
+            &[over_threshold(&f.eta)],
+        )
+        .unwrap();
+    assert!(
+        mode_marks.tets.iter().any(|t| !marks.tets.contains(t))
+            && marks.tets.iter().any(|t| !mode_marks.tets.contains(t)),
+        "the two indicators select different triangles"
+    );
+
+    let mut both = PortMarks::new(0.5).unwrap();
+    both.mark_face(
+        &f.owners,
+        DEFAULT_ACCURACY_THRESHOLD,
+        &[over_threshold(&f.eta)],
+    )
+    .unwrap();
+    both.mark_impedance(
+        &f.owners,
+        DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD,
+        &[f.impedance_input()],
+    )
+    .unwrap();
+    let mut union = marks.tets.clone();
+    union.extend(&mode_marks.tets);
+    union.sort_unstable();
+    union.dedup();
+    assert_eq!(both.tets, union, "each owner once, from either estimate");
+    assert_eq!((both.modes.len(), both.impedances.len()), (1, 1));
+
+    let adjacency = TetAdjacency::new(&f.tagged.mesh).unwrap();
+    for depth in 0..=2 {
+        let mut expected = marks.graded(&adjacency, depth).unwrap();
+        expected.extend(mode_marks.graded(&adjacency, depth).unwrap());
+        expected.sort_unstable();
+        expected.dedup();
+        assert_eq!(
+            both.graded(&adjacency, depth).unwrap(),
+            expected,
+            "depth {depth}"
+        );
+    }
+}
+
+/// A coarse line impedance of exactly zero is a finite estimate, which the
+/// estimator keeps when the refined one is nonzero: `Z_PV = V²/2P` and
+/// `Z_VI = V²/I²` of a mode whose coarse voltage path integral vanishes. Both
+/// selectors must still localise it (the refined denominators stay positive).
+#[test]
+fn zero_coarse_voltage_still_localises_both_voltage_impedances() {
+    let f = impedance_face();
+    let (m, _) = f.quasi_tem();
+    let k0 = Z_GEOMETRY.4;
+    let (j, _) = f.solved.matched[m].expect("the quasi-TEM mode is matched");
+    let refined = &f.solved.set_h2.modes[j];
+    // Zero the coarse field on the edges of the voltage path.
+    let mut tem = f.solved.coarse.modes[m].clone();
+    let edges = f.port.projection.tri_mesh.edges();
+    let path = &f.port.conductors[0].voltage_path;
+    for w in path.windows(2) {
+        let e = edges
+            .iter()
+            .position(|e| *e == [w[0].min(w[1]), w[0].max(w[1])])
+            .expect("a path step is a mesh edge");
+        tem.e_t[e] = 0.0;
+    }
+    for which in [LineImpedance::PowerVoltage, LineImpedance::VoltageCurrent] {
+        let loc =
+            impedance_local_indicator(which, None, &f.port, &tem, &f.solved.refined, refined, k0)
+                .unwrap_or_else(|| panic!("{which:?} with a zero coarse voltage must localise"));
+        assert!(loc.eta_t.iter().all(|e| e.is_finite() && *e >= 0.0));
+        assert!(
+            loc.eta_t.iter().sum::<f64>() > 0.0,
+            "{which:?}: no error located"
+        );
+        assert!(loc.estimate.estimate.is_finite(), "{which:?}");
+    }
+}
+
+/// The indicator evaluates P1 line operators: a mode with the quadratic
+/// layout (more edge and node coefficients than the P1 face has) gets `None`
+/// instead of indexing past them.
+#[test]
+fn quadratic_layout_modes_are_not_localised() {
+    let f = impedance_face();
+    let (m, _) = f.quasi_tem();
+    let k0 = Z_GEOMETRY.4;
+    let (j, _) = f.solved.matched[m].expect("the quasi-TEM mode is matched");
+    let (tem, refined) = (&f.solved.coarse.modes[m], &f.solved.set_h2.modes[j]);
+    let grow = |mode: &HybridPortMode| {
+        let mut q = mode.clone();
+        q.e_t.extend(std::iter::repeat_n(0.0, q.e_t.len()));
+        q.e_z.extend(std::iter::repeat_n(0.0, q.e_z.len()));
+        q
+    };
+    let p = |c: &HybridPortMode, r: &HybridPortMode| {
+        impedance_local_indicator(
+            LineImpedance::PowerCurrent,
+            None,
+            &f.port,
+            c,
+            &f.solved.refined,
+            r,
+            k0,
+        )
+    };
+    assert!(p(tem, refined).is_some(), "the P1 pair localises");
+    assert!(p(&grow(tem), refined).is_none(), "quadratic coarse mode");
+    assert!(p(tem, &grow(refined)).is_none(), "quadratic refined mode");
+}
+
+/// At the threshold, and above it, nothing is marked and the outcome says the
+/// channel was measured. A channel without a usable line estimate contributes
+/// no marks and keeps its status: an evanescent mode has no line impedance,
+/// and a propagating one without a refined counterpart has one but no
+/// estimate.
+#[test]
+fn impedance_at_threshold_marks_nothing_and_channels_without_an_estimate_keep_their_status() {
+    let f = impedance_face();
+    let (m, _) = f.quasi_tem();
+    let e = &f.localisation.estimate;
+    for threshold in [e.estimate, 2.0 * e.estimate] {
+        let mut marks = PortMarks::new(0.5).unwrap();
+        marks
+            .mark_impedance(&f.owners, threshold, &[f.impedance_input()])
+            .unwrap();
+        assert_eq!(
+            marks.impedances,
+            vec![ImpedanceMarking::WithinThreshold {
+                estimate: e.estimate
+            }],
+            "threshold {threshold:.3e}"
+        );
+        assert!(marks.is_empty(), "threshold {threshold:.3e}");
+    }
+
+    let (port, solved) = (&f.port, &f.solved);
+    let k0 = Z_GEOMETRY.4;
+    let tem = &solved.coarse.modes[m];
+    assert!(
+        solved.coarse.modes.len() > 1,
+        "the fixture tracks evanescent modes"
+    );
+    let mut inapplicable = Vec::new();
+    for (i, evanescent) in solved.coarse.modes.iter().enumerate().skip(1) {
+        assert!(!evanescent.is_propagating(), "mode {i}");
+        if let Some((j, _)) = solved.matched[i] {
+            assert!(
+                impedance_local_indicator(
+                    LineImpedance::PowerCurrent,
+                    None,
+                    port,
+                    evanescent,
+                    &solved.refined,
+                    &solved.set_h2.modes[j],
+                    k0
+                )
+                .is_none(),
+                "an evanescent mode has no line impedance to localise"
+            );
+        }
+        inapplicable.push(ImpedanceMarkInput {
+            status: ImpedanceStatus::NotApplicable,
+            eta_t: &[],
+        });
+    }
+
+    let (j, _) = solved.matched[m].expect("the quasi-TEM mode is matched");
+    let mut missed = solved.set_h2.clone();
+    missed.modes.remove(j);
+    missed.n_propagating -= 1;
+    assert!(match_refined_modes(&solved.refined, &[tem], &missed)[0].is_none());
+    assert!(
+        impedance_local_indicator(
+            LineImpedance::PowerCurrent,
+            None,
+            port,
+            tem,
+            &solved.refined,
+            &missed.modes[0],
+            k0
+        )
+        .is_none(),
+        "without a counterpart there is no estimate to localise"
+    );
+    let unavailable = ImpedanceMarkInput {
+        status: ImpedanceStatus::Unavailable("no refined (h/2) counterpart matched"),
+        eta_t: &[],
+    };
+
+    let n_inapplicable = inapplicable.len();
+    let mut marks = PortMarks::new(0.5).unwrap();
+    for threshold in [DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD, f64::MIN_POSITIVE] {
+        marks
+            .mark_impedance(&f.owners, threshold, &inapplicable)
+            .unwrap();
+        marks
+            .mark_impedance(&f.owners, threshold, &[unavailable])
+            .unwrap();
+    }
+    assert!(marks.is_empty(), "no estimate, no marks");
+    assert_eq!(marks.impedances.len(), 2 * (n_inapplicable + 1));
+    let unavailable = ImpedanceMarking::Unavailable {
+        reason: "no refined (h/2) counterpart matched".into(),
+    };
+    for marking in &marks.impedances {
+        assert!(
+            marking == &ImpedanceMarking::NotApplicable || marking == &unavailable,
+            "{marking:?}"
+        );
+    }
+    assert_eq!(
+        marks
+            .impedances
+            .iter()
+            .filter(|marking| **marking == ImpedanceMarking::NotApplicable)
+            .count(),
+        2 * n_inapplicable
+    );
 }

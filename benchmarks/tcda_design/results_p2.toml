@@ -1,0 +1,83 @@
+# Design A forward re-solve at p=2 of the #1579 record (issue #1581, Epic #1252 Phase 4c).
+# Written by `TCDA_DESIGN_FORWARD_FROM=benchmarks/tcda_design/results.toml TCDA_DESIGN_ORDER=2 cargo run --release -j2 -p geode-core --example tcda_design_run`.
+# The design vector is the record's, re-solved: nothing was re-optimized. See README.md.
+
+[meta]
+description = "Epic #1252 Phase 4c child 4 (#1581): the #1579 Design A record re-solved at element order 2 on its own grid — same design vector, mesh, materials and lumped delta-gap feed — with the shift against that p=1 record."
+backend = "ndarray"
+float_dtype = "F64"
+generated_at_commit = "fe0da888"
+driver = "crates/geode-core/tests/common/tcda_design.rs (#1578)"
+baseline = "benchmarks/tcda_baseline (#1536)"
+source_record = "benchmarks/tcda_design/results.toml"
+points_journal = "results_p2.points.toml"   # the per-point output this record is derived from
+
+[design]
+n_edge = 13
+n_params = 52
+parameterization = "outline-only: 4*n_edge spline coefficients (right, left, top, bottom), millimetres"
+superstrate = "fixed at the baseline eps_r = 2.0 (layers = []), so theta0 IS the recorded baseline"
+bound_mm = 1
+z_ref = 0.15
+mm_per_unit = 14.9896229
+mesh = "10080 tets, 2160 nodes (the #1536 baseline mesh, scaled)"
+order = 2
+
+[grid]
+omega_over_pi = [0.9, 0.95, 1.0, 1.05, 1.1]
+theta_deg = [0, 15, 30, 45, 60]
+phi_deg = [0, 90]
+n_points = 50
+source = "ScanGrid::phase4(PI, 0.2, 5), the recorded grid of #1536"
+
+[cost]
+build_s = 0.1
+forward_pass_s = 7279.12          # this invocation: 50 solved, 0 reused from the journal
+n_dofs = 68334             # H(curl) DOFs at p=2, before the periodic constraint
+
+[run]
+final_worst_db = -3.86
+final_worst_point = { omega_over_pi = 1.10, theta_deg = 60, phi_deg = 0 }
+worst_e_plane_db = -3.86
+worst_h_plane_db = -8.29
+passive = true                  # all |Gamma| <= 1 + 1e-6
+max_abs_gamma = 0.641394
+min_tet_volume_ratio = 0.000028   # > 0: no tet inverted at this design
+manufacturable = true    # ElementConstraints::is_violated() == false (sampled, #1535)
+max_constraint_violation_mm = -1.344e-1
+
+# Per-point |Gamma| (dB), rows omega ascending; columns theta ascending.
+# Same layout as the p=1 record.
+table_e_plane_db = [
+  [-9.16, -9.66, -11.87, -16.17, -4.82],
+  [-10.95, -11.53, -14.22, -18.31, -5.07],
+  [-13.23, -13.89, -17.05, -17.27, -4.88],
+  [-15.62, -16.23, -18.74, -14.60, -4.43],
+  [-16.34, -16.54, -16.76, -12.04, -3.86],
+]
+table_h_plane_db = [
+  [-9.16, -9.50, -10.35, -10.68, -8.53],
+  [-10.95, -11.48, -12.86, -13.38, -10.09],
+  [-13.23, -14.13, -16.95, -18.60, -12.64],
+  [-15.62, -17.09, -23.63, -26.14, -14.24],
+  [-16.34, -17.52, -19.43, -14.79, -8.29],
+]
+
+# The design vector re-solved, in the parameterization's own order
+# (right, left, top, bottom edges, n_edge coefficients each), millimetres.
+final_theta_mm = [-0.720867, 0.000000, 0.000000, 0.000000, 0.000000, -0.429397, -0.649050, -0.429397, 0.000000, 0.000000, 0.000000, 0.000000, -0.959089, -0.782990, 0.000000, 0.000000, 0.000000, 0.000000, -0.356318, -0.575954, -0.356318, 0.000000, 0.000000, 0.000000, 0.000000, -0.734544, -0.507056, 0.891173, 1.000000, 1.000000, 1.000000, 0.295512, -0.206164, -0.035228, 1.000000, 1.000000, 0.997563, 0.723049, -0.963590, -0.576909, 0.777656, 1.000000, 1.000000, 1.000000, 0.015825, -0.190990, 0.188464, 1.000000, 1.000000, 1.000000, 0.926514, -0.679208]
+
+[shift]
+# This record against the p=1 record it started from, same design and grid.
+p1_worst_db = -6.27
+worst_db = +2.41           # p=2 worst minus p=1 worst; > 0: worse here
+worst_point_moved = true
+max_abs_db = 19.92           # largest per-point change on the grid
+max_abs_point = { omega_over_pi = 1.10, theta_deg = 45, phi_deg = 0 }
+
+[gate]
+kill_floor_db = -4.50
+worst_db = -3.86
+passes = false                 # worst_db <= kill_floor_db
+epic_target_db = -10.00
+distance_to_epic_db = 6.14

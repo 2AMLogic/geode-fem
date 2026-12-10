@@ -1289,7 +1289,7 @@ pub fn tm_guard_axial_reach(k_c: f64, k: f64) -> f64 {
 /// TM cutoff is at least `k_c` (geometric): `exp(−α·d)` with
 /// `α = √(k_c² − k²)` at the geometric wavenumber `k` (issue #845). `1`
 /// when `k ≥ k_c` (no evanescent barrier). A conservative estimate when
-/// `k_c` is a guard ([`TmCutoffEstimate::guard_k_c`]), which sits below
+/// `k_c` is a guard ([`TmCutoffEstimate::guard_k_c`]) that sits below
 /// the 3-D cutoff it guards.
 pub fn tm_evanescent_leak(k_c: f64, k: f64, d: f64) -> f64 {
     let a2 = k_c * k_c - k * k;
@@ -1588,11 +1588,16 @@ pub fn wave_port_from_faces(
 /// `≈ 0.0205·(k_c·h_n)²` and never above it. That holds on the meshes
 /// measured, all on boxes shorter than the guard's reach. It does not hold
 /// on every mesh: on coarse Gmsh guides longer than the reach the 3-D p=2
-/// box has TM-like modes up to 44 % below the face value, at
-/// `0.046·(k_c·h_n)²` ([`tm_guard_margin`], "Long guides: where the guard
-/// fails"), and the p=1 guard is above the box's p=1 TM-like mode on 12 of
-/// those 216 guides (20 by the sampled share; issue #1005). At either order the margin is a bound
-/// only for boxes shorter than the reach.
+/// box has TM-like modes up to 76 % below the face value, at
+/// `0.065·(k_c·h_n)²` ([`tm_guard_margin`], "Long guides: where the guard
+/// fails"), and the p=1 guard is above the box's p=1 TM-like mode on 10 of
+/// those 216 guides (17 by the sampled share; issue #1005). Box length alone
+/// does not decide: on the Gmsh 4.15.2 release build three short `3 × 1`
+/// Gmsh boxes, 3.65 to 4.3 deep and so inside the reach, have a TM-like
+/// mode 33 % to 48 % below the face value with both guards above it
+/// (issue #1916). At either order the margin is a bound on the structured
+/// and stepped rows measured and on 812 of the 815 rows of the p=2 table,
+/// not a proved bound for every box shorter than the reach.
 ///
 /// `h_n` is read over the guide, not at the face. It is
 /// [`PortFaceProjection::guide_axial_spacing`] over
@@ -1637,12 +1642,17 @@ pub const TM_GUARD_MARGIN: f64 = 0.05;
 /// 0.025 bounds it with headroom **on those meshes**, all on boxes shorter
 /// than the guard's reach. It is not a bound on every mesh: on coarse Gmsh
 /// guides longer than the reach the 3-D p=2 box has TM-like modes at up to
-/// `0.046·(k_c·h_n)²` below the face value, and the guard is above them
-/// ([`tm_guard_margin`], "Long guides: where the guard fails"). The same
-/// holds at p=1, the law the `geode driven` CLI enforces: on those long
-/// guides the p=1 guard is above the box's p=1 TM-like mode on 12 of 216
-/// rows (20 by the sampled share), by up to 198.7 % (issue #1005), so at p=1 too it is a bound only
-/// for boxes shorter than the reach.
+/// `0.065·(k_c·h_n)²` below the face value, and the guard is above them
+/// ([`tm_guard_margin`], "Long guides: where the guard fails"), and on
+/// three short `3 × 1` Gmsh boxes 3.65 to 4.3 deep, inside the reach, at up
+/// to `0.055·(k_c·h_n)²` (issue #1916). The same holds at p=1, the law the
+/// `geode driven` CLI enforces: on those long guides the p=1 guard is
+/// above the box's p=1 TM-like mode on 10 of 216 rows (17 by the sampled
+/// share), by up to 530 % (issue #1005), so at p=1 too it is not a bound
+/// on guides longer than the reach; and on those three short `3 × 1` rows
+/// the p=1 guard is also above the box's p=2 TM-like mode (the p=1 mode
+/// there was not measured; issue #1916), so it is not a proved bound for
+/// every box shorter than the reach either.
 pub const TM_GUARD_AXIAL_COEFF: f64 = 0.025;
 
 /// Largest `k_c^TM·h_n` the axial term of [`tm_guard_margin`] was measured
@@ -1658,16 +1668,22 @@ pub const TM_GUARD_MEASURED_KH: f64 = 3.42;
 /// warning only; the guard's margin and its hard error do not depend on it.
 ///
 /// It marks a **regime, not a predicted failure**. On the 216 long Gmsh
-/// guides of `tm_guard_p2_long_guide_table` (5.5 to 12 deep, Gmsh 4.15.2)
-/// the p=1 guard is at or above the box's p=1 TM-like mode on 12 rows
-/// (20 by the sampled share), every one at `k_c·h_n` ≥ 2.532 (`2×1×9.5`, `lc` 0.7, margin 16.0 %);
-/// the 5 rows at or below 2.5 have no p=1 miss. But 211 of the 216 rows
-/// are above 2.5 and only 12 of them miss (20 by the sampled share), and the set has no fine long
-/// guide, so how often the warning fires on a long guide whose guard does
-/// hold is not measured. 2.5 is margin `δ` = 15.6 %, 1.3 % below the
-/// lowest failing row: thin headroom. Issue #1041 re-checked the 2.5
-/// threshold under the exact `E_z` share classifier and it held: the
-/// lowest failing row is 2.532 under both classifiers.
+/// guides of `tm_guard_p2_long_guide_table` (5.5 to 12 deep; Gmsh 4.15.2,
+/// the release build, issue #1916) the p=1 guard is at or above the box's
+/// p=1 TM-like mode on 10 rows by the exact classifier. The lowest p=1
+/// `k_c·h_n` among these is 2.622 (`2×1×9.75`, `lc` 0.7). The 5 rows at
+/// or below 2.5 have no p=1 miss. But 211 of the 216 rows are above 2.5
+/// and only 10 of them miss (17 by the sampled share), and the set has no
+/// fine long guide, so how often the warning fires on a long guide whose
+/// guard does hold is not measured. 2.5 is margin `δ` = 15.6 %, 4.65 %
+/// below the lowest failing row (2.45 % by the sampled share, whose lowest
+/// failing row is 2.563, `2×1×11` at `lc` 0.7): thin headroom. Issue #1041
+/// re-checked the 2.5 threshold under the exact `E_z` share classifier and
+/// it held, on the 4.15.2 development build and on the release build: the
+/// lowest failing row is above 2.5 under either classifier. The warning
+/// needs a guide longer than the window, so it does not fire on the short
+/// coarse boxes on which the guards also fail inside the reach (issue
+/// #1916).
 pub const TM_GUARD_LONG_GUIDE_KH: f64 = 2.5;
 
 /// The TE-only TM guard's relative margin for a geometric TM cutoff `k_c`
@@ -1793,23 +1809,28 @@ pub const TM_GUARD_LONG_GUIDE_KH: f64 = 2.5;
 ///   0.025 is the constant measured at p=1 (issue #824), reused at p=2
 ///   without re-fitting. The theorem's constant depends on the order, so
 ///   nothing proved says one number serves both; the 815-row p=2 table
-///   reaches 64 % of it;
+///   reaches 70 % of it on the 812 rows where the guard holds, and 219 %
+///   of it on the three where it does not (issue #1916);
 /// - **any section that is not convex or not rectangular** (a ridge, a
 ///   coax). It is outside both the assumptions and the measurement, at
 ///   p=2 as at p=1, and nothing detects it;
 /// - **any guide longer than the reach** ([`tm_guard_axial_reach`],
 ///   `3·λ_c`). The validation boxes are all shorter than the reach, and on
-///   longer coarse guides the guard **fails** (below).
+///   longer coarse guides the guard **fails** (below). A box inside the
+///   reach is not thereby covered either: on the Gmsh 4.15.2 release build
+///   three short coarse Gmsh boxes fail (below).
 ///
 /// `tm_guard_p2_measurement_table` (`tests/wave_port_p2.rs`) is the
 /// validation at p=2. It takes the 3-D p=2 box's lowest TM-like resonance
 /// as the cutoff, on structured, stepped and Gmsh guides and on scans of
 /// the box depth (815 rows, rectangular boxes only, at most 4.4 deep:
 /// **boxes shorter than the reach only**, which is about 5.0 to 5.7 on
-/// these guides), and requires the
-/// guard below it on every row. The tightest row has 4.45 points to spare
-/// (at the base margin), and the worst `undershoot ÷ (k_c·h_n)²` is
-/// 0.0160, 64 % of the constant. The rows reach `k_c·h_n` = 7.06
+/// these guides), and requires the guard below it on every row but three
+/// known breaches (below). At Gmsh 4.15.2, the release build, the guard is
+/// below the cutoff on 812 rows; the tightest of them has 4.45 points to
+/// spare (at the base margin), and the worst `undershoot ÷ (k_c·h_n)²`
+/// among them is 0.0176, 70 % of the constant. The rows reach `k_c·h_n` =
+/// 7.06
 /// ([`TM_GUARD_MEASURED_KH`] is the p=1 range). The margin is at its cap
 /// of 1 from `k_c·h_n` ≈ 6.32, and a guard of 0 is below any cutoff, so
 /// the rows above 6.32 test nothing; the range in which the table is
@@ -1822,35 +1843,52 @@ pub const TM_GUARD_LONG_GUIDE_KH: f64 = 2.5;
 /// 216 Gmsh guides 5.5 to 12 deep (the six coarse guides of the #905 depth
 /// scans, plus `2 × 1` at `lc` 0.5 and 0.7), against the whole box's lowest
 /// p=2 TM-like mode (exact `E_z` share at least 0.4, issue #1041). On 3
-/// rows the p=2 guard is **above** that mode, by 19.5 to 35.4 %: `3 × 1`
-/// at `lc` 0.9 and `d` = 7.75 and 9.75, and `2 × 1 × 9.5` at `lc` 0.7
-/// (Gmsh 4.15.2). The failure region measured: coarse Gmsh guides about
-/// one element across `b`, `k_c·h_n` 2.53 to 3.09 (margins 16 to 24 %),
-/// with TM-like modes (exact `E_z` shares 0.52 to 0.58) down to **44 %
-/// below** `k_c` (`3×1×9.75`: 1.86 against `k_c` = 3.31), that is
-/// `0.046·(k_c·h_n)²`, nearly twice [`TM_GUARD_AXIAL_COEFF`]. All three
-/// modes are below TE₂₀, inside the single-mode band. The two `3 × 1`
-/// modes lie within the reach of the port (over 0.9 of their `E_z`
-/// energy); the `2 × 1` one lies beyond it. These are coarse-mesh TM-like
-/// defect modes, not continuum TM modes. Whether a TE₁₀ drive excites
-/// them is measured by `benchmarks/tm_guard_955/excitation_table.toml`
-/// (issue #1032): on those coarse Gmsh guides (`lc` 0.5 to 0.92) nearly
-/// every missed mode carries TM-like content under the drive, which
-/// suggests, as an inference not shown for finer meshes, that exempting
-/// undriven modes would exempt almost nothing. Before issue #1041 the table classified by a share
-/// sampled at five points per tet, not volume-weighted, and counted 5 rows:
-/// it also counted `3×1×8` and `3×1×11.75`, whose modes read 0.50 and 0.68
-/// sampled but carry 0.11 and 0.35 of their energy in `E_z`
-/// (`benchmarks/tm_guard_955/long_guide_table.toml`).
+/// rows the p=2 guard is **above** that mode, by 37.4 to 197.8 %: `3 × 1`
+/// at `lc` 0.9 and `d` = 11.5 and 12, and `2 × 1 × 11.75` at `lc` 0.9
+/// (Gmsh 4.15.2, the release build; issue #1916). The failure region
+/// measured: coarse Gmsh guides about one element across `b`, `k_c·h_n`
+/// 2.94 to 3.44 (margins 21.5 to 29.6 %), with TM-like modes (exact `E_z`
+/// shares 0.42 to 0.62) down to **76 % below** `k_c` (`2×1×11.75`: 0.83
+/// against `k_c` = 3.51), that is `0.065·(k_c·h_n)²`, two and a half times
+/// [`TM_GUARD_AXIAL_COEFF`]. Both `3 × 1` modes lie in the single-mode
+/// band between TE₁₀ and TE₂₀. The `2 × 1` mode is below TE₁₀. The `3 × 1 × 12`
+/// mode lies within the reach of the port (all of its `E_z` energy); the
+/// `3 × 1 × 11.5` and `2 × 1` ones lie beyond it. These are coarse-mesh
+/// TM-like defect modes, not continuum TM modes. Whether a TE₁₀ drive
+/// excites them was measured by `benchmarks/tm_guard_955/excitation_table.toml`
+/// (issue #1032) on the rows of the 4.15.2 development build (`4.15.2-git`):
+/// on those coarse Gmsh guides (`lc` 0.5 to 0.92) nearly every missed mode
+/// carries TM-like content under the drive, which suggests, as an inference
+/// not shown for finer meshes, that exempting undriven modes would exempt
+/// almost nothing. The release-build rows have not been probed. By a share
+/// sampled at five points per tet, not volume-weighted (the classifier
+/// before issue #1041), the release-build table counts 4 rows: it adds
+/// `3×1×10`, whose sampled mode at 2.3660 carries 0.30 of its energy in
+/// `E_z` exactly (`benchmarks/tm_guard_955/long_guide_table.toml`). On the
+/// development build the gaps were `3 × 1` at `d` = 7.75 and 9.75 and
+/// `2 × 1 × 9.5` at `lc` 0.7; those numbers are superseded (issue #1916).
+///
+/// **And, on the Gmsh 4.15.2 release build, inside the reach too (issue
+/// #1916).** Three rows of the 815-row measurement table, `3 × 1` at
+/// `lc` 0.9 and 3.65, 4.25 and 4.3 deep, have a coarse-mesh TM-like mode
+/// at 2.22, 1.97 and 1.72 (exact `E_z` shares 0.85, 0.51 and 0.70), 33 %
+/// to 48 % below `k_c` = 3.31, where the neighbouring depths keep it at
+/// 2.94 to 3.27. The p=2 guard is above it by 21 to 51 %, and so is the
+/// p=1 guard, the CLI's hard error, against the same p=2 mode (the box's
+/// p=1 mode on these rows was not measured). So neither guard is a bound
+/// for every box shorter than the reach: that held for the meshes of the
+/// 4.15.2 development build only. The test pins the three rows as known
+/// breaches, and the long-guide warning does not fire on them, since
+/// their guides end inside the window.
 ///
 /// The constants are **not** changed to cover these rows. Covering them
-/// needs `C_h` ≥ 0.046, and the same law and constants are the p=1 hard
+/// needs `C_h` ≥ 0.065, and the same law and constants are the p=1 hard
 /// error of the `geode driven` CLI, which would then reject meshes that
 /// solve today. A p=2-only change is a policy question (issues #955,
 /// #891). At p=1 the same table reports (does not assert) the p=1 guard
-/// against the box's p=1 TM-like mode: it is at or above it on 12 of the
-/// 216 rows (20 by the sampled share), by up to 198.7 % (`3×1×9.75`, `lc` 0.9), some of those modes
-/// below the TE₁₀ cutoff. So **the p=1 guard is not a bound on guides
+/// against the box's p=1 TM-like mode: it is at or above it on 10 of the
+/// 216 rows (17 by the sampled share), by up to 530 % (`2×1×11.75`, `lc` 0.9),
+/// four of those modes below their guide's TE₁₀ cutoff. So **the p=1 guard is not a bound on guides
 /// longer than its reach either.** The operator ruled (issue #1005) that
 /// this is documented and warned about, not enforced: the constants stay,
 /// and the `geode` CLI warns (does not reject) when a wave port's
@@ -1900,14 +1938,15 @@ pub const TM_GUARD_LONG_GUIDE_KH: f64 = 2.5;
 ///   ([`PortFaceProjection::guide_section_tm_diagnostic`]) takes the
 ///   section's lowest TM-like mode, on guides within the section reach.
 ///   It is below the box's TM-like mode on every row of the 815-row p=2
-///   table and recovers band there, but it is not a bound: on 21 of 216
+///   table and recovers band there, but it is not a bound: on 18 of 216
 ///   longer coarse guides, outside its eligibility, the same estimate is
 ///   above that mode. It informs a warning and certifies no band;
 /// - the share-free cutoff ([`PortFaceProjection::guide_tm_guard`]) bounds
 ///   the `E_z` share of a mode, not its frequency, and measured, it is
-///   above the box's TM-like mode on 213 of the 815 rows when used
-///   directly; its theorem-backed floor is safe there but below this guard
-///   on every row with `k_c·h_n` in `[1.41, 2.5]` (`wave_tm_guide`).
+///   above the box's TM-like mode on 206 of the 815 rows when used
+///   directly; its theorem-backed floor is below the mode on all 815 rows
+///   and below this guard on every row with `k_c·h_n` in `[1.41, 2.5]`,
+///   but above the mode on 2 of the 216 long guides (Gmsh 4.15.2 release).
 pub fn tm_guard_margin(k_c: f64, axial_spacing: f64) -> f64 {
     let kh = k_c * axial_spacing;
     if !kh.is_finite() {
@@ -2042,9 +2081,13 @@ impl TmCutoffEstimate {
     /// on a coarse axial mesh). Scale by `1/√(Re ε_n·μ_t)` for a filled
     /// guide ([`super::wave::PortMedium::tm_cutoff_k0`]).
     ///
-    /// It is below the 3-D model's TM cutoff on every box measured shorter
-    /// than [`tm_guard_axial_reach`], and is **not** a bound on a longer
-    /// coarse guide, at p=1 (issue #1005) or p=2 (issue #990):
+    /// It is below the 3-D model's TM cutoff on the structured and stepped
+    /// meshes measured and on 812 of the 815 boxes measured shorter than
+    /// [`tm_guard_axial_reach`], not a bound for every short box: on the
+    /// Gmsh 4.15.2 release build three short `3 × 1` coarse Gmsh boxes
+    /// (3.65 to 4.3 deep, inside the reach) have a p=2 TM-like mode below
+    /// both guards (issue #1916). Nor is it a bound on a longer coarse
+    /// guide, at p=1 (issue #1005) or p=2 (issue #990):
     /// [`tm_guard_margin`], "Long guides: where the guard fails".
     pub fn guard_k_c(&self) -> f64 {
         (1.0 - self.margin()) * self.k_c()
@@ -2091,10 +2134,12 @@ impl TmCutoffEstimate {
     /// note, unlike at p=1 ([`TM_GUARD_MEASURED_KH`]): the p=2 rows reach
     /// the `k_c·h_n` at which the margin is at its cap ([`tm_guard_margin`]).
     ///
-    /// The note does not claim the widened margin is safe: on coarse guides
-    /// longer than the guard's reach the 3-D p=2 TM-like cutoff was
-    /// measured up to 44 % below the face value, with the guard above it
-    /// ([`tm_guard_margin`], "Long guides: where the guard fails").
+    /// The note does not claim the widened margin is safe: the 3-D p=2
+    /// TM-like cutoff was measured up to 48 % below the face value on
+    /// coarse guides shorter than the guard's reach and up to 76 % below it
+    /// on guides longer than the reach, with the guard above it on those
+    /// rows ([`tm_guard_margin`], "Long guides: where the guard fails";
+    /// issue #1916).
     ///
     /// This is a note, not an enforcement: nothing in this crate rejects a
     /// p=2 frequency on this guard ([`tm_guard_margin`], "An interim bound,
@@ -2127,10 +2172,10 @@ impl TmCutoffEstimate {
             notes.push(format!(
                 "the TM guard margin is {:.2} % (base {:.0} %){capped}: the guide's axial mesh (h_n \
                  = {:.3}, k_c·h_n = {kh:.2}) is coarse, and the second-order element does not \
-                 narrow it (the 3-D p=2 TM-like cutoff was measured up to 12 % below the face \
-                 value on guides shorter than the guard's reach, and up to 44 % below it on \
-                 coarse guides longer than the reach, where this guard is not a bound); refine \
-                 the guide's axial mesh below {:.3} for the base margin",
+                 narrow it (the 3-D p=2 TM-like cutoff was measured up to 48 % below the face \
+                 value on coarse guides shorter than the guard's reach and up to 76 % below it \
+                 on guides longer than the reach; on those rows this guard is not a bound); \
+                 refine the guide's axial mesh below {:.3} for the base margin",
                 100.0 * self.margin(),
                 100.0 * TM_GUARD_MARGIN,
                 self.axial_spacing,
@@ -2716,11 +2761,12 @@ mod tests {
             note.contains("second-order element does not narrow it"),
             "{note}"
         );
-        // It states the long-guide failure (issue #990), not a 12 % bound.
+        // It states the failures (issues #990, #1916), not a 12 % bound.
         assert!(
             note.contains(
-                "up to 44 % below it on coarse guides longer than the reach, where this guard \
-                 is not a bound"
+                "up to 48 % below the face value on coarse guides shorter than the guard's \
+                 reach and up to 76 % below it on guides longer than the reach; on those rows \
+                 this guard is not a bound"
             ),
             "{note}"
         );

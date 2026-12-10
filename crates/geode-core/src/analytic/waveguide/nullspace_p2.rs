@@ -241,7 +241,7 @@ pub fn spurious_dim_2d_p2(
         interior_node_mask,
         interior_edge_mask,
     );
-    rank_via_svd_2d(&d0, 1e-12)
+    rank_via_svd(&d0, DERHAM_RANK_THRESHOLD_REL)
 }
 
 /// Pick a positive shift `σ` for the modal pencil that lies **between**

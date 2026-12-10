@@ -35,13 +35,17 @@
 //!   (modes, tracking, line impedances, warnings) without the 3-D solve, for
 //!   front ends that preview a port before solving (Phase 5, issue #807).
 //! - [`ImpedanceAccuracy`] — the per-channel line-impedance accuracy
-//!   estimate (observed-rate Richardson on the `h/2` face; #807 review).
+//!   estimate (observed-rate Richardson on the `h/2` face; #807 review), and
+//!   [`impedance_local_indicator`] — where that error lives on the coarse
+//!   face, per triangle (Epic #835 Phase 5b, issue #1898).
 //! - [`PortFaceProjection::wave_port_on_space`] and the `*_on_space` sweeps
 //!   ([`solve_wave_port_sweep_on_space`], [`solve_mixed_port_sweep_on_space`],
 //!   [`solve_wave_port_spec_sweep_on_space`],
 //!   [`solve_mixed_port_spec_sweep_on_space`]) — geometric wave ports on an
 //!   order-pluggable H(curl) space, including p=2 (Epic #836 Phase 3a, issue
-//!   #884); the TE-only TM guard takes its P2 face estimate from
+//!   #884), and since issue #1908 the **hybrid** ones at p=2 too, through the
+//!   p=2 hybrid face pencil with the Phase 2 tracking, reports and warnings;
+//!   the TE-only TM guard takes its P2 face estimate from
 //!   [`PortFaceProjection::tm_cutoff_estimate_at_order`] and the same margin
 //!   law at every order ([`tm_guard_margin`], issue #905).
 //!
@@ -81,8 +85,9 @@ pub use hybrid_report::{
 };
 pub(crate) use hybrid_state::{ChanAt, ChanOrigin, FaceModeSet};
 pub use hybrid_z::{
-    DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD, ImpedanceAccuracy, ImpedanceEstimate, LineImpedance,
-    MAX_IMPEDANCE_RATE, MIN_IMPEDANCE_RATE, SINGULAR_IMPEDANCE_RATE,
+    DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD, ImpedanceAccuracy, ImpedanceEstimate,
+    ImpedanceLocalisation, LineImpedance, MAX_IMPEDANCE_RATE, MIN_IMPEDANCE_RATE,
+    SINGULAR_IMPEDANCE_RATE, impedance_local_indicator,
 };
 pub(crate) use hybrid_z::{line_complex, line_real};
 pub use lumped::{

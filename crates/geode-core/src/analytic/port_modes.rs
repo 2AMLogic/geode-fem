@@ -241,6 +241,19 @@
 //! transverse layout and `ẽ_z` on the P2-Lagrange node ordering; its
 //! pairing vector is [`transverse_pairing_vector_p2`].
 //!
+//! **Line quantities.** [`mode_line_quantities_p2`] is the p=2 sibling of
+//! [`mode_line_quantities`] (#1906): the same definitions on the p=2 blocks.
+//! The power is `ẽ_tᵀ M₁ w / (2 k₀η₀ β)` with the p=2 pairing vector, the
+//! conductor current is the full-mesh z-row of `B x` summed over the
+//! conductor's P2 nodes (its vertices and the midpoints of its edges,
+//! [`conductor_nodes_p2`]), and the path voltage is the line integral of the
+//! p=2 field along a path of P2 nodes. On a mesh edge `[lo, hi]` the
+//! tangential trace of the hierarchical basis is `W·t̂ = 1/|e|`,
+//! `Q·t̂ = (λ_lo − λ_hi)/|e|`, and the bubbles have none: the Whitney DOF is
+//! still the line integral over a whole edge, and the gradient DOF `Q`
+//! enters a half edge only (`±ẽ_t[2e+1]/4` between an endpoint and the
+//! midpoint, with opposite signs on the two halves).
+//!
 //! # Normalization, sign, and the port pairing (derivation sketch for #804)
 //!
 //! For two eigenpairs with `β_n² ≠ 0` the z-row gives `Gᵀẽ_{t,n} + Lẽ_{z,n} =
@@ -301,8 +314,8 @@ use super::mixed_pencil::{
 };
 use super::waveguide::{
     TRI_LOCAL_EDGES, TRI_QUAD_DEG4, TriMesh, interior_dofs2_from_edge_mask, n_dof_2d_nedelec2,
-    tri_bary_grads, tri_nedelec_local, tri_nedelec2_basis, tri_nedelec2_local, tri_p1_local,
-    tri_p2_basis, tri_p2_local,
+    sorted_tri_nedelec2_dofs, tri_bary_grads, tri_nedelec_local, tri_nedelec2_basis,
+    tri_nedelec2_local, tri_p1_local, tri_p2_basis, tri_p2_local,
 };
 use crate::eigen::dense::EigenError;
 use crate::sparse_ops::norm2;
@@ -521,7 +534,6 @@ pub(super) struct P2TriDofs {
 /// Panics if an edge of a triangle is missing from [`TriMesh::edges`].
 pub(super) fn p2_tri_dofs(mesh: &TriMesh) -> Vec<P2TriDofs> {
     let edges = mesh.edges();
-    let n_edges = edges.len();
     let n_nodes = mesh.n_nodes();
     mesh.tris
         .iter()
@@ -529,25 +541,19 @@ pub(super) fn p2_tri_dofs(mesh: &TriMesh) -> Vec<P2TriDofs> {
         .map(|(t, tri)| {
             let mut verts = *tri;
             verts.sort_unstable();
-            let mut dofs = P2TriDofs {
-                verts,
-                t: [0; 8],
-                z: [0; 6],
-            };
+            let (edge_ids, dofs_t) = sorted_tri_nedelec2_dofs(verts, &edges, t);
+            let mut z = [0usize; 6];
             for (p, &node) in verts.iter().enumerate() {
-                dofs.z[p] = node as usize;
+                z[p] = node as usize;
             }
-            for (k, (a, b)) in [(0usize, 1usize), (0, 2), (1, 2)].into_iter().enumerate() {
-                let e = edges
-                    .binary_search(&[verts[a], verts[b]])
-                    .expect("an edge of a triangle is in the mesh edge table");
-                dofs.t[2 * k] = 2 * e;
-                dofs.t[2 * k + 1] = 2 * e + 1;
-                dofs.z[3 + k] = n_nodes + e;
+            for (k, &e) in edge_ids.iter().enumerate() {
+                z[3 + k] = n_nodes + e;
             }
-            dofs.t[6] = 2 * n_edges + 2 * t;
-            dofs.t[7] = 2 * n_edges + 2 * t + 1;
-            dofs
+            P2TriDofs {
+                verts,
+                t: dofs_t,
+                z,
+            }
         })
         .collect()
 }
@@ -743,6 +749,66 @@ pub(super) fn visit_free_block(
     }
 }
 
+/// The triplets of a restricted hybrid pencil on its free DOFs, before
+/// sparse materialization: `A` and `B` as values of type `T`, and the real
+/// energy metric `diag(M₁, k₀²ε_max T)`.
+pub(super) struct HybridTriplets<T> {
+    pub(super) a: Vec<Triplet<usize, usize, T>>,
+    pub(super) b: Vec<Triplet<usize, usize, T>>,
+    pub(super) energy: Vec<Triplet<usize, usize, f64>>,
+}
+
+/// Emit the triplets of the restricted pencil in one pass over the blocks,
+/// visiting `K`, `M_ε`, `M₁`, `G` (both triangles, only when `couple`), `S`,
+/// `T_ε` and `T` in that order: `A = diag(K − k₀²M_ε, 0)`,
+/// `B = [[M₁, G],[Gᵀ, S − k₀²T_ε]]` and the energy metric. `to_value`
+/// converts each `A` / `B` entry, so the real and the lossy assembler share
+/// this sequence and differ only in the value type.
+pub(super) fn hybrid_pencil_triplets<T>(
+    blocks: &HybridBlocks,
+    renum_t: &[Option<usize>],
+    renum_z: &[Option<usize>],
+    k0: f64,
+    eps_max: f64,
+    couple: bool,
+    mut to_value: impl FnMut(f64) -> T,
+) -> HybridTriplets<T> {
+    let k0_sq = k0 * k0;
+    let mut a_tr = Vec::new();
+    let mut b_tr = Vec::new();
+    let mut e_tr = Vec::new();
+    visit_free_block(blocks.k.as_ref(), renum_t, renum_t, |r, c, v| {
+        a_tr.push(Triplet::new(r, c, to_value(v)));
+    });
+    visit_free_block(blocks.m_eps.as_ref(), renum_t, renum_t, |r, c, v| {
+        a_tr.push(Triplet::new(r, c, to_value(-k0_sq * v)));
+    });
+    visit_free_block(blocks.m1.as_ref(), renum_t, renum_t, |r, c, v| {
+        b_tr.push(Triplet::new(r, c, to_value(v)));
+        e_tr.push(Triplet::new(r, c, v));
+    });
+    if couple {
+        visit_free_block(blocks.g.as_ref(), renum_t, renum_z, |r, c, v| {
+            b_tr.push(Triplet::new(r, c, to_value(v)));
+            b_tr.push(Triplet::new(c, r, to_value(v)));
+        });
+    }
+    visit_free_block(blocks.s.as_ref(), renum_z, renum_z, |r, c, v| {
+        b_tr.push(Triplet::new(r, c, to_value(v)));
+    });
+    visit_free_block(blocks.t_eps.as_ref(), renum_z, renum_z, |r, c, v| {
+        b_tr.push(Triplet::new(r, c, to_value(-k0_sq * v)));
+    });
+    visit_free_block(blocks.t1.as_ref(), renum_z, renum_z, |r, c, v| {
+        e_tr.push(Triplet::new(r, c, k0_sq * eps_max * v));
+    });
+    HybridTriplets {
+        a: a_tr,
+        b: b_tr,
+        energy: e_tr,
+    }
+}
+
 /// Assemble the restricted hybrid pencil from [`HybridBlocks`].
 ///
 /// `interior_edge_mask` (length `n_t`) is `true` for free (non-PEC) Whitney
@@ -765,41 +831,13 @@ pub fn assemble_hybrid_pencil(
         free,
         n_free_t,
     } = free_hybrid_dofs(blocks.layout, interior_edge_mask, free_node_mask)?;
-    let k0_sq = k0 * k0;
     let dim = free.len();
-
-    let mut a_tr = Vec::new();
-    let mut b_tr = Vec::new();
-    let mut e_tr = Vec::new();
-    visit_free_block(blocks.k.as_ref(), &renum_t, &renum_t, |r, c, v| {
-        a_tr.push(Triplet::new(r, c, v));
-    });
-    visit_free_block(blocks.m_eps.as_ref(), &renum_t, &renum_t, |r, c, v| {
-        a_tr.push(Triplet::new(r, c, -k0_sq * v));
-    });
-    visit_free_block(blocks.m1.as_ref(), &renum_t, &renum_t, |r, c, v| {
-        b_tr.push(Triplet::new(r, c, v));
-        e_tr.push(Triplet::new(r, c, v));
-    });
-    if couple {
-        visit_free_block(blocks.g.as_ref(), &renum_t, &renum_z, |r, c, v| {
-            b_tr.push(Triplet::new(r, c, v));
-            b_tr.push(Triplet::new(c, r, v));
-        });
-    }
-    visit_free_block(blocks.s.as_ref(), &renum_z, &renum_z, |r, c, v| {
-        b_tr.push(Triplet::new(r, c, v));
-    });
-    visit_free_block(blocks.t_eps.as_ref(), &renum_z, &renum_z, |r, c, v| {
-        b_tr.push(Triplet::new(r, c, -k0_sq * v));
-    });
-    visit_free_block(blocks.t1.as_ref(), &renum_z, &renum_z, |r, c, v| {
-        e_tr.push(Triplet::new(r, c, k0_sq * eps_max * v));
-    });
+    let HybridTriplets { a, b, energy } =
+        hybrid_pencil_triplets(blocks, &renum_t, &renum_z, k0, eps_max, couple, |v| v);
     Ok(HybridPencil {
-        a: sparse_from(dim, dim, &a_tr, "A")?,
-        b: sparse_from(dim, dim, &b_tr, "B")?,
-        energy: sparse_from(dim, dim, &e_tr, "energy")?,
+        a: sparse_from(dim, dim, &a, "A")?,
+        b: sparse_from(dim, dim, &b, "B")?,
+        energy: sparse_from(dim, dim, &energy, "energy")?,
         free,
         n_free_t,
         layout: blocks.layout,
@@ -1259,6 +1297,13 @@ fn max_positive_permittivity(eps_r: &[f64]) -> f64 {
     })
 }
 
+/// Krylov dimension the hybrid solver starts from for a window of
+/// `n_evanescent` evanescent modes, before it doubles it up to
+/// [`HybridPortOpts::max_krylov`]: `40 + 2K`.
+pub(crate) fn krylov_start(n_evanescent: usize) -> usize {
+    2 * n_evanescent + 40
+}
+
 /// The order-agnostic solver core behind [`solve_hybrid_port_modes`] (p=1)
 /// and [`solve_hybrid_port_modes_p2`] (p=2): restrict the full-mesh
 /// `blocks` to the free DOFs and solve `A x = μ B x` (module docs for the
@@ -1336,7 +1381,7 @@ pub fn solve_hybrid_pencil_modes(
         None
     };
 
-    let mut m = (2 * k_ev + 40).min(dim).min(opts.max_krylov.max(1));
+    let mut m = krylov_start(k_ev).min(dim).min(opts.max_krylov.max(1));
     let mut passes = 0usize;
     let ctx = ClassifyCtx {
         pencil: &pencil,
@@ -2321,25 +2366,30 @@ impl HybridPecMasksP2 {
 }
 
 /// Line quantities of one **propagating** hybrid mode on a face with an
-/// interior conductor (#805), from [`mode_line_quantities`].
+/// interior conductor (#805), from [`mode_line_quantities`] (p=1) or
+/// [`mode_line_quantities_p2`] (p=2).
 ///
 /// Amplitudes follow the mode's own normalization; the impedances are
-/// amplitude-independent. Conventions (`exp(+jωt)`, `μ_r = 1`,
+/// amplitude-independent: multiplying the mode by a real nonzero `a` scales
+/// the power by `a²` and `|I|`, `|V|` by `|a|`, and leaves all three
+/// impedances unchanged. Conventions (`exp(+jωt)`, `μ_r = 1`,
 /// `η₀ = 376.73 Ω`):
 ///
 /// - Power `P = ½ Re∫(E × H*)·ẑ = xᵀBx / (2 k₀η₀ β)`. This uses
 ///   `h_t = (ẑ × w)/(ωμ₀)` with the pairing vector `w = ẽ_t + Dẽ_z =
-///   βE_t − j∇_tE_z` (transverse Faraday law).
+///   βE_t − j∇_tE_z` (transverse Faraday law); `xᵀBx = ẽ_tᵀ M₁ w`.
 /// - Strip current `I = ∮ h_t·dl`. In weak form, for any `χ` with `χ = 1` on
 ///   the conductor and `0` on the other PEC, Stokes plus Ampère's
 ///   `(∇×H)_z = jωεE_z` give `I = −(1/ωμ₀) Σ_{k ∈ conductor} (Gᵀẽ_t + Lẽ_z)_k`:
-///   the full-mesh z-row of `B x` summed over the conductor nodes. It
+///   the full-mesh z-row of `B x` summed over the conductor nodes (at p=2,
+///   its P2-Lagrange nodes: the vertices and the edge midpoints). It
 ///   vanishes at every free node, so the value does not depend on `χ`. This
 ///   is the discrete Ampère law, and it includes the displacement-current
 ///   term.
 /// - Voltage `V = ∫ E_t·dl` along a caller-given node path through mesh
 ///   edges. Each Whitney DOF is exactly the line integral along its edge, so
-///   `V = (1/β) Σ ±ẽ_t,e`.
+///   `V = (1/β) Σ ±ẽ_t,e`; at p=2 the path may also pass through edge
+///   midpoints, where the edge's gradient DOF enters.
 /// - `Z_PI = 2P/|I|²`, `Z_PV = |V|²/(2P)`, `Z_VI = |V/I|`.
 ///   `Z_PI·Z_PV = Z_VI²` identically.
 ///
@@ -2370,7 +2420,8 @@ pub struct ModeLineQuantities {
 /// `voltage_path` is an optional node sequence along mesh edges, typically
 /// from the ground plane to the strip. Returns `None` for a non-propagating
 /// mode (`β² ≤ 0`), which has no real line impedance. `mode` must be a
-/// **p=1** mode ([`solve_hybrid_port_modes`]).
+/// **p=1** mode ([`solve_hybrid_port_modes`]); a p=2 mode has a
+/// [`mode_line_quantities_p2`].
 ///
 /// # Panics
 ///
@@ -2404,58 +2455,233 @@ pub fn mode_line_quantities(
     );
     let blocks = assemble_hybrid_blocks(mesh, eps_r)?;
     let beta = mode.beta.re;
-    let eta = crate::constants::ETA_0_OHM;
-    // z-row of B x on the full mesh: Gᵀẽ_t + (S − k₀²T_ε)ẽ_z.
+    let q = ampere_row_sum(&blocks, &mode.e_t, &mode.e_z, k0, conductor_nodes);
+    let w = transverse_pairing_vector(mesh, mode);
+    let m1w = sparse_matvec(blocks.m1.as_ref(), &w);
+    let xbx = dot(&mode.e_t, &m1w);
+    let voltage =
+        voltage_path.map(|path| whitney_path_integral(mesh, &mode.e_t, path).abs() / beta);
+    Ok(Some(line_quantities(xbx, q, voltage, k0, beta)))
+}
+
+/// The P2-Lagrange node mask of a conductor for [`mode_line_quantities_p2`],
+/// using the face's PEC edges and the selected conductor's vertices.
+/// A midpoint belongs to this conductor when its edge is PEC and both
+/// endpoints belong to this conductor.
+///
+/// # Panics
+///
+/// Panics if either mask has the wrong length.
+pub fn conductor_nodes_p2(
+    mesh: &TriMesh,
+    conductor_nodes: &[bool],
+    pec_edges: &[bool],
+) -> Vec<bool> {
+    assert_eq!(
+        conductor_nodes.len(),
+        mesh.n_nodes(),
+        "conductor_nodes length"
+    );
+    let mut out = Vec::with_capacity(n_dof_2d_p2_lagrange(mesh));
+    out.extend_from_slice(conductor_nodes);
+    let edges = mesh.edges();
+    assert_eq!(pec_edges.len(), edges.len(), "pec_edges length");
+    for ([a, b], &pec) in edges.into_iter().zip(pec_edges) {
+        out.push(pec && conductor_nodes[a as usize] && conductor_nodes[b as usize]);
+    }
+    out
+}
+
+/// [`ModeLineQuantities`] of a propagating `mode` of the **p=2** hybrid
+/// pencil ([`solve_hybrid_port_modes_p2`]) on `mesh` with fill `eps_r` at
+/// `k0`: the p=2 sibling of [`mode_line_quantities`], with the same
+/// definitions (module docs, "Line quantities"). The power is
+/// `ẽ_tᵀ M₁ w / (2 k₀η₀ β)` with the pairing vector
+/// [`transverse_pairing_vector_p2`].
+///
+/// - `conductor_nodes` marks the conductor's P2-Lagrange nodes — its
+///   vertices **and** the midpoints of its edges — on the ordering of
+///   [`n_dof_2d_p2_lagrange`], e.g. from [`conductor_nodes_p2`]. The current
+///   is the full-mesh z-row of `B x` summed over them.
+/// - `voltage_path` is an optional sequence of P2-Lagrange nodes (vertex `k`
+///   is `k`, the midpoint of [`TriMesh::edges`] entry `e` is `n_nodes + e`)
+///   in which consecutive nodes lie on one mesh edge. A vertex-only path
+///   sums the Whitney line integrals of its edges, exactly as at p=1; a
+///   step through a midpoint adds the gradient DOF of that edge
+///   (`±ẽ_t[2e+1]/4` on a half edge).
+///
+/// Returns `None` for a non-propagating mode (`β² ≤ 0`), which has no real
+/// line impedance.
+///
+/// # Panics
+///
+/// Panics on mismatched lengths, if `mode` is a p=1 mode, or if consecutive
+/// path nodes do not lie on one mesh edge.
+pub fn mode_line_quantities_p2(
+    mesh: &TriMesh,
+    eps_r: &[f64],
+    mode: &HybridPortMode,
+    k0: f64,
+    conductor_nodes: &[bool],
+    voltage_path: Option<&[u32]>,
+) -> Result<Option<ModeLineQuantities>, HybridPortError> {
+    if !mode.is_propagating() {
+        return Ok(None);
+    }
+    assert_eq!(
+        mode.e_t.len(),
+        n_dof_2d_nedelec2(mesh),
+        "mode_line_quantities_p2 needs a p=2 mode (e_t on the p=2 transverse layout)"
+    );
+    assert_eq!(
+        mode.e_z.len(),
+        n_dof_2d_p2_lagrange(mesh),
+        "mode_line_quantities_p2 needs a p=2 mode (e_z on the P2-Lagrange nodes)"
+    );
+    assert_eq!(
+        conductor_nodes.len(),
+        n_dof_2d_p2_lagrange(mesh),
+        "conductor_nodes length (P2-Lagrange nodes: vertices, then edge midpoints)"
+    );
+    let blocks = assemble_hybrid_blocks_p2(mesh, eps_r)?;
+    let beta = mode.beta.re;
+    let q = ampere_row_sum(&blocks, &mode.e_t, &mode.e_z, k0, conductor_nodes);
+    let w = transverse_pairing_vector_p2(mesh, mode);
+    let m1w = sparse_matvec(blocks.m1.as_ref(), &w);
+    let xbx = dot(&mode.e_t, &m1w);
+    let voltage =
+        voltage_path.map(|path| nedelec2_path_integral(mesh, &mode.e_t, path).abs() / beta);
+    Ok(Some(line_quantities(xbx, q, voltage, k0, beta)))
+}
+
+/// The full-mesh z-row of `B x`, `Gᵀẽ_t + (S − k₀²T_ε)ẽ_z`, summed over the
+/// `true` entries of `nodes` (the conductor's longitudinal DOFs): the
+/// discrete Ampère sum `q` of the strip current, `|I| = |q| / (k₀η₀)`.
+fn ampere_row_sum(blocks: &HybridBlocks, e_t: &[f64], e_z: &[f64], k0: f64, nodes: &[bool]) -> f64 {
     let gt = {
         let g = blocks.g.as_ref();
         let (cp, ri, v) = (g.col_ptr(), g.row_idx(), g.val());
         let mut out = vec![0.0; g.ncols()];
         for (j, o) in out.iter_mut().enumerate() {
             for p in cp[j]..cp[j + 1] {
-                *o += v[p] * mode.e_t[ri[p]];
+                *o += v[p] * e_t[ri[p]];
             }
         }
         out
     };
-    let s_ez = sparse_matvec(blocks.s.as_ref(), &mode.e_z);
-    let t_ez = sparse_matvec(blocks.t_eps.as_ref(), &mode.e_z);
-    let q: f64 = (0..mesh.n_nodes())
-        .filter(|&k| conductor_nodes[k])
+    let s_ez = sparse_matvec(blocks.s.as_ref(), e_z);
+    let t_ez = sparse_matvec(blocks.t_eps.as_ref(), e_z);
+    (0..nodes.len())
+        .filter(|&k| nodes[k])
         .map(|k| gt[k] + s_ez[k] - k0 * k0 * t_ez[k])
-        .sum();
-    // Unconjugated B-form x ᵀ B x = ẽ_tᵀ M₁ w (real vectors).
-    let w = transverse_pairing_vector(mesh, mode);
-    let m1w = sparse_matvec(blocks.m1.as_ref(), &w);
-    let xbx = dot(&mode.e_t, &m1w);
+        .sum()
+}
+
+/// [`ModeLineQuantities`] from the three order-independent ingredients: the
+/// unconjugated B-form `xbx = ẽ_tᵀ M₁ w` (real vectors), the Ampère row sum
+/// `q` and the path-voltage magnitude `|V| = |∫ E_t·dl|`.
+fn line_quantities(
+    xbx: f64,
+    q: f64,
+    voltage: Option<f64>,
+    k0: f64,
+    beta: f64,
+) -> ModeLineQuantities {
+    let eta = crate::constants::ETA_0_OHM;
+    // Unconjugated B-form x ᵀ B x = ẽ_tᵀ M₁ w.
     let power = xbx / (2.0 * k0 * eta * beta);
     let current = q.abs() / (k0 * eta);
     let z_pi = 2.0 * power / (current * current);
-    let voltage = voltage_path.map(|path| {
-        let edges = mesh.edges();
-        let lookup: std::collections::HashMap<(u32, u32), usize> = edges
-            .iter()
-            .enumerate()
-            .map(|(i, e)| ((e[0], e[1]), i))
-            .collect();
-        let mut sum = 0.0;
-        for pair in path.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            let key = (a.min(b), a.max(b));
-            let e = *lookup
-                .get(&key)
-                .unwrap_or_else(|| panic!("voltage path step {a}→{b} is not a mesh edge"));
-            sum += if a < b { mode.e_t[e] } else { -mode.e_t[e] };
-        }
-        sum.abs() / beta
-    });
-    Ok(Some(ModeLineQuantities {
+    ModeLineQuantities {
         power,
         current,
         voltage,
         z_pi,
         z_pv: voltage.map(|v| v * v / (2.0 * power)),
         z_vi: voltage.map(|v| v / current),
-    }))
+    }
+}
+
+/// `(lo, hi)` → index in [`TriMesh::edges`], for the voltage-path lookups.
+fn edge_lookup(mesh: &TriMesh) -> std::collections::HashMap<(u32, u32), usize> {
+    mesh.edges()
+        .iter()
+        .enumerate()
+        .map(|(i, e)| ((e[0], e[1]), i))
+        .collect()
+}
+
+/// `Σ ±ẽ_t,e` along a node path through mesh edges (p=1): each Whitney DOF
+/// is the line integral of `ẽ_t` along its edge, taken with the traversal
+/// direction.
+fn whitney_path_integral(mesh: &TriMesh, e_t: &[f64], path: &[u32]) -> f64 {
+    let lookup = edge_lookup(mesh);
+    let mut sum = 0.0;
+    for pair in path.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let key = (a.min(b), a.max(b));
+        let e = *lookup
+            .get(&key)
+            .unwrap_or_else(|| panic!("voltage path step {a}→{b} is not a mesh edge"));
+        sum += if a < b { e_t[e] } else { -e_t[e] };
+    }
+    sum
+}
+
+/// The line integral of the p=2 transverse field `ẽ_t = Σ_i ẽ_t[i] N_i`
+/// along a path of P2-Lagrange nodes (vertex `k`, edge midpoint
+/// `n_nodes + e`) in which consecutive nodes lie on one mesh edge.
+///
+/// On a mesh edge `e = [lo, hi]` of length `|e|`, at arclength fraction `s`
+/// from `lo`, the tangential trace of the hierarchical basis is
+/// `W_e·t̂ = 1/|e|`, `Q_e·t̂ = (λ_lo − λ_hi)/|e| = (1 − 2s)/|e|` and the
+/// triangle bubbles have none. With `g(s) = s − s²` (so `g′ = 1 − 2s`), the
+/// integral over `s ∈ [s_p, s_q]` is therefore
+/// `ẽ_t[2e]·(s_q − s_p) + ẽ_t[2e + 1]·(g(s_q) − g(s_p))`: a whole edge gives
+/// its Whitney DOF (the gradient DOF cancels between the two halves), and a
+/// half edge adds `±ẽ_t[2e + 1]/4`.
+fn nedelec2_path_integral(mesh: &TriMesh, e_t: &[f64], path: &[u32]) -> f64 {
+    let n_nodes = mesh.n_nodes();
+    let edges = mesh.edges();
+    let lookup = edge_lookup(mesh);
+    let is_vertex = |p: u32| (p as usize) < n_nodes;
+    // Arclength fraction (0 or 1) of an endpoint along the edge.
+    let end = |v: u32, e: usize| if v == edges[e][0] { 0.0 } else { 1.0 };
+    // Antiderivative of the trace λ_lo − λ_hi along the edge.
+    let g = |s: f64| s - s * s;
+    let mut sum = 0.0;
+    for pair in path.windows(2) {
+        let (p, q) = (pair[0], pair[1]);
+        assert!(
+            (p as usize) < n_nodes + edges.len() && (q as usize) < n_nodes + edges.len(),
+            "P2 voltage path node {p}→{q} is not a P2-Lagrange node of this mesh"
+        );
+        let (e, s_p, s_q) = if is_vertex(p) && is_vertex(q) {
+            let e = *lookup
+                .get(&(p.min(q), p.max(q)))
+                .unwrap_or_else(|| panic!("voltage path step {p}→{q} is not a mesh edge"));
+            (e, end(p, e), end(q, e))
+        } else if is_vertex(p) != is_vertex(q) {
+            let (v, m) = if is_vertex(p) { (p, q) } else { (q, p) };
+            let e = (m as usize) - n_nodes;
+            assert!(
+                v == edges[e][0] || v == edges[e][1],
+                "P2 voltage path step {p}→{q}: node {v} is not an endpoint of edge {e}"
+            );
+            let s_v = end(v, e);
+            (
+                e,
+                if is_vertex(p) { s_v } else { 0.5 },
+                if is_vertex(p) { 0.5 } else { s_v },
+            )
+        } else {
+            panic!(
+                "P2 voltage path step {p}→{q} joins two edge midpoints; consecutive P2 nodes must lie on one mesh edge"
+            );
+        };
+        sum += e_t[2 * e] * (s_q - s_p) + e_t[2 * e + 1] * (g(s_q) - g(s_p));
+    }
+    sum
 }
 
 /// `y = A x` for a sparse matrix (public helper for the identity tests).
@@ -2468,6 +2694,7 @@ mod tests {
     use super::*;
     use crate::analytic::waveguide::{
         rect_pec_interior_dofs2, rect_pec_interior_edges, rect_pec_interior_nodes, rect_tri_mesh,
+        tri_bary_grads, tri_nedelec2_basis,
     };
 
     fn dense(a: SparseColMatRef<'_, usize, f64>) -> Vec<Vec<f64>> {
@@ -2709,5 +2936,136 @@ mod tests {
         let err = solve_hybrid_port_modes(&mesh, &eps, &edge_mask, &node_mask, 2.0, &opts)
             .expect_err("1000 evanescent modes cannot fit in this pencil");
         assert!(matches!(err, HybridPortError::Shortfall { .. }), "{err}");
+    }
+
+    /// Global p=2 transverse DOFs of triangle `t`, in the layout of
+    /// [`assemble_hybrid_blocks_p2`] (its ascending vertex triple, unit
+    /// signs).
+    fn p2_triangle_dofs(mesh: &TriMesh, t: usize) -> [usize; 8] {
+        let edges = mesh.edges();
+        let mut s = mesh.tris[t];
+        s.sort_unstable();
+        let mut dofs = [0usize; 8];
+        for (k, (a, b)) in [(0usize, 1usize), (0, 2), (1, 2)].into_iter().enumerate() {
+            let e = edges.binary_search(&[s[a], s[b]]).unwrap();
+            dofs[2 * k] = 2 * e;
+            dofs[2 * k + 1] = 2 * e + 1;
+        }
+        dofs[6] = 2 * edges.len() + 2 * t;
+        dofs[7] = 2 * edges.len() + 2 * t + 1;
+        dofs
+    }
+
+    /// Tangential component `E·t̂` (t̂ from `lo` to `hi`) of the p=2 field
+    /// `e_t` at the point of edge `e` at arclength fraction `s`, evaluated
+    /// in incident triangle `t`.
+    fn p2_trace(mesh: &TriMesh, e_t: &[f64], t: usize, e: usize, s: f64) -> f64 {
+        let mut sv = mesh.tris[t];
+        sv.sort_unstable();
+        let coords = sv.map(|n| mesh.nodes[n as usize]);
+        let (g, _, _, _) = tri_bary_grads(&coords);
+        let [lo, hi] = mesh.edges()[e];
+        let (lo, hi) = (mesh.nodes[lo as usize], mesh.nodes[hi as usize]);
+        let x = [lo[0] + s * (hi[0] - lo[0]), lo[1] + s * (hi[1] - lo[1])];
+        let lam = std::array::from_fn(|p| {
+            g[p][0] * (x[0] - coords[(p + 1) % 3][0]) + g[p][1] * (x[1] - coords[(p + 1) % 3][1])
+        });
+        let vals = tri_nedelec2_basis(&g, lam).0;
+        let mut field = [0.0_f64; 2];
+        for (i, d) in p2_triangle_dofs(mesh, t).iter().enumerate() {
+            field[0] += e_t[*d] * vals[i][0];
+            field[1] += e_t[*d] * vals[i][1];
+        }
+        (field[0] * (hi[0] - lo[0]) + field[1] * (hi[1] - lo[1]))
+            / (hi[0] - lo[0]).hypot(hi[1] - lo[1])
+    }
+
+    /// The p=2 path integral is the line integral of the traced basis: for
+    /// a path along mesh edges, compare it with Simpson's rule on the
+    /// tangential trace evaluated in the adjacent triangles (the trace is
+    /// linear along an edge, so Simpson is exact). The same geometric path
+    /// through the edge midpoints gives the same integral: the gradient DOF
+    /// of an edge cancels between its two halves.
+    #[test]
+    fn p2_path_integral_is_the_line_integral_of_the_trace() {
+        let mesh = jittered_mesh();
+        let n_edges = mesh.edges().len();
+        let n_nodes = mesh.n_nodes();
+        let lookup: std::collections::HashMap<(u32, u32), usize> = mesh
+            .edges()
+            .iter()
+            .enumerate()
+            .map(|(i, e)| ((e[0], e[1]), i))
+            .collect();
+        let e_t: Vec<f64> = (0..n_dof_2d_nedelec2(&mesh))
+            .map(|i| ((i * 7919 + 13) % 101) as f64 / 37.0 - 1.5)
+            .collect();
+        // Grid node (i, j) of the 5 × 4 rectangle and its edge midpoints.
+        let node = |i: usize, j: usize| (i + j * 6) as u32;
+        let mid = |a: u32, b: u32| (n_nodes + lookup[&(a.min(b), a.max(b))]) as u32;
+        let verts = [node(1, 1), node(2, 1), node(2, 2), node(3, 2), node(3, 1)];
+        let mut mids = vec![verts[0]];
+        for w in verts.windows(2) {
+            mids.push(mid(w[0], w[1]));
+            mids.push(w[1]);
+        }
+        // Simpson reference on each segment `s_p → s_q` of edge `e`.
+        let tri_edges = mesh.tri_edges();
+        let reference = |path: &[u32]| -> f64 {
+            let mut total = 0.0;
+            for w in path.windows(2) {
+                let (p, q) = (w[0], w[1]);
+                let is_vertex = |v: u32| (v as usize) < n_nodes;
+                let e = if is_vertex(p) && is_vertex(q) {
+                    lookup[&(p.min(q), p.max(q))]
+                } else {
+                    (if is_vertex(p) { q } else { p } as usize) - n_nodes
+                };
+                let frac = |v: u32| {
+                    if is_vertex(v) {
+                        f64::from(v > mesh.edges()[e][0])
+                    } else {
+                        0.5
+                    }
+                };
+                let (s_p, s_q) = (frac(p), frac(q));
+                let [lo, hi] = mesh.edges()[e];
+                let (lo, hi) = (mesh.nodes[lo as usize], mesh.nodes[hi as usize]);
+                let len = (hi[0] - lo[0]).hypot(hi[1] - lo[1]);
+                let t = tri_edges
+                    .iter()
+                    .position(|row| row.iter().any(|&(te, _)| te as usize == e))
+                    .unwrap();
+                let f = |s: f64| p2_trace(&mesh, &e_t, t, e, s) * len;
+                total += (s_q - s_p) / 6.0 * (f(s_p) + 4.0 * f(0.5 * (s_p + s_q)) + f(s_q));
+            }
+            total
+        };
+        let a = nedelec2_path_integral(&mesh, &e_t, &verts);
+        let b = nedelec2_path_integral(&mesh, &e_t, &mids);
+        let (ra, rb) = (reference(&verts), reference(&mids));
+        println!(
+            "vertex path {a:.15} vs trace quadrature {ra:.15}; midpoint path {b:.15} vs {rb:.15}"
+        );
+        assert!((a - ra).abs() <= 1e-13 * ra.abs().max(1.0), "{a} vs {ra}");
+        assert!((b - rb).abs() <= 1e-13 * rb.abs().max(1.0), "{b} vs {rb}");
+        assert!(
+            (a - b).abs() <= 1e-13 * a.abs().max(1.0),
+            "Q cancels over a whole edge"
+        );
+
+        for path in [[mids[0], mids[1]], [mids[1], mids[0]]] {
+            let integral = nedelec2_path_integral(&mesh, &e_t, &path);
+            assert!((integral - reference(&path)).abs() < 1e-13);
+        }
+
+        // Over whole edges the path sees only the Whitney DOFs: its integral
+        // is the p=1 Whitney sum of the same DOFs.
+        let e1: Vec<f64> = (0..n_edges).map(|e| e_t[2 * e]).collect();
+        let w1 = whitney_path_integral(&mesh, &e1, &verts);
+        assert!(
+            (a - w1).abs() <= 1e-13 * w1.abs().max(1.0),
+            "p=1 vs p=2: {w1} vs {a}"
+        );
     }
 }

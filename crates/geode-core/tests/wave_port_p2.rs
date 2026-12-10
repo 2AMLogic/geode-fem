@@ -29,15 +29,19 @@
 //!     issue #905, where the withdrawn fourth-order p=2 law sat above it.
 //!     The full validation table is the ignored
 //!     `tm_guard_p2_measurement_table` (boxes shorter than the guard's
-//!     reach). The ignored `tm_guard_p2_long_guide_table` (issue #990) pins
-//!     the long coarse Gmsh guides on which the guard is **above** the box's
-//!     lowest TM-like mode.
+//!     reach): the guard is below the box's lowest TM-like mode on every
+//!     row but three coarse Gmsh `3 × 1` rows of depth 3.65 to 4.3, pinned
+//!     as known breaches (issue #1916). The ignored
+//!     `tm_guard_p2_long_guide_table` (issue #990) pins the long coarse
+//!     Gmsh guides on which the guard is **above** the box's lowest TM-like
+//!     mode. Both tables are pinned to Gmsh 4.15.2, the PyPI release build.
 //! 11. The share-free TM cutoff of issue #955 (option 3): the continuum TM₁₁
 //!     on a structured guide, the share bound it proves on every mode, its
 //!     typed fallbacks, and, on both tables of 10. and the fixtures, its
 //!     guard against the interim law and option 1 (reproduced). Used
-//!     directly it is above the reference on many rows; its floor is safe
-//!     and loses band (an honest negative; `benchmarks/tm_guard_955/`).
+//!     directly it is above the reference on many rows; its floor misses
+//!     no row of the measurement table and two long-guide rows, and loses
+//!     band (an honest negative; `benchmarks/tm_guard_955/`).
 //! 12. The guide-section TM diagnostic of issue #955 (option 1), the
 //!     library's `PortFaceProjection::guide_section_tm_diagnostic`: on an
 //!     eligible guide (within the section reach) it reproduces option 1 as
@@ -901,9 +905,35 @@ fn p2_wave_port_errors_are_typed() {
         run(&other, &mask2, &p2, SolverMode::Direct),
         Err(DrivenError::SpaceMeshMismatch { .. })
     ));
-    // Hybrid ports at p=2 are Phase 3b.
+    // A hybrid port at p=2 runs the spec driver (issue #1908; the goldens
+    // are `hybrid_strip_line_p2.rs`): one hybrid report, two channels.
     let hybrid: WavePortSpec = HybridWavePort::new(
         HybridPortFace::from_volume(&g.mesh, &g.port1_faces, &eps_re).expect("hybrid face"),
+        vec![one()],
+    )
+    .into();
+    let specs = [hybrid, WavePortSpec::from(p2[1].clone())];
+    let out = solve_wave_port_spec_sweep_on_space::<B>(
+        &s2,
+        &g.mesh,
+        DrivenMaterials::Scalar(&eps),
+        None,
+        &DrivenBcs {
+            pec_interior_mask: &mask2,
+        },
+        &specs,
+        &[],
+        &[2.0],
+        SolverMode::Direct,
+        &device(),
+    )
+    .expect("a hybrid port at p=2");
+    assert_eq!(out.hybrid.len(), 1);
+    assert_eq!(out.points[0].beta.len(), 2);
+    // A lossy hybrid face at p=2 is still refused, by type, naming the
+    // open work (its p=2 pencil) rather than the driven path.
+    let hybrid: WavePortSpec = HybridWavePort::new(
+        HybridPortFace::from_volume_lossy(&g.mesh, &g.port1_faces, &eps).expect("lossy face"),
         vec![one()],
     )
     .into();
@@ -924,7 +954,12 @@ fn p2_wave_port_errors_are_typed() {
     ) {
         Err(DrivenError::UnsupportedAtOrder { order, feature }) => {
             assert_eq!(order, ElementOrder::P2);
-            assert!(feature.contains("Phase 3b"), "{feature}");
+            println!("lossy hybrid face at p=2: {feature}");
+            assert!(feature.contains("#1905"), "{feature}");
+            assert!(
+                !feature.contains("Phase 3b") && !feature.contains("P3b"),
+                "{feature}"
+            );
         }
         other => panic!("expected UnsupportedAtOrder, got {other:?}"),
     }
@@ -1524,8 +1559,9 @@ fn p2_tm_guard_is_safe_on_a_face_one_element_across() {
 /// the box has **two** such modes near 2.9 where the continuum has none
 /// below TM₁₁₀ = 3.31, the sixth and seventh modes of the box.
 ///
-/// The fixtures are `reference/gmsh/guide_box.geo` at Gmsh 4.15.2 (their
-/// `.provenance.txt`), so this runs without Gmsh.
+/// The fixtures are `reference/gmsh/guide_box.geo` at the Gmsh 4.15.2
+/// development build (`4.15.2-git`, their `.provenance.txt`), so this runs
+/// without Gmsh.
 #[test]
 fn p2_tm_guard_covers_the_issue_905_meshes() {
     // (fixture, a, undershoot, k_c·h_n, points the withdrawn guard was above).
@@ -1650,11 +1686,20 @@ fn p2_tm_guard_margin_law() {
 }
 
 /// The rows of [`tm_guard_p2_measurement_table`] on which the interim p=2
-/// guard or the p=1 guard is at or above the reference ([`GuardRow::breach`];
-/// the per-row assertion of [`measure_p2_guard`]), at Gmsh 4.15.2 under the
-/// exact classifier (issue #1041). The test fails with the diff when the
-/// set moves.
-const MEASUREMENT_TABLE_KNOWN_BREACHES: [&str; 0] = [];
+/// guard or the p=1 guard is at or above the reference ([`GuardRow::breach`]),
+/// by row label, at **Gmsh 4.15.2, the PyPI release build** (issue #1916;
+/// linux x86_64): `reference/gmsh/guide_box.geo` at `3 × 1`, `lc` 0.9 and
+/// depths 3.65, 4.25 and 4.3, all shorter than the guard's reach. There the
+/// box's lowest TM-like mode is a coarse-mesh defect mode 33 % to 48 % below
+/// the face value, and both guards sit above it, by 21 to 51 %. On the
+/// 4.15.2 development build (`4.15.2-git`), which meshes these boxes
+/// differently, no row breached. The test fails with the diff when the set
+/// moves, and without `gmsh` on `PATH` no row may breach.
+const MEASUREMENT_TABLE_KNOWN_BREACHES: [&str; 3] = [
+    "gmsh 3×1×3.65, lc 0.9 → 0.9",
+    "gmsh 3×1×4.25, lc 0.9 → 0.9",
+    "gmsh 3×1×4.3, lc 0.9 → 0.9",
+];
 
 /// Records the rows of [`tm_guard_p2_measurement_table`].
 #[derive(Default)]
@@ -1668,9 +1713,13 @@ struct GuardTable {
     worst_under: f64,
     /// Worst undershoot at the base margin.
     worst_under_base: f64,
-    /// Worst `undershoot ÷ (k_c·h_n)²` where the axial term sets the margin.
+    /// Worst `undershoot ÷ (k_c·h_n)²` where the axial term sets the margin,
+    /// over the rows that do not breach (a breach is pinned by label, and
+    /// on it the undershoot exceeds what `C_h` allows).
     worst_ratio: f64,
     worst_ratio_kh: f64,
+    /// The same ratio over the breach rows.
+    worst_ratio_breach: f64,
     max_kh: f64,
     tightest: Option<(f64, String)>,
     tightest_base: f64,
@@ -1698,8 +1747,11 @@ struct Table955 {
     /// window: `(label, window)`.
     grown_window: Vec<(String, usize)>,
     /// Rows on which the interim p=2 or the p=1 guard is at or above the
-    /// reference ([`GuardRow::breach`]).
+    /// reference ([`GuardRow::breach`]), with the guard and the mode.
     breaches: Vec<String>,
+    /// The labels of the rows in `breaches`, compared against
+    /// [`MEASUREMENT_TABLE_KNOWN_BREACHES`].
+    breach_rows: Vec<String>,
     /// Option-1 rows that fell back (depth-sensitive, no TM-like mode).
     opt1_fallbacks: [usize; 2],
     /// Option-3 rows that fell back to the margin law.
@@ -1808,6 +1860,7 @@ impl Table955 {
         }
         if let Some(b) = r.breach() {
             self.breaches.push(format!("{label}: {b}"));
+            self.breach_rows.push(label.to_string());
         }
         match c.opt1.source {
             Option1Source::Computed => {}
@@ -1910,12 +1963,17 @@ impl GuardTable {
         if r.under >= WITHDRAWN_P2_BASE_MARGIN {
             self.over_withdrawn_base += 1;
         }
-        if self.tightest.as_ref().is_none_or(|t| r.pts_left < t.0) {
+        // The tightest row is taken over the rows that do not breach: on a
+        // breach the points left are negative, and the row is pinned by
+        // label against `MEASUREMENT_TABLE_KNOWN_BREACHES` instead.
+        if r.breach().is_none() && self.tightest.as_ref().is_none_or(|t| r.pts_left < t.0) {
             self.tightest = Some((r.pts_left, label.to_string()));
         }
         if r.margin > TM_GUARD_MARGIN {
             let ratio = r.under / (r.kh * r.kh);
-            if ratio > self.worst_ratio {
+            if r.breach().is_some() {
+                self.worst_ratio_breach = self.worst_ratio_breach.max(ratio);
+            } else if ratio > self.worst_ratio {
                 (self.worst_ratio, self.worst_ratio_kh) = (ratio, r.kh);
             }
         } else {
@@ -1965,9 +2023,9 @@ fn gmsh_guide_box(
 /// `max(δ₀, C_h·(k_c·h_n)²)` of `tm_guard_margin`, whose second-order form
 /// is motivated (not derived) there and whose constant was measured at p=1
 /// (issue #824); as applied at p=2 the law is empirical, and this table is
-/// its validation. Every row
-/// asserts that the p=2 guard is below the 3-D p=2 TM-like cutoff; no row
-/// is skipped.
+/// its validation. Every row is measured and checked against the 3-D p=2
+/// TM-like cutoff; no row is skipped. The guard must be below it on every
+/// row but the rows of [`MEASUREMENT_TABLE_KNOWN_BREACHES`] (issue #1916).
 ///
 /// Rows: structured one- to four-layer guides; coarse and
 /// one-element-across faces around the TE₁₀₁ / TM₁₁₀ box degeneracy at
@@ -1981,9 +2039,10 @@ fn gmsh_guide_box(
 /// `d` ≈ 3.2, `3 × 1` at `d` ≈ 4.05): 489 scan rows.
 ///
 /// Where the axial term sets the margin, the worst `undershoot ÷ (k_c·h_n)²`
-/// must be below `C_h`; at the base margin the worst undershoot must be
-/// below `δ₀`. The summary line reports both, the tightest row, and how
-/// many rows undershoot by the 5 % the withdrawn law allowed or more.
+/// must be below `C_h` on the rows that do not breach; at the base margin
+/// the worst undershoot must be below `δ₀`. The summary line reports both,
+/// the tightest row, the ratio on the breach rows, and how many rows
+/// undershoot by the 5 % the withdrawn law allowed or more.
 ///
 /// Issue #955: every row also computes the share-free cutoff of the guide
 /// section and, from it, option 3 used directly and its floor, and option 1
@@ -1997,7 +2056,7 @@ fn gmsh_guide_box(
 /// floor is below the interim guard on every row with `k_c·h_n` in
 /// `[1.41, 2.5]`, the share-free solve never falls back, the share bound
 /// holds, and (with Gmsh) option 3 used directly is above the reference on
-/// more than 100 rows (213 at Gmsh 4.15.2). The Gmsh rows run on several
+/// more than 100 rows (206 at Gmsh 4.15.2, the release build). The Gmsh rows run on several
 /// threads (`GEODE_955_THREADS`, default half the cores). With
 /// `GEODE_BLESS_955=1` the rows are written to
 /// `benchmarks/tm_guard_955/measurement_table.toml`.
@@ -2006,14 +2065,32 @@ fn gmsh_guide_box(
 /// share is at least [`TM_LIKE_EZ_SHARE`]. Each row also finds the
 /// reference by the five-point sampled share (the classifier before
 /// #1041) from the same eigensolve and reports every guard against both.
-/// At Gmsh 4.15.2 the exact classifier moves the reference on 2 rows, both
-/// up (`coarse face over 4 layers, 2×1, face 32×1, over 0.999` and
-/// `gmsh 1.5×1×3.08, lc 0.8`) and on none down, and no guard's miss count
-/// changes (interim 0, option 1 0, option 3 213, floor 0 by either). The
-/// per-row assertion that both guards are below the reference
-/// ([`GuardRow::breach`]) is checked over all rows at once against
-/// [`MEASUREMENT_TABLE_KNOWN_BREACHES`] (none), so a run reports every
-/// breach before it fails.
+/// At Gmsh 4.15.2, the release build, the exact classifier moves the
+/// reference on 1 row, up (`coarse face over 4 layers, 2×1, face 32×1, over
+/// 0.999`), and on none down, and no guard's miss count changes (interim 3,
+/// option 1 0, option 3 206, floor 0 by either). At the 4.15.2 development
+/// build it was 2 rows up, the second `gmsh 1.5×1×3.08, lc 0.8`, which the
+/// release build meshes differently. Whether both guards are below the
+/// reference ([`GuardRow::breach`]) is checked over all rows at once against
+/// [`MEASUREMENT_TABLE_KNOWN_BREACHES`], so a run reports every breach
+/// before it fails.
+///
+/// Issue #1916: on **Gmsh 4.15.2, the PyPI release build** (linux x86_64),
+/// which meshes these boxes differently from the 4.15.2 development build
+/// (`4.15.2-git`) the committed tables were first made with, the interim
+/// guard and the p=1 guard are **above** the box's lowest TM-like mode on
+/// three rows of the #905 `3 × 1` depth scan at `lc` 0.9: depths 3.65, 4.25
+/// and 4.3, all shorter than the guard's reach (5.69); at the neighbouring
+/// depths (3.6, 3.7, 4.2 and 4.35) the lowest TM-like mode is at 2.94 to
+/// 3.27 and the guard 11 % to 26 % below it. There the box has a coarse-mesh
+/// TM-like defect mode at 2.2178, 1.9722 and 1.7164 (exact `E_z` shares
+/// 0.85, 0.51 and 0.70), 33 %
+/// to 48 % below the face value, and the guards sit 21, 32 and 51 % above
+/// it: `0.043` to `0.055·(k_c·h_n)²`, above `C_h` = 0.025. So the guard is
+/// not a bound on every box shorter than the reach. Option 1 and the
+/// share-free floor are below the mode on all three rows. The rows are
+/// pinned, not skipped: a new breach, or a fixed one, fails the test with
+/// the diff.
 #[test]
 #[ignore = "heavy: 288 p=2 box rows, 815 with gmsh, each with the #955 section solves and the guide-section diagnostic (491 and 547 s in two release runs, structured-only, on a loaded linux host, serial, the eigensolves capped at 2 threads); cargo test --release --test wave_port_p2 -- --ignored tm_guard_p2_measurement_table --nocapture"]
 fn tm_guard_p2_measurement_table() {
@@ -2359,34 +2436,44 @@ fn tm_guard_p2_measurement_table() {
     }
     let _ = std::fs::remove_dir_all(&dir);
     // Issue #1041: every row's breach (the per-row assertion of
-    // `measure_p2_guard`), reported together before the pin.
+    // `measure_p2_guard`), reported together before the pin. Issue #1916:
+    // with Gmsh the set must be exactly the known breaches; without it
+    // (CI) only the structured rows run and none may breach.
     for b in &table.c955.breaches {
         eprintln!("    BREACH: {b}");
     }
+    let known: Vec<&str> = if ran_gmsh {
+        MEASUREMENT_TABLE_KNOWN_BREACHES.to_vec()
+    } else {
+        Vec::new()
+    };
     assert_eq!(
-        table.c955.breaches,
-        MEASUREMENT_TABLE_KNOWN_BREACHES
-            .iter()
-            .map(|s| s.to_string())
-            .collect::<Vec<_>>(),
+        table.c955.breach_rows, known,
         "rows on which the p=2 or p=1 guard is at or above the exact-classified reference"
     );
     let (tightest, tightest_label) = table.tightest.clone().expect("rows");
+    let breaches = table.c955.breach_rows.len();
     eprintln!(
         "{} rows ({structured_rows} structured, Gmsh rows {}; reference: lowest p=2 mode with \
-         exact E_z share >= 0.4); p=2 guard below the 3-D p=2 TM-like cutoff on every row, \
-         tightest {tightest:.2} pt ({tightest_label}); worst \
+         exact E_z share >= 0.4); p=2 guard below the 3-D p=2 TM-like cutoff on {} of {} rows, \
+         at or above it on {} (the BREACH lines); tightest {tightest:.2} pt ({tightest_label}) \
+         among the rest; worst \
          undershoot {:.3} %; where the axial term sets the margin ({} rows): worst \
-         ÷(k_c·h_n)² {:.4} at k_c·h_n {:.2} (C_h = {TM_GUARD_AXIAL_COEFF}); at the base margin \
+         ÷(k_c·h_n)² {:.4} at k_c·h_n {:.2} on the rows that do not breach and {:.4} on the \
+         breach rows (C_h = {TM_GUARD_AXIAL_COEFF}); at the base margin \
          ({} rows): worst undershoot {:.3} %, tightest {:.2} pt; coarse faces over four \
          and eight layers: worst undershoot {:.3} %; largest k_c·h_n {:.2}; {} rows undershoot by the \
          {:.0} % the withdrawn p=2 law allowed or more",
         table.rows,
         if ran_gmsh { "run" } else { "skipped" },
+        table.rows - breaches,
+        table.rows,
+        breaches,
         100.0 * table.worst_under,
         table.rows - table.base_rows,
         table.worst_ratio,
         table.worst_ratio_kh,
+        table.worst_ratio_breach,
         table.base_rows,
         100.0 * table.worst_under_base,
         table.tightest_base,
@@ -2514,7 +2601,7 @@ fn tm_guard_p2_measurement_table() {
         assert_eq!(d.computed.band, [50, 50, 0, 0], "{:?}", d.computed.band);
     } else {
         // A computed estimate is never at or below the interim guard on
-        // the band rows: those are the reproduction's 108 rows above it.
+        // the band rows: those are the reproduction's 110 rows above it on Gmsh 4.15.2 release.
         assert_eq!(d.computed.band[1], t.opt1.band[1]);
         assert_eq!(d.computed.band[2..], [0, 0], "{:?}", d.computed.band);
     }
@@ -2539,8 +2626,20 @@ fn tm_guard_p2_measurement_table() {
             "misses by the exact and the sampled classifier"
         );
     }
+    // Pinned at Gmsh 4.15.2, the release build (issue #1916): one reference
+    // moves up under the exact classifier (`coarse face over 4 layers, 2×1,
+    // face 32×1, over 0.999`, a structured row). The `gmsh 1.5×1×3.08` row
+    // of the 4.15.2-git table no longer moves: the release build meshes it
+    // differently.
     if ran_gmsh {
-        assert_eq!(t.reclassified_up.len(), 2, "{:?}", t.reclassified_up);
+        assert_eq!(t.reclassified_up.len(), 1, "{:?}", t.reclassified_up);
+        assert!(
+            t.reclassified_up[0]
+                .0
+                .starts_with("coarse face over 4 layers, 2×1, face 32×1"),
+            "{:?}",
+            t.reclassified_up
+        );
     }
     assert!(t.opt1.misses.is_empty(), "{:?}", t.opt1.misses);
     assert!(t.floor.misses.is_empty(), "{:?}", t.floor.misses);
@@ -2549,7 +2648,7 @@ fn tm_guard_p2_measurement_table() {
     assert!(t.worst_bound.0 <= 1.0 + 1e-6, "{:?}", t.worst_bound);
     if ran_gmsh {
         // The negative: used directly, the cutoff is above the reference on
-        // the coarse Gmsh rows (213 rows at Gmsh 4.15.2).
+        // the coarse Gmsh rows (206 rows at Gmsh 4.15.2, the release build).
         assert!(t.opt3.misses.len() > 100, "{}", t.opt3.misses.len());
     }
     for (l, o) in &t.opt3.misses {
@@ -2610,15 +2709,18 @@ fn tm_guard_p2_measurement_table() {
 /// guard is at or above the box's lowest p=2 TM-like mode (exact `E_z`
 /// share ≥ [`TM_LIKE_EZ_SHARE`], issue #1041), as `(a, d, lc)` of
 /// `reference/gmsh/guide_box.geo` (`b` = 1, `lc` at both ends), measured
-/// at Gmsh 4.15.2. Another Gmsh version can mesh these boxes differently
-/// and move the set; the test then fails with the diff.
+/// at **Gmsh 4.15.2, the PyPI release build** (issue #1916; linux x86_64).
+/// Another Gmsh build can mesh these boxes differently and move the set;
+/// the test then fails with the diff. On the 4.15.2 development build
+/// (`4.15.2-git`) the gaps were `(2.0, 9.5, 0.7)`, `(3.0, 7.75, 0.9)` and
+/// `(3.0, 9.75, 0.9)`, the first tables of issues #990 and #1041.
 ///
-/// Under the sampled share (before issue #1041) the set was five rows:
-/// these three and `3×1×8` and `3×1×11.75` at `lc` 0.9, whose modes read
-/// 0.50 and 0.68 sampled but carry 0.11 and 0.35 of their energy in `E_z`
-/// exactly. The table still reports that set and pins its size.
+/// Under the sampled share (before issue #1041) the set is four rows:
+/// these three and `3×1×10` at `lc` 0.9, whose reference falls to a mode
+/// the sampling reads as TM-like and the exact share does not. The table
+/// still reports that set and pins its size.
 const LONG_GUIDE_KNOWN_GAPS: [(f64, f64, f64); 3] =
-    [(2.0, 9.5, 0.7), (3.0, 7.75, 0.9), (3.0, 9.75, 0.9)];
+    [(2.0, 11.75, 0.9), (3.0, 11.5, 0.9), (3.0, 12.0, 0.9)];
 
 /// Window sizes [`tm_guard_p2_long_guide_table`] tries in turn until the
 /// window covers the guard ([`BoxWindow::covers`]).
@@ -2698,7 +2800,10 @@ fn long_guide_verdict(cache: &mut WindowCache, c: ShareClassifier, guard: f64) -
 
 /// The interim p=2 TM guard (`tm_guard_margin`, issues #905, #958) on
 /// **guides longer than its reach** (issue #990). Not a validation: this
-/// table pins where the guard fails.
+/// table pins where the guard fails. Since issue #1916 the guard is also
+/// known to fail **inside** the reach, on three short Gmsh rows of the
+/// measurement table ([`MEASUREMENT_TABLE_KNOWN_BREACHES`]); this table
+/// remains the pin of the long guides.
 ///
 /// Every box of [`tm_guard_p2_measurement_table`] is at most 4.4 deep, less
 /// than the guard's reach (`tm_guard_axial_reach`, `3·λ_c`: about 5.0 on a
@@ -2720,50 +2825,64 @@ fn long_guide_verdict(cache: &mut WindowCache, c: ShareClassifier, guard: f64) -
 /// Asserted: no p=2 row is inconclusive, and the rows where the p=2 guard
 /// is at or above the box's TM-like mode are exactly
 /// [`LONG_GUIDE_KNOWN_GAPS`] (a new failure, or a fixed one, shows up as a
-/// diff), and the documented shape of the failure: the worst row
-/// (`3×1×9.75`, `lc` 0.9) has the guard 35.4 % above a mode 43.8 % below
-/// `k_c`, `0.046·(k_c·h_n)²` against `C_h` = 0.025; the gaps are at
-/// `k_c·h_n` 2.5 to 3.2; all three modes are below TE₂₀, inside the
-/// single-mode band; the two `3 × 1` modes lie within the reach of the
-/// port, the `2 × 1` one beyond it. (By the sampled share there were five
-/// gaps, four of them below TE₂₀; the two it adds, `3×1×8` and
-/// `3×1×11.75`, are not TM-like by their exact shares of 0.11 and 0.35.)
+/// diff), and the documented shape of the failure at Gmsh 4.15.2, the
+/// release build (issue #1916): the worst row (`2×1×11.75`, `lc` 0.9) has
+/// the guard 197.8 % above a mode 76.4 % below `k_c`, `0.065·(k_c·h_n)²`
+/// against `C_h` = 0.025; the gaps are at `k_c·h_n` 2.9 to 3.5; all three
+/// modes are below TE₂₀. The two `3 × 1` modes are in the single-mode band,
+/// and the `2 × 1` mode at 0.83 is below TE₁₀. The `3×1×12` mode lies within
+/// the reach of the port, the `3×1×11.5` and `2×1×11.75` ones beyond it. (By the sampled
+/// share there are four gaps, three of them below TE₂₀; the one it adds,
+/// `3×1×10`, has its sampled mode at 2.3660, above TE₂₀, of exact share
+/// 0.30 where the sampling reads 0.67. At the
+/// 4.15.2 development build the gaps were `3×1×7.75`, `3×1×9.75` and
+/// `2×1×9.5`, the worst 35.4 % above a mode 43.8 % below `k_c`.)
 /// Per row it prints `k_c·h_n`, the margin, the guard, the box mode, its
 /// `E_z` shares and the shares of its `E_z` within reach. With Gmsh 4.15.2
 /// every window covers its guard at 48 modes; the run took about 20 s in
 /// release on 14 threads before the issue #955 columns, 72 to 118 s with
-/// them on a loaded 28-core Mac, and 30 to 45 s since the eigensolve
-/// windows are shared across guards (issue #1041).
+/// them on a loaded 28-core Mac, 30 to 45 s since the eigensolve windows
+/// are shared across guards (issue #1041), and 126 s on linux x86_64 with 6
+/// row threads and a serial LU (`GEODE_NUM_THREADS=1`, issue #1916).
 ///
 /// The p=1 column is **report-only**: the p=1 guard (P1 face estimate, same
 /// law, as the `geode driven` CLI enforces it) against the box's p=1
-/// TM-like mode. It finds 12 such rows at Gmsh 4.15.2, 20 by the sampled
-/// share (issue #1005); the smallest `k_c·h_n` among them is 2.532
-/// (`2×1×9.5`, `lc` 0.7) by either classifier.
+/// TM-like mode. It finds 10 such rows at Gmsh 4.15.2, the release build
+/// (3 within the reach, 7 beyond), 17 by the sampled share (issue #1005);
+/// the smallest p=1 `k_c·h_n` among them is 2.622 (`2×1×9.75`, `lc` 0.7) by
+/// the exact share and 2.563 (`2×1×11`, `lc` 0.7) by the sampled one, both
+/// above `TM_GUARD_LONG_GUIDE_KH` (asserted).
 ///
 /// These are coarse-mesh TM-like defect modes, not continuum TM modes.
 /// Whether a TE₁₀ drive excites them is measured by
-/// [`tm_guard_excitation_table`] (issue #1032): it does, on every interim
-/// miss and on all but one or two rows of every other guard. Skipped
-/// (passes vacuously) without `gmsh` on `PATH`.
+/// [`tm_guard_excitation_table`] (issue #1032): on the 4.15.2-git rows it
+/// does, on every interim miss and on all but one or two rows of every
+/// other guard. The release-build rows have not been probed (issue #1916).
+/// Skipped (passes vacuously) without `gmsh` on `PATH`.
 ///
 /// Issue #955 adds three columns: option 1 (reproduced from `1cae001f`),
 /// the share-free cutoff used directly (option 3, `0.98·min(k_c, k_face)`)
 /// and its floor `√0.4·k_c`, each with the same growing-window verdict.
 /// Each miss is reported as within reach (≥ 90 % of the mode's exact `E_z`
 /// energy within reach), straddling the cut (≥ 40 %) or beyond it. Pinned
-/// at Gmsh 4.15.2: option 1 misses 21 rows (4 within reach, 7 straddling,
-/// 10 beyond), option 3 used directly more than 100 (173), the floor none,
-/// and no column is inconclusive. By the sampled share option 1 misses the
-/// 8 rows its builder reported (pinned, with the interim law's 5, the
-/// floor's 0 and the p=1 guard's 20): the 13 it adds are `1.5 × 1` boxes
-/// whose reference falls to a mode of exact share 0.45 to 0.70 that the
-/// sampling read at 0.14 to 0.38 (on two of the 8, `1.5×1×8.5` at `lc` 0.8
-/// and `1.5×1×9.5` at 0.92, the reference also falls, to modes of exact
-/// share 0.65 and 0.41 read at 0.34 and 0.07). Option 1 selects its own section mode by
-/// the sampled share, as reproduced from `1cae001f`; that is part of the
-/// guard under test and is not changed. With `GEODE_BLESS_955=1` the rows
-/// are written to `benchmarks/tm_guard_955/long_guide_table.toml`.
+/// at Gmsh 4.15.2, the release build (issue #1916; the 4.15.2-git pins,
+/// 21 / 173 / 0 for option 1 / option 3 / the floor, are superseded):
+/// option 1 misses 18 rows (0 within reach, 6 straddling, 12 beyond),
+/// option 3 used directly more than 100 (173), the floor 2, and no column
+/// is inconclusive. The floor's two misses (`2×1×11.75` and `3×1×11.5` at
+/// `lc` 0.9, by 166.7 % and 14.7 %) lie beyond the guard's reach: a long
+/// box has TM-like modes the guide section does not, so the floor's safety
+/// there is measured, not proved, and on the release build it fails. By
+/// the sampled share: interim law 4, option 1 11, the floor the same 2,
+/// the p=1 guard 17. Option 1's 18 misses are the 10 both classifiers find
+/// and 8 `1.5 × 1` boxes whose reference falls to a mode of exact share
+/// 0.42 to 0.68 that the sampling read at 0.07 to 0.38; the one row only
+/// the sampled share misses is `2×1×9.75` at `lc` 0.7, whose reference
+/// falls from 3.4290 to 2.9759, below option 1's guard of 3.3519. Option 1
+/// selects its own section mode by the sampled share, as reproduced from
+/// `1cae001f`; that is part of the guard under test and is not changed.
+/// With `GEODE_BLESS_955=1` the rows are written to
+/// `benchmarks/tm_guard_955/long_guide_table.toml`.
 ///
 /// The library's guide-section diagnostic
 /// (`PortFaceProjection::guide_section_tm_diagnostic`: option 1 as it
@@ -2773,7 +2892,7 @@ fn long_guide_verdict(cache: &mut WindowCache, c: ShareClassifier, guard: f64) -
 /// the widest guides can be within it; on every other row the diagnostic
 /// falls back with `GuideBeyondReach` and solves nothing. Asserted: where
 /// it is computed it equals the reproduction and is below the box's
-/// TM-like mode, and every one of the reproduction's 21 misses is on a
+/// TM-like mode, and every one of the reproduction's 18 misses is on a
 /// guide beyond the reach (so is each of the interim law's). The
 /// unrestricted misses stay in this table on purpose: they are what the
 /// eligibility rule excludes, and what a longer guide would be exposed to.
@@ -2935,7 +3054,6 @@ fn tm_guard_p2_long_guide_table() {
     let mut worst_over = (0.0_f64, String::new());
     let mut worst_under = (0.0_f64, String::new());
     let mut worst_ratio = 0.0_f64;
-    let mut in_band = Vec::new();
     let mut gap_modes = Vec::new();
     for r in &rows {
         let label = label_of(r);
@@ -2976,10 +3094,6 @@ fn tm_guard_p2_long_guide_table() {
                     worst_under = (under, label.clone());
                 }
                 worst_ratio = worst_ratio.max(under / (r.kh * r.kh));
-                // Inside the single-mode band (below TE₂₀ = 2π/a)?
-                if m.k < 2.0 * PI / r.a {
-                    in_band.push(label.clone());
-                }
                 gap_modes.push((label.clone(), r.a, m));
             }
             LongGuideVerdict::Inconclusive => inconclusive.push(label.clone()),
@@ -3133,22 +3247,19 @@ fn tm_guard_p2_long_guide_table() {
     let p1_min_kh = |labels: &[String]| {
         rows.iter()
             .filter(|r| labels.contains(&label_of(r)))
-            .map(|r| (r.kh, r.p1_kh, label_of(r)))
-            .fold((f64::INFINITY, f64::INFINITY, String::new()), |w, x| {
-                if x.0 < w.0 { x } else { w }
-            })
+            .min_by(|a, b| a.p1_kh.total_cmp(&b.p1_kh))
+            .map(|r| (r.p1_kh, label_of(r)))
+            .expect("expected a p=1 miss")
     };
     let p1_min = [&tallies[4][0], &tallies[4][1]].map(|t| p1_min_kh(&t.labels));
     let mut lines = vec![format!(
         "classifier: exact E_z share >= 0.4 (issue #1041); references moved: {}; p=1 misses: \
-         smallest k_c·h_n {:.3} (p=1 estimate {:.3}, {}) exact, {:.3} ({:.3}, {}) sampled",
+         smallest p=1 k_c·h_n {:.3} ({}) exact, {:.3} ({}) sampled",
         moved.join("; "),
         p1_min[0].0,
         p1_min[0].1,
-        p1_min[0].2,
         p1_min[1].0,
         p1_min[1].1,
-        p1_min[1].2,
     )];
     for pair in &tallies {
         lines.push(pair[0].line.clone());
@@ -3168,7 +3279,7 @@ fn tm_guard_p2_long_guide_table() {
     // Issue #955: the library's guide-section diagnostic is computed only
     // on a guide whose whole extent lies within the section reach. Every
     // row the unrestricted reproduction misses must be beyond the reach:
-    // that is what keeps the diagnostic off the 21 rows.
+    // that is what keeps the diagnostic off the 18 rows.
     let mut diag_computed = 0usize;
     let mut diag_sensitive = 0usize;
     let (mut diag_beyond, mut diag_other) = (Vec::new(), Vec::new());
@@ -3238,7 +3349,7 @@ fn tm_guard_p2_long_guide_table() {
         "long guides ({version}): {} rows, p=2 guard at or above the box's p=2 TM-like mode on \
          {} ({} inconclusive); worst overshoot {:.1} % ({}); worst mode below k_c {:.1} % ({}); \
          worst (1 − k/k_c) ÷ (k_c·h_n)² {:.4} (C_h = {}); p=1 (report-only): guard at or above \
-         the box's p=1 TM-like mode on {} ({} inconclusive); gap modes below TE₂₀: {in_band:?}",
+         the box's p=1 TM-like mode on {} ({} inconclusive)",
         rows.len(),
         gaps.len(),
         inconclusive.len(),
@@ -3347,8 +3458,7 @@ fn tm_guard_p2_long_guide_table() {
     );
     // Issue #955: the library's guide-section diagnostic is computed only
     // on a guide within the section reach, and every row the unrestricted
-    // estimate misses lies beyond it (the 21 above: 4 of their modes
-    // within the reach of the port, but on guides 7 to 12 deep). So are
+    // estimate misses lies beyond it. So are
     // the interim law's.
     assert!(
         within_reach.is_empty(),
@@ -3386,12 +3496,13 @@ fn tm_guard_p2_long_guide_table() {
         new.is_empty() && fixed.is_empty(),
         "long-guide gaps moved (Gmsh {version}): new {new:?}, no longer failing {fixed:?}"
     );
-    // Pinned at Gmsh 4.15.2 (issues #955, #1041). By the exact classifier:
-    // option 1 as reproduced misses 21 rows (4 within reach, 7 straddling,
-    // 10 beyond), the share-free cutoff used directly most rows (173), the
-    // floor none. By the sampled classifier the table reproduces the
-    // counts before issue #1041: interim law 5, option 1 the 8 rows its
-    // builder reported, the floor none, the p=1 guard 20.
+    // Pinned at Gmsh 4.15.2, the PyPI release build (issues #955, #1041,
+    // #1916; re-measured for #1916, the 4.15.2-git pins superseded). By
+    // the exact classifier: option 1 as reproduced misses 18 rows (0
+    // within reach, 6 straddling, 12 beyond), the share-free cutoff used
+    // directly most rows (173), the floor 2, the report-only p=1 guard 10
+    // (3 within reach, 7 beyond). By the sampled classifier: interim law 4,
+    // option 1 11, the floor 2, the p=1 guard 17.
     let counts = tallies
         .iter()
         .map(|p| p[0].labels.len())
@@ -3400,44 +3511,68 @@ fn tm_guard_p2_long_guide_table() {
         .iter()
         .map(|p| p[1].labels.len())
         .collect::<Vec<_>>();
-    assert_eq!(counts[1], 21, "option 1 (reproduced)");
+    assert_eq!(counts[0], gaps.len(), "interim law (exact classifier)");
+    assert_eq!(counts[1], 18, "option 1 (reproduced)");
     assert!(counts[2] > 100, "option 3 used directly: {}", counts[2]);
-    assert_eq!(counts[3], 0, "share-free floor");
+    // Issue #1916: the floor's safety on long guides is measured, not
+    // proved, and on the release build two boxes have a TM-like mode
+    // beyond the guard's reach, which the guide section does not see.
+    assert_eq!(counts[3], 2, "share-free floor");
+    assert_eq!(
+        tallies[3][0].labels,
+        ["gmsh 2×1×11.75, lc 0.9", "gmsh 3×1×11.5, lc 0.9"],
+        "share-free floor misses (exact classifier)"
+    );
+    assert_eq!(counts[4], 10, "p=1 guard (report-only)");
     assert_eq!(
         [sampled[0], sampled[1], sampled[3], sampled[4]],
-        [5, 8, 0, 20],
+        [4, 11, 2, 17],
         "sampled classifier: interim, option 1, floor, p=1"
+    );
+    assert_eq!(
+        tallies[3][1].labels, tallies[3][0].labels,
+        "the floor's two misses by the sampled classifier"
     );
     assert!(
         sampled[2] > 100,
         "sampled classifier, option 3: {}",
         sampled[2]
     );
-    // What the docs of `tm_guard_margin` and `p2_resolution_warning` state:
-    // the worst row is `3×1×9.75`, the guard 35 % above a mode 44 % below
-    // `k_c`, at about `0.046·(k_c·h_n)²`, nearly twice `C_h`.
-    assert!(worst_over.1.contains("3×1×9.75"), "{worst_over:?}");
-    assert!(worst_over.0 > 0.34 && worst_over.0 < 0.37, "{worst_over:?}");
+    // Every p=1 miss lies above the long-guide threshold of issue #1005,
+    // by both classifiers (the docs of `TM_GUARD_LONG_GUIDE_KH`).
     assert!(
-        worst_under.0 > 0.43 && worst_under.0 < 0.45,
+        p1_min[0].0 > geode_core::driven::ports::TM_GUARD_LONG_GUIDE_KH
+            && p1_min[1].0 > geode_core::driven::ports::TM_GUARD_LONG_GUIDE_KH,
+        "{p1_min:?}"
+    );
+    // What the docs of `tm_guard_margin` and `p2_resolution_warning` state:
+    // the worst row is `2×1×11.75` at `lc` 0.9, the guard 198 % above a
+    // mode 76 % below `k_c`, at `0.065·(k_c·h_n)²`, two and a half times
+    // `C_h`.
+    assert!(worst_over.1.contains("2×1×11.75"), "{worst_over:?}");
+    assert!(worst_over.0 > 1.95 && worst_over.0 < 2.00, "{worst_over:?}");
+    assert!(
+        worst_under.0 > 0.75 && worst_under.0 < 0.78,
         "{worst_under:?}"
     );
-    assert!(worst_ratio > 0.045 && worst_ratio < 0.047, "{worst_ratio}");
-    // The gaps are at `k_c·h_n` ≈ 2.5 to 3.2 (one element across `b`).
+    assert!(worst_ratio > 0.063 && worst_ratio < 0.066, "{worst_ratio}");
+    // The gaps are at `k_c·h_n` 2.9 to 3.5 (one element across `b`).
     for &(a, d, lc) in &gaps {
         let r = rows
             .iter()
             .find(|r| (r.a, r.d, r.lc) == (a, d, lc))
             .expect("row");
-        assert!(r.kh > 2.5 && r.kh < 3.2, "{r:?}");
+        assert!(r.kh > 2.9 && r.kh < 3.5, "{r:?}");
     }
-    // All three gap modes are below TE₂₀, inside the single-mode band (by
-    // the sampled classifier four of five were: `3×1×8`'s mode, at 2.370,
-    // was above it); the two `3 × 1` modes lie within the reach (exact
-    // `E_z` share within reach), the `2×1×9.5` one beyond it.
-    assert_eq!(in_band.len(), gaps.len(), "{in_band:?}");
+    // The 2×1 gap lies below TE₁₀. Both 3×1 gaps are in the TE₁₀–TE₂₀ band.
     for (label, a, m) in &gap_modes {
-        if *a == 3.0 {
+        let te10 = PI / a;
+        if *a == 2.0 {
+            assert!(m.k < te10, "{label}: {m:?}");
+        } else {
+            assert!(te10 < m.k && m.k < 2.0 * te10, "{label}: {m:?}");
+        }
+        if *a == 3.0 && label.contains("3×1×12,") {
             assert!(m.ez_within_reach_exact > 0.9, "{label}: {m:?}");
         } else {
             assert!(m.ez_within_reach_exact < 0.1, "{label}: {m:?}");
@@ -5685,9 +5820,8 @@ fn length_change(
     worst
 }
 
-/// One row of the long-guide table (`benchmarks/tm_guard_955/
-/// long_guide_table.toml`) as the excitation table reads it: the guide, and
-/// per guard its value and its committed verdict `(verdict, mode k)`.
+/// A guide from the archived Gmsh 4.15.2-git table, with the guard values
+/// and verdicts used by the excitation probe.
 #[derive(Debug, Clone)]
 struct LongGuideRecord {
     a: f64,
@@ -5697,12 +5831,12 @@ struct LongGuideRecord {
     guards: Vec<(&'static str, f64, String, f64)>,
 }
 
-/// The committed long-guide table's rows.
+/// Original long-guide measurements for the Gmsh 4.15.2-git excitation probe.
 fn long_guide_records() -> Vec<LongGuideRecord> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../benchmarks/tm_guard_955/long_guide_table.toml");
+        .join("../../benchmarks/tm_guard_955/long_guide_table_4.15.2-git.toml");
     let doc: toml::Value = std::fs::read_to_string(&path)
-        .expect("long_guide_table.toml")
+        .expect("archived Gmsh 4.15.2-git long-guide table")
         .parse::<toml::Table>()
         .map(toml::Value::Table)
         .expect("TOML");
@@ -5803,12 +5937,11 @@ fn excitation_rows() -> Vec<(LongGuideRecord, ElementOrder, &'static str)> {
 
 /// **Issue #1032: does a TE₁₀ drive excite the TM-like box modes the guards
 /// miss on long guides?** The long-guide table
-/// ([`tm_guard_p2_long_guide_table`]) finds, by the exact classifier, the
-/// interim law at or above the box's lowest TM-like mode on 3 rows, option
-/// 1 (reproduced) on 21, option 3 used directly on 173, and the report-only
-/// p=1 guard on 12 (with Gmsh 4.15.2). Under "guard below every TM-like box
-/// mode" each is a miss whether or not a TE₁₀ drive couples to the mode.
-/// This table measures the coupling.
+/// ([`tm_guard_p2_long_guide_table`]) on Gmsh 4.15.2-git found the interim
+/// law at or above the box's lowest TM-like mode on 3 rows by the exact
+/// classifier, option 1 on 21, option 3 on 173, and the p=1 guard on 12. Under "guard
+/// below every TM-like box mode" each is a miss whether or not a TE₁₀
+/// drive couples to the mode. This table measures the coupling.
 ///
 /// Rows ([`excitation_rows`]): every interim and option-1 miss and a sample
 /// of 10 option-3-only misses at p=2, every p=1 miss at p=1, and six
@@ -5849,7 +5982,8 @@ fn excitation_rows() -> Vec<(LongGuideRecord, ElementOrder, &'static str)> {
 /// moves only that control's verdict. Both verdicts are in the artifact
 /// and pinned.
 ///
-/// **Measured** (Gmsh 4.15.2, pinned; bracket as excited / weak / not):
+/// **Measured** on the 4.15.2 development build (`4.15.2-git`; see
+/// **Status** below), pinned; bracket as excited / weak / not:
 /// the interim law's 3 misses 3 / 0 / 0, option 1's 21 misses 20 / 1 / 0,
 /// option 3's 33 probed misses 32 / 1 / 0, the p=1 guard's 12 misses
 /// 11 / 0 / 1. The bracket verdict counts TM-like content within
@@ -5874,6 +6008,15 @@ fn excitation_rows() -> Vec<(LongGuideRecord, ElementOrder, &'static str)> {
 /// ports change the end condition), and its width at the 0.01 excess level
 /// is 1.5e-4 to 2.4e-2 of `k` (median 1e-2), apart from the weak row: wide
 /// enough for any ordinary sweep to land on.
+///
+/// **Status (issue #1916).** That run, the committed
+/// `benchmarks/tm_guard_955/excitation_table.toml` and every pin in the
+/// test body below (the row set `[33, 12, 6]`, the per-guard verdicts, the
+/// named rows) describe the long-guide table as the 4.15.2 development
+/// build meshed it. To reproduce the probe, use that Gmsh build.
+/// [`excitation_rows`] reads its archived long-guide table, including the
+/// original guard and mode reference values. Excitation on the release
+/// meshes remains unmeasured.
 #[test]
 #[ignore = "heavy: about 50 dense driven scans (thousands of solves each) on Gmsh guides 5.5-12 deep; needs gmsh; GEODE_BLESS_955=1 cargo test -p geode-core --release --test wave_port_p2 -- --ignored tm_guard_excitation_table --nocapture"]
 fn tm_guard_excitation_table() {
@@ -6440,7 +6583,9 @@ fn tm_guard_excitation_table() {
         "the re-meshed rows differ from the committed long-guide table (Gmsh {version}): \
          {mismatch:?}"
     );
-    // Pinned at Gmsh 4.15.2 (issue #1032): per guard, (probed misses,
+    // Pinned at the Gmsh 4.15.2 development build (`4.15.2-git`; issue
+    // #1032, not re-run on the release build: see the test's Status note):
+    // per guard, (probed misses,
     // bracket, bracket by the pre-registered rule, band up to the guard,
     // band by the pre-registered rule), each as (excited, weak, not
     // excited). The pre-registered rule agrees with the final one on every

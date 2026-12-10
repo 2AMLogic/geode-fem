@@ -49,7 +49,8 @@ use super::port_modes::{
     transverse_pairing_vector, transverse_pairing_vector_p2,
 };
 use super::waveguide::{
-    TRI_LOCAL_EDGES, TriMesh, tri_bary_grads, tri_nedelec_local, tri_nedelec2_basis,
+    TRI_LOCAL_EDGES, TriMesh, sorted_tri_nedelec2_dofs, tri_bary_grads, tri_nedelec_local,
+    tri_nedelec2_basis,
 };
 
 /// Default threshold (relative `β` error) above which a propagating mode's
@@ -334,19 +335,6 @@ fn best_match(
     best.filter(|&(_, o)| o >= MATCH_MIN_OVERLAP)
 }
 
-// Return the canonical (sorted vertex) local basis indices used by the p=2 pencil.
-fn p2_indices(vertices: [u32; 3], edges: &[[u32; 2]], t: usize) -> [usize; 8] {
-    let mut dofs = [0; 8];
-    for (k, (a, b)) in TRI_LOCAL_EDGES.into_iter().enumerate() {
-        let e = edges.binary_search(&[vertices[a], vertices[b]]).unwrap();
-        dofs[2 * k] = 2 * e;
-        dofs[2 * k + 1] = 2 * e + 1;
-    }
-    dofs[6] = 2 * (edges.len() + t);
-    dofs[7] = dofs[6] + 1;
-    dofs
-}
-
 // Express a parent field exactly in the child's eight basis functions.
 // Work on the reference parent. Dotting with a child edge vector gives
 // the covariant pullback, independent of the physical triangle's shape.
@@ -391,7 +379,8 @@ fn prolong_p2(mesh: &TriMesh, fine: &TriMesh, coarse: &[f64]) -> Vec<f64> {
     for (t, tri) in mesh.tris.iter().enumerate() {
         let mut parent = *tri;
         parent.sort_unstable();
-        let coeff = p2_indices(parent, &edges, t).map(|i| coarse[i]);
+        let (_, parent_dofs) = sorted_tri_nedelec2_dofs(parent, &edges, t);
+        let coeff = parent_dofs.map(|i| coarse[i]);
         let first_child = 4 * t;
         for (offset, mut child) in fine.tris[first_child..first_child + 4]
             .iter()
@@ -408,10 +397,8 @@ fn prolong_p2(mesh: &TriMesh, fine: &TriMesh, coarse: &[f64]) -> Vec<f64> {
                     parent.map(|n| if edge.contains(&n) { 0.5 } else { 0. })
                 }
             });
-            for (i, value) in p2_indices(child, &fine_edges, c)
-                .into_iter()
-                .zip(restrict_p2(coeff, vertices))
-            {
+            let (_, child_dofs) = sorted_tri_nedelec2_dofs(child, &fine_edges, c);
+            for (i, value) in child_dofs.into_iter().zip(restrict_p2(coeff, vertices)) {
                 out[i] = value;
             }
         }
@@ -432,6 +419,38 @@ fn p2_level(
     opts: &HybridPortOpts,
 ) -> Result<MatchedLevelP2, HybridPortError> {
     let r = UniformRefinement::new(face.mesh, eps, face.interior_edge_mask, face.free_node_mask);
+    let RefinedLevel { modes, matches } = p2_matched_level(face.mesh, &r, face.k0, coarse, opts)?;
+    Ok(MatchedLevelP2 {
+        refinement: r,
+        modes,
+        matches,
+    })
+}
+
+/// A refined (`h/2`) solve of the accuracy estimate with the matches of the
+/// coarse modes onto it (issue #1908: the p=2 hybrid wave port evaluates the
+/// matched refined modes and their line quantities on the same level).
+pub(crate) struct RefinedLevel {
+    /// The mode set of the refined face.
+    pub(crate) modes: HybridPortModeSet,
+    /// Per coarse mode: the matched refined index and B-pairing overlap
+    /// (`None` below [`MATCH_MIN_OVERLAP`]).
+    pub(crate) matches: Vec<Option<(usize, f64)>>,
+}
+
+/// The refined solve and matches of [`p2_level`] on a refinement the caller
+/// already holds: the p=2 modes of `refinement` (built from `coarse_mesh`)
+/// at `k0` and, per coarse mode, the index and B-pairing overlap of its
+/// counterpart — the p=2 twin of [`solve_refined`] followed by
+/// [`match_refined_modes`].
+pub(crate) fn p2_matched_level(
+    coarse_mesh: &TriMesh,
+    refinement: &UniformRefinement,
+    k0: f64,
+    coarse: &[&HybridPortMode],
+    opts: &HybridPortOpts,
+) -> Result<RefinedLevel, HybridPortError> {
+    let r = refinement;
     let masks =
         HybridPecMasksP2::from_free_masks(&r.mesh, &r.interior_edge_mask, &r.free_node_mask);
     let refined = solve_hybrid_port_modes_p2(
@@ -439,7 +458,7 @@ fn p2_level(
         &r.eps_r,
         &masks.interior_dof_mask,
         &masks.free_node_mask,
-        face.k0,
+        k0,
         &HybridPortOpts {
             carry_complex_pairs: true,
             ..*opts
@@ -454,7 +473,7 @@ fn p2_level(
     let matches = coarse
         .iter()
         .map(|m| {
-            let prolonged = prolong_p2(face.mesh, &r.mesh, &m.e_t);
+            let prolonged = prolong_p2(coarse_mesh, &r.mesh, &m.e_t);
             best_match(
                 m,
                 &refined,
@@ -463,8 +482,7 @@ fn p2_level(
             )
         })
         .collect();
-    Ok(MatchedLevelP2 {
-        refinement: r,
+    Ok(RefinedLevel {
         modes: refined,
         matches,
     })

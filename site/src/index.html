@@ -1,0 +1,560 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/webp" href="/2am.webp" />
+    <title>geode-fem // Differentiable 3D Maxwell &amp; Adjoint Workbench — 2AM Logic</title>
+    <meta
+      name="description"
+      content="Differentiable 3D finite-element Maxwell solver and discrete shape-adjoint inverse-design CLI in Rust. 38 exact shape derivatives at 1.32x forward LU cost; validated against AWS Palace."
+    />
+    <link rel="canonical" href="https://geode.2amlogic.com/" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="2AM Logic" />
+    <meta property="og:title" content="geode-fem // Differentiable 3D Maxwell &amp; Adjoint Workbench" />
+    <meta
+      property="og:description"
+      content="38-parameter conformal antenna inverse design in 35 EM solves (vs 385 CMA-ES, 1,365 FD), live 2D adjoint transmission-line synthesizer, and 0.00005% AWS Palace transmon parity."
+    />
+    <meta property="og:url" content="https://geode.2amlogic.com/" />
+    <meta property="og:image" content="https://geode.2amlogic.com/og.png?v=__OG_HASH__" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:site" content="@2amlogicinc" />
+    <meta name="twitter:title" content="geode-fem // Differentiable 3D Maxwell &amp; Adjoint Workbench" />
+    <meta
+      name="twitter:description"
+      content="Differentiable 3D finite-element Maxwell solver in Rust. 38 exact shape derivatives at 1.32x forward sparse-LU cost; validated against AWS Palace."
+    />
+    <meta name="twitter:image" content="https://geode.2amlogic.com/og.png?v=__OG_HASH__" />
+
+    <link rel="stylesheet" href="/styles.css?v=__CSS_HASH__" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="shell topbar-inner">
+        <div class="brand-lockup">
+          <a href="https://2amlogic.com/" style="display:inline-flex;align-items:center;gap:10px;text-decoration:none">
+            <img src="/2am.webp" alt="2AM Logic owl" class="brand-owl" width="26" height="26" />
+            <span class="brand-wordmark neon-orange-tube">2AM LOGIC</span>
+          </a>
+          <span class="brand-sep">//</span>
+          <span class="brand-instrument neon-cyan-tube">geode-fem</span>
+          <span class="pill pill-orange">v0.9.0 · __COMMIT_SHA__</span>
+          <span class="pill">MIT · Pure Rust · Conforming P1/P2 + Nédélec H(curl)</span>
+        </div>
+        <nav class="topbar-links" aria-label="External links">
+          <a href="https://github.com/2AMLogic/geode-fem" target="_blank" rel="noreferrer">GitHub ↗</a>
+          <a href="https://github.com/2AMLogic/geode-fem/tree/main/crates/geode-cli#readme" target="_blank" rel="noreferrer">geode CLI ↗</a>
+          <a href="https://doi.org/10.5281/zenodo.21480891" target="_blank" rel="noreferrer">Zenodo Papers (3) ↗</a>
+          <a href="https://2amlogic.com/" target="_blank" rel="noreferrer">2amlogic.com ↗</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="shell">
+      <section class="hero-strip">
+        <div>
+          <h1 class="hero-title">Differentiable 3D Maxwell &amp; Discrete Shape-Adjoint Workbench</h1>
+          <p class="hero-sub">
+            Conforming de Rham <code>P1</code>/<code>P2</code> &amp; Whitney/Nédélec <code>H(curl)</code> finite elements on Burn + <code>faer</code> sparse LU.
+            Replays committed Zenodo optimization trajectories and runs a live client-side 2D discrete-adjoint synthesizer.
+          </p>
+        </div>
+        <div class="hero-equations">
+          <span style="color:var(--neon-cyan)">A(ω, p) E = b</span> &nbsp;·&nbsp;
+          <span style="color:var(--neon-orange)">A(ω, p)<sup>T</sup> λ = ∂G/∂E</span> &nbsp;·&nbsp;
+          <span>∂G/∂p<sub>k</sub> = −λ<sup>T</sup> (∂A/∂p<sub>k</sub>) E</span>
+        </div>
+      </section>
+
+      <!-- Three Hard-Cut Precision Modes -->
+      <nav class="mode-tabs" role="tablist" aria-label="Workbench instrument modes">
+        <button class="mode-tab active" role="tab" aria-selected="true" data-mode="mode-01" id="tab-01">
+          <span class="mode-tab-num">01 // ADJOINT RACE &amp; SHAPE SCRUBBER</span>
+          <span class="mode-tab-desc">38-DOF conformal patch (35 vs 385 solves) &amp; 18-DOF nonlinear PM motor (7.79× wall)</span>
+        </button>
+        <button class="mode-tab" role="tab" aria-selected="false" data-mode="mode-02" id="tab-02">
+          <span class="mode-tab-num">02 // LIVE TRANSMISSION-LINE ADJOINT SYNTHESIZER</span>
+          <span class="mode-tab-desc">In-browser 2D P1 FEM field solver, exact ∂Z/∂p Jacobian (&lt;10⁻⁸ vs FD), L-BFGS-B</span>
+        </button>
+        <button class="mode-tab" role="tab" aria-selected="false" data-mode="mode-03" id="tab-03">
+          <span class="mode-tab-num">03 // AWS PALACE &amp; ORACLE LEDGER</span>
+          <span class="mode-tab-desc">133k-DOF transmon (0.00005% Palace parity), 77k Au/SiC spiral, Mie UPML, Arkkio motor</span>
+        </button>
+      </nav>
+
+      <!-- ===================================================================
+           MODE 01 // ADJOINT RACE & SHAPE SCRUBBER
+           =================================================================== -->
+      <section id="mode-01" class="mode-panel active" role="tabpanel" aria-labelledby="tab-01">
+        <div class="panel">
+          <div class="scrubber-bar">
+            <div class="scrubber-top">
+              <div class="btn-group" role="group" aria-label="Capstone benchmark selector">
+                <button class="btn btn-cap active" id="cap-btn-patch" type="button">
+                  CAPSTONE A // 38-PARAM CONFORMAL PATCH (R = 100 mm)
+                </button>
+                <button class="btn btn-cap" id="cap-btn-motor" type="button">
+                  CAPSTONE B // NONLINEAR PM MOTOR TORQUE-RIPPLE (8 &amp; 18 PARAM)
+                </button>
+              </div>
+              <div class="panel-meta" id="cap-doi-link">
+                DOI: <a href="https://doi.org/10.5281/zenodo.21480891" target="_blank" rel="noreferrer">10.5281/zenodo.21480891</a> ·
+                <code>benchmarks/patch_antenna_conformal/</code>
+              </div>
+            </div>
+
+            <!-- CAPSTONE A VIEW -->
+            <div id="capstone-a-view">
+              <div class="panel-dark" style="margin-bottom:12px">
+                <div class="scrubber-top" style="margin-bottom:8px">
+                  <div class="btn-group">
+                    <button class="btn" id="patch-step-prev" type="button" title="Step back 5 solves (←)">◀ −5</button>
+                    <button class="btn btn-orange" id="patch-play-btn" type="button" title="Step replay (Space)">▶ REPLAY</button>
+                    <button class="btn" id="patch-step-next" type="button" title="Step forward 5 solves (→)">+5 ▶</button>
+                    <button class="btn" data-jump-solve="5" type="button">0005 START</button>
+                    <button class="btn active" data-jump-solve="35" type="button">0035 ADJOINT (−9.5 dB)</button>
+                    <button class="btn" data-jump-solve="65" type="button">0065 L1 OPT (−10.04 dB)</button>
+                    <button class="btn" data-jump-solve="385" type="button">0385 CMA-ES HIT</button>
+                  </div>
+                  <div class="btn-group">
+                    <button class="btn active" id="patch-range-400" type="button">BUDGET 0→400</button>
+                    <button class="btn" id="patch-range-1500" type="button">0→1500 (FD 1,365)</button>
+                  </div>
+                </div>
+                <div class="scrubber-slider-row">
+                  <span class="mono" style="font-size:12px;color:var(--fog-400);min-width:118px">EM SOLVE BUDGET</span>
+                  <input type="range" id="patch-solve-slider" min="0" max="400" step="5" value="35" aria-label="EM solve budget" />
+                  <span class="mono" id="patch-solve-readout" style="font-size:15px;font-weight:700;color:var(--neon-orange);min-width:108px;text-align:right">SOLVE 0035</span>
+                </div>
+              </div>
+
+              <div class="telemetry-grid">
+                <div class="tele-box">
+                  <div class="tele-label">EM SOLVE COUNTER (1 FREQ · 1 LU)</div>
+                  <div class="tele-val orange" id="tele-patch-solve">SOLVE 0035</div>
+                  <div class="tele-sub" id="tele-patch-iter">ITER 06 · 150,561 Nédélec edges</div>
+                </div>
+                <div class="tele-box">
+                  <div class="tele-label">ADJOINT L-BFGS WORST-OF-BAND |S₁₁|</div>
+                  <div class="tele-val cyan" id="tele-patch-adj-db">−9.65 dB</div>
+                  <div class="tele-sub" id="tele-patch-spec-status">SPEC MET ≤ −9.5 dB AT SOLVE 0035</div>
+                </div>
+                <div class="tele-box">
+                  <div class="tele-label">FASTEST CMA-ES / NEWUOA @ BUDGET</div>
+                  <div class="tele-val" id="tele-patch-gf-db">−5.02 dB</div>
+                  <div class="tele-sub">Needs 385 solves (11.0× solves · 8.3× wall)</div>
+                </div>
+                <div class="tele-box">
+                  <div class="tele-label">FINITE-DIFF L-BFGS @ BUDGET</div>
+                  <div class="tele-val" id="tele-patch-fd-db">−1.47 dB</div>
+                  <div class="tele-sub">Needs 1,365 solves (39.0× solves · 190/grad)</div>
+                </div>
+              </div>
+
+              <div class="tri-grid">
+                <!-- Panel 1: Copper Shape & 38 Adjoint Vectors -->
+                <div class="panel-dark">
+                  <div class="panel-header">
+                    <span class="panel-title">COPPER BOUNDARY &amp; ∂|S₁₁|/∂p<sub>k</sub></span>
+                    <div class="btn-group">
+                      <button class="btn active" id="geo-btn-a" type="button" title="Cold-start L1 optimization geometry">DESIGN A (L1)</button>
+                      <button class="btn" id="geo-btn-c" type="button" title="Space-mapped δ=57 MHz Palace-verified geometry">DESIGN C (PALACE)</button>
+                    </div>
+                  </div>
+                  <div class="canvas-wrap">
+                    <canvas id="canvas-patch-shape" width="420" height="330"></canvas>
+                  </div>
+                  <div class="mono" id="patch-shape-caption" style="font-size:11px;color:var(--fog-400);margin-top:8px">
+                    Chart (s, y) on R = 100 mm FR-4 cylinder (1.8 mm sagitta). Orange vectors: 38 adjoint sensitivities; cyan contour: morphed copper.
+                  </div>
+                </div>
+
+                <!-- Panel 2: |S11(f)| Band Plot -->
+                <div class="panel-dark">
+                  <div class="panel-header">
+                    <span class="panel-title">|S₁₁(f)| ISM BAND RESPONSE</span>
+                    <div class="btn-group">
+                      <button class="btn" id="palace-overlay-btn" type="button">PALACE p=3 OVERLAY</button>
+                    </div>
+                  </div>
+                  <div class="canvas-wrap">
+                    <canvas id="canvas-patch-s11" width="420" height="330"></canvas>
+                  </div>
+                  <div class="mono" id="patch-s11-caption" style="font-size:11px;color:var(--fog-400);margin-top:8px">
+                    ISM target 2.400–2.4835 GHz (5 band solves/eval). Unbent flat 2.4 GHz patch detunes down to 2.33 GHz on R = 100 mm cylinder.
+                  </div>
+                </div>
+
+                <!-- Panel 3: Optimizer Race & Scaling -->
+                <div class="panel-dark">
+                  <div class="panel-header">
+                    <span class="panel-title">OPTIMIZER RACE (38 PARAMS, c = 0)</span>
+                    <span class="panel-meta">X4 counting rule</span>
+                  </div>
+                  <div class="canvas-wrap">
+                    <canvas id="canvas-patch-race" width="440" height="225"></canvas>
+                  </div>
+                  <table class="data-table" style="margin-top:8px" aria-label="Parameter scaling to -9.5 dB">
+                    <thead>
+                      <tr>
+                        <th>Shape DOFs n</th>
+                        <th>Adjoint (−9.5 dB)</th>
+                        <th>Best Grad-Free</th>
+                        <th>Solve Ratio</th>
+                      </tr>
+                    </thead>
+                    <tbody id="patch-scaling-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="cost-callout mono">
+                <div>
+                  <span style="color:var(--neon-orange);font-weight:700">DEADPAN COST MATH //</span>
+                  38 exact shape derivatives = 1 forward sparse LU + 1 transpose back-solve
+                  (<span style="color:var(--neon-cyan)">1.32× forward cost</span>: 95.1 s vs 72.1 s across 5 frequencies on 150,561 edges).
+                </div>
+                <div style="color:var(--fog-400);font-size:11.5px">
+                  FD gate @ x₀: <code>rel_err = 1.95×10⁻¹¹</code> (steepest) · <code>4.52×10⁻⁶</code> @ x<sub>final</sub>
+                </div>
+              </div>
+
+              <div class="caveat-box">
+                <strong>BENCHMARK SCOPE &amp; CAVEATS (10.5281/zenodo.21480891)</strong>
+                <ul class="caveat-list" id="patch-caveats-list"></ul>
+              </div>
+            </div>
+
+            <!-- CAPSTONE B VIEW (NONLINEAR PM MOTOR) -->
+            <div id="capstone-b-view" style="display:none">
+              <div class="panel-dark" style="margin-bottom:12px">
+                <div class="scrubber-top" style="margin-bottom:8px">
+                  <div class="btn-group">
+                    <button class="btn active" id="motor-space-s18" type="button">S18 // 18 PARAMS (55 SPLINE CPs · T₉₉)</button>
+                    <button class="btn" id="motor-space-s8" type="button">S8 // 8 SCALAR PARAMS (T₉₀)</button>
+                  </div>
+                  <div class="btn-group" id="motor-start-btns">
+                    <button class="btn active" data-motor-start="theta0" type="button">START θ₀</button>
+                    <button class="btn" data-motor-start="lhs1" type="button">LHS 1</button>
+                    <button class="btn" data-motor-start="lhs2" type="button">LHS 2</button>
+                    <button class="btn" data-motor-start="lhs3" type="button">LHS 3</button>
+                    <button class="btn" data-motor-start="lhs4" type="button">LHS 4</button>
+                  </div>
+                </div>
+                <div class="scrubber-slider-row">
+                  <button class="btn btn-orange" id="motor-play-btn" type="button">▶ REPLAY</button>
+                  <span class="mono" style="font-size:12px;color:var(--fog-400);min-width:132px">SINGLE-CORE WALL</span>
+                  <input type="range" id="motor-wall-slider" min="0" max="120" step="1" value="32" aria-label="Single-core wall time units" />
+                  <span class="mono" id="motor-wall-readout" style="font-size:15px;font-weight:700;color:var(--neon-orange);min-width:105px;text-align:right">32.0 UNITS</span>
+                </div>
+              </div>
+
+              <div class="telemetry-grid">
+                <div class="tele-box">
+                  <div class="tele-label">GEOMETRIC-MEAN SPEEDUP (VS COBYQA)</div>
+                  <div class="tele-val orange" id="tele-motor-gm">7.79×</div>
+                  <div class="tele-sub" id="tele-motor-gm-sub">S18 T₉₉ (99% ripple obj drop · 4/4 pairs)</div>
+                </div>
+                <div class="tele-box">
+                  <div class="tele-label">ADJOINT SLSQP RIPPLE (F<sub>val</sub>+δF)/F₀</div>
+                  <div class="tele-val cyan" id="tele-motor-adj">0.0084</div>
+                  <div class="tele-sub" id="tele-motor-adj-sub">Wins all 45/45 uncensored pairs (5/50 censored)</div>
+                </div>
+                <div class="tele-box">
+                  <div class="tele-label">COBYQA (DERIVATIVE-FREE) @ BUDGET</div>
+                  <div class="tele-val" id="tele-motor-cobyqa">0.1420</div>
+                  <div class="tele-sub" id="tele-motor-cobyqa-sub">Unseen L2 validation mesh (order-93 coupling)</div>
+                </div>
+                <div class="tele-box">
+                  <div class="tele-label">GRADIENT SHARE OF TIME-TO-TARGET</div>
+                  <div class="tele-val orange">~5%</div>
+                  <div class="tele-sub">Cut from 45–77% under forward-diff SLSQP</div>
+                </div>
+              </div>
+
+              <div class="tri-grid">
+                <div class="panel-dark">
+                  <div class="panel-header">
+                    <span class="panel-title">60° NONLINEAR PM SECTOR &amp; 55 CPs</span>
+                    <span class="panel-meta">B<sub>max</sub> ≈ 2.83 T Newton FEM</span>
+                  </div>
+                  <div class="canvas-wrap">
+                    <canvas id="canvas-motor-geom" width="420" height="330"></canvas>
+                  </div>
+                  <div class="mono" style="font-size:11px;color:var(--fog-400);margin-top:8px">
+                    Top: 60° rotor/stator sector + 55 grouped spline CPs (CPR1–7, CPS1–3). Bottom: 20-angle loaded Arkkio torque T(θ) ripple collapse.
+                  </div>
+                </div>
+
+                <div class="panel-dark">
+                  <div class="panel-header">
+                    <span class="panel-title">VALIDATED RIPPLE DESCENT</span>
+                    <span class="panel-meta" id="motor-race-meta">S18 · Start θ₀</span>
+                  </div>
+                  <div class="canvas-wrap">
+                    <canvas id="canvas-motor-race" width="420" height="330"></canvas>
+                  </div>
+                  <div class="mono" style="font-size:11px;color:var(--fog-400);margin-top:8px">
+                    Every point is rescored on a finer validation mesh unseen by the optimizer, subject to full-load mean torque ≥ 1.444 N·m.
+                  </div>
+                </div>
+
+                <div class="panel-dark">
+                  <div class="panel-header">
+                    <span class="panel-title">ABLATION: WHERE WALL TIME GOES</span>
+                    <span class="panel-meta">Gradient × Optimizer factor</span>
+                  </div>
+                  <div class="canvas-wrap">
+                    <canvas id="canvas-motor-decomp" width="440" height="225"></canvas>
+                  </div>
+                  <table class="data-table" style="margin-top:8px" aria-label="Motor ablation factors">
+                    <thead>
+                      <tr>
+                        <th>Contrast</th>
+                        <th>S8 (T₉₀)</th>
+                        <th>S18 (T₉₉)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td>Total COBYQA / Adjoint SLSQP</td>
+                        <td style="color:var(--neon-cyan)">3.10× (5/5)</td>
+                        <td style="color:var(--neon-orange);font-weight:700">7.79× (4/5)</td>
+                      </tr>
+                      <tr>
+                        <td>Gradient factor (FD-warm / Adjoint)</td>
+                        <td>1.71×</td>
+                        <td>2.70× (5 starts)</td>
+                      </tr>
+                      <tr>
+                        <td>Gradient factor (FD-cold / Adjoint)</td>
+                        <td>2.47×</td>
+                        <td>4.11× (5 starts)</td>
+                      </tr>
+                      <tr>
+                        <td>Gradient runtime share (FD → Adj)</td>
+                        <td>45–63% → 5.3%</td>
+                        <td>61–77% → 4.6%</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="caveat-box">
+                <strong>BENCHMARK SCOPE &amp; CAVEATS (10.5281/zenodo.23580547 · RAW TRACES 10.5281/zenodo.23580550)</strong>
+                <ul class="caveat-list" id="motor-caveats-list"></ul>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           MODE 02 // LIVE TRANSMISSION-LINE ADJOINT SYNTHESIZER
+           =================================================================== -->
+      <section id="mode-02" class="mode-panel" role="tabpanel" aria-labelledby="tab-02">
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <span class="panel-title">LIVE 2D COUPLED TRANSMISSION-LINE DISCRETE-ADJOINT SYNTHESIZER</span>
+              <span class="panel-meta" style="margin-left:10px">Zero-install Float64 P1 FEM + Cholesky + Exact ∂K/∂p Contraction</span>
+            </div>
+            <div class="btn-group">
+              <button class="btn active" id="tline-topo-ms" type="button">COUPLED MICROSTRIP</button>
+              <button class="btn" id="tline-topo-gcpw" type="button">GROUNDED CPW (GCPW)</button>
+            </div>
+          </div>
+
+          <div class="duo-grid">
+            <!-- Left: 2D Field Cross-Section Canvas & Jacobian -->
+            <div style="display:flex;flex-direction:column;gap:12px">
+              <div class="panel-dark">
+                <div class="panel-header">
+                  <span class="panel-title">2D POTENTIAL φ(x,y) &amp; |E| CROSS-SECTION (DRAG TRACE OR SLIDERS)</span>
+                  <div class="btn-group">
+                    <button class="btn active" id="tline-mode-odd" type="button">ODD MODE (+V / −V)</button>
+                    <button class="btn" id="tline-mode-even" type="button">EVEN MODE (+V / +V)</button>
+                  </div>
+                </div>
+                <div class="canvas-wrap">
+                  <canvas id="canvas-tline-field" width="660" height="340" style="cursor:ew-resize"></canvas>
+                </div>
+                <div class="mono" id="tline-solver-stats" style="font-size:11px;color:var(--fog-400);margin-top:8px">
+                  Solving body-fitted P1 Laplace pencil...
+                </div>
+              </div>
+
+              <!-- Live Adjoint vs Central FD Verification Strip -->
+              <div class="panel-dark">
+                <div class="panel-header">
+                  <span class="panel-title">EXACT DISCRETE ADJOINT JACOBIAN &amp; LIVE ∇<sub>ADJOINT</sub> vs ∇<sub>FD</sub> VERIFICATION</span>
+                  <span class="pill pill-cyan" id="tline-fd-badge">PASS &lt; 1e-7</span>
+                </div>
+                <table class="data-table" aria-label="Adjoint Jacobian and Finite Difference check">
+                  <thead>
+                    <tr>
+                      <th>Param p<sub>k</sub></th>
+                      <th>∂Z<sub>diff</sub>/∂p<sub>k</sub> (Adj)</th>
+                      <th>∂Z<sub>diff</sub>/∂p<sub>k</sub> (FD)</th>
+                      <th>∂Z<sub>comm</sub>/∂p<sub>k</sub> (Adj)</th>
+                      <th>Rel Err |∇<sub>adj</sub>−∇<sub>FD</sub>|</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tline-jacobian-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Right: Inverse Target Controls, Convergence Ledger, and CLI Spec -->
+            <div style="display:flex;flex-direction:column;gap:12px">
+              <div class="panel-dark">
+                <div class="panel-header">
+                  <span class="panel-title">INVERSE TARGET &amp; GEOMETRY PARAMETERS</span>
+                  <div class="btn-group">
+                    <button class="btn" data-tline-preset="usb4" type="button">100 / 28 Ω</button>
+                    <button class="btn" data-tline-preset="pcie5" type="button">85 / 25 Ω</button>
+                    <button class="btn" data-tline-preset="tight" type="button">90 / 31 Ω</button>
+                  </div>
+                </div>
+
+                <div class="telemetry-grid" style="grid-template-columns:repeat(2,1fr);margin-bottom:10px">
+                  <div class="tele-box">
+                    <div class="tele-label">MEASURED Z<sub>diff</sub> (= 2 Z<sub>odd</sub>)</div>
+                    <div class="tele-val cyan" id="tline-read-zdiff">100.00 Ω</div>
+                    <div class="tele-sub" id="tline-read-epsodd">ε<sub>eff,odd</sub> = 2.68 · Δ = 0.00 Ω</div>
+                  </div>
+                  <div class="tele-box">
+                    <div class="tele-label">MEASURED Z<sub>comm</sub> (= ½ Z<sub>even</sub>)</div>
+                    <div class="tele-val cyan" id="tline-read-zcomm">28.00 Ω</div>
+                    <div class="tele-sub" id="tline-read-epseven">ε<sub>eff,even</sub> = 3.24 · Δ = 0.00 Ω</div>
+                  </div>
+                </div>
+
+                <div class="param-row">
+                  <label class="param-label" for="inp-target-zdiff" style="color:var(--neon-orange)">Target Z<sub>diff</sub> (Ω)</label>
+                  <input type="range" id="rng-target-zdiff" min="60" max="135" step="0.5" value="100.0" />
+                  <input type="number" class="param-num" id="inp-target-zdiff" min="60" max="135" step="0.5" value="100.0" />
+                </div>
+                <div class="param-row">
+                  <label class="param-label" for="inp-target-zcomm" style="color:var(--neon-orange)">Target Z<sub>comm</sub> (Ω)</label>
+                  <input type="range" id="rng-target-zcomm" min="18" max="44" step="0.5" value="28.0" />
+                  <input type="number" class="param-num" id="inp-target-zcomm" min="18" max="44" step="0.5" value="28.0" />
+                </div>
+
+                <div style="display:flex;gap:8px;margin:10px 0 12px">
+                  <button class="btn btn-orange" id="btn-converge-lbfgs" type="button" style="flex:1;padding:9px 12px;font-size:12.5px">
+                    [ CONVERGE L-BFGS-B ]
+                  </button>
+                  <button class="btn" id="btn-perturb-tline" type="button" title="Perturb (w, s) away from target">
+                    [ PERTURB w, s ]
+                  </button>
+                </div>
+
+                <hr style="border:0;border-top:1px solid var(--night-700);margin:10px 0" />
+
+                <div class="param-row">
+                  <label class="param-label" for="inp-w">Width w (µm)</label>
+                  <input type="range" id="rng-w" min="25" max="500" step="1" value="230" />
+                  <input type="number" class="param-num" id="inp-w" min="20" max="600" step="0.5" value="230.0" />
+                </div>
+                <div class="param-row">
+                  <label class="param-label" for="inp-s">Gap s (µm)</label>
+                  <input type="range" id="rng-s" min="25" max="550" step="1" value="280" />
+                  <input type="number" class="param-num" id="inp-s" min="20" max="650" step="0.5" value="280.0" />
+                </div>
+                <div class="param-row">
+                  <label class="param-label" for="inp-t">Copper t (µm)</label>
+                  <input type="range" id="rng-t" min="2" max="70" step="0.5" value="18" />
+                  <input type="number" class="param-num" id="inp-t" min="2" max="70" step="0.5" value="18.0" />
+                </div>
+                <div class="param-row">
+                  <label class="param-label" for="inp-h">Substrate h (µm)</label>
+                  <input type="range" id="rng-h" min="30" max="400" step="1" value="100" />
+                  <input type="number" class="param-num" id="inp-h" min="30" max="400" step="1" value="100.0" />
+                </div>
+                <div class="param-row" style="margin-bottom:0">
+                  <label class="param-label" for="inp-eps">Dielectric ε<sub>r</sub></label>
+                  <input type="range" id="rng-eps" min="2.0" max="11.9" step="0.05" value="4.2" />
+                  <input type="number" class="param-num" id="inp-eps" min="2.0" max="11.9" step="0.05" value="4.20" />
+                </div>
+              </div>
+
+              <!-- Hard-Cut L-BFGS-B Iteration Log -->
+              <div class="panel-dark">
+                <div class="panel-header">
+                  <span class="panel-title">HARD-CUT INVERSE CONVERGENCE TRACE</span>
+                  <span class="panel-meta" id="tline-conv-status">Ready · adjusts (w, s) on fixed stackup (t, h, ε<sub>r</sub>)</span>
+                </div>
+                <table class="data-table" aria-label="L-BFGS-B convergence steps">
+                  <thead>
+                    <tr>
+                      <th>Step</th>
+                      <th>w (µm)</th>
+                      <th>s (µm)</th>
+                      <th>Z<sub>diff</sub> (Ω)</th>
+                      <th>Z<sub>comm</sub> (Ω)</th>
+                      <th>‖∇L‖</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tline-history-tbody"></tbody>
+                </table>
+              </div>
+
+              <!-- Copyable geode CLI spec -->
+              <div class="panel-dark">
+                <div class="panel-header">
+                  <span class="panel-title">RUNNABLE <code>geode optimize</code> 3D FULL-WAVE CLI SPEC</span>
+                  <button class="btn" id="btn-copy-cli" type="button">[ COPY SPEC ]</button>
+                </div>
+                <pre class="cli-pre" id="tline-cli-spec"></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           MODE 03 // AWS PALACE & ORACLE LEDGER
+           =================================================================== -->
+      <section id="mode-03" class="mode-panel" role="tabpanel" aria-labelledby="tab-03">
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <span class="panel-title">COMMITTED VALIDATION TEARSHEETS &amp; PROVENANCE LEDGER</span>
+              <span class="panel-meta" style="margin-left:10px">Every number extracted by <code>site/build.py</code> from committed <code>benchmarks/*/results.toml</code></span>
+            </div>
+            <div class="btn-group" id="ledger-filter-btns">
+              <button class="btn active" data-ledger-filter="all" type="button">ALL (5)</button>
+              <button class="btn" data-ledger-filter="palace" type="button">AWS PALACE PARITY</button>
+              <button class="btn" data-ledger-filter="passives" type="button">RF / MMIC PASSIVES</button>
+              <button class="btn" data-ledger-filter="analytic" type="button">ANALYTIC &amp; CANONICAL</button>
+            </div>
+          </div>
+
+          <div class="ledger-grid" id="ledger-cards-container"></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="shell footer-inner">
+        <a href="https://2amlogic.com/" class="mono" style="color:var(--neon-orange);font-weight:700">2AM LOGIC</a>
+        <a href="https://github.com/2AMLogic/geode-fem" target="_blank" rel="noreferrer">2AMLogic/geode-fem</a>
+        <a href="https://doi.org/10.5281/zenodo.21480891" target="_blank" rel="noreferrer">Conformal Patch Paper</a>
+        <a href="https://doi.org/10.5281/zenodo.23580544" target="_blank" rel="noreferrer">Transmon Palace Paper</a>
+        <a href="https://doi.org/10.5281/zenodo.23580547" target="_blank" rel="noreferrer">PM Motor Adjoint Paper</a>
+        <a href="https://x.com/2amlogicinc" target="_blank" rel="noreferrer">@2amlogicinc</a>
+        <span class="footer-right">© 2026 Two AM Logic, Inc · MIT License · build __COMMIT_SHA__</span>
+      </div>
+    </footer>
+
+    <script type="module" src="/app.js?v=__APP_HASH__"></script>
+  </body>
+</html>
