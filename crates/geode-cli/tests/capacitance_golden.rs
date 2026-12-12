@@ -850,6 +850,94 @@ fn axisymmetric_triax_resolves_multi_region_materials_and_lines() {
 }
 
 #[test]
+fn axisymmetric_cli_rejects_multiple_physical_groups_in_either_order() {
+    let dir = Scratch::new("geode-capacitance-", "axi-multi-tag");
+    let msh = write_meridian_msh(
+        &[
+            [0.0, 0.0],
+            [0.5, 0.0],
+            [1.0, 0.0],
+            [0.0, 1.0],
+            [0.5, 1.0],
+            [1.0, 1.0],
+        ],
+        &[(
+            10,
+            "dielectric",
+            &[[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4]],
+        )],
+        &[
+            (1, "bottom", &[[0, 1], [1, 2]]),
+            (2, "top", &[[3, 4]]),
+            (3, "auxiliary", &[[4, 5]]),
+        ],
+    )
+    .replace(
+        "$PhysicalNames\n4\n",
+        "$PhysicalNames\n5\n2 11 \"domain\"\n",
+    )
+    .replace("3 0 0 0 1 1 0 1 3 0", "3 0 0 0 1 1 0 1 2 0");
+    let mesh_path = dir.join("cylinder.msh");
+    let spec = serde_json::json!({
+        "schema_version": 1,
+        "mesh": {
+            "path": mesh_path.to_str().unwrap(),
+            "length_unit_m": 1.0,
+            "geometry": "axisymmetric"
+        },
+        "materials": [{"physical_group": "dielectric", "eps_r": [4.0, 0.0]}],
+        "capacitance": {"terminals": ["top"], "ground": ["bottom"]}
+    });
+    std::fs::write(&mesh_path, &msh).unwrap();
+    let spec_path = dir.join("cylinder.json");
+    std::fs::write(&spec_path, serde_json::to_string(&spec).unwrap()).unwrap();
+    let report = run_ok("capacitance", &spec_path);
+    assert_eq!(report["capacitance"]["terminals"][0]["n_lines"], 2);
+    assert_oracle(
+        "unit cylinder",
+        &c_matrix(&report),
+        &[vec![4.0 * std::f64::consts::PI * EPS_0]],
+        1e-11,
+    );
+
+    // Change only the surface or only the outer half of the top electrode.
+    for (name, row, row_with_groups, entity) in [
+        (
+            "region-first",
+            "1 0 0 0 1 1 0 1 10 0",
+            "1 0 0 0 1 1 0 2 10 11 0",
+            "surface entity 1",
+        ),
+        (
+            "region-second",
+            "1 0 0 0 1 1 0 1 10 0",
+            "1 0 0 0 1 1 0 2 11 10 0",
+            "surface entity 1",
+        ),
+        (
+            "terminal-first",
+            "3 0 0 0 1 1 0 1 2 0",
+            "3 0 0 0 1 1 0 2 2 3 0",
+            "curve entity 3",
+        ),
+        (
+            "terminal-second",
+            "3 0 0 0 1 1 0 1 2 0",
+            "3 0 0 0 1 1 0 2 3 2 0",
+            "curve entity 3",
+        ),
+    ] {
+        std::fs::write(&mesh_path, msh.replace(row, row_with_groups)).unwrap();
+        let (code, msg) = cli_support::run_err_in(&dir, "capacitance", name, spec.clone());
+        assert_eq!(code, "mesh", "{name}: {msg}");
+        assert!(
+            msg.contains(entity) && msg.contains("multiple physical groups"),
+            "{name}: {msg}"
+        );
+    }
+}
+
+#[test]
 fn axisymmetric_cli_rejects_invalid_radii_and_unsupported_combinations() {
     let dir = Scratch::new("geode-capacitance-", "axi-errors");
 

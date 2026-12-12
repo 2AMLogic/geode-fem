@@ -205,6 +205,26 @@ pub fn tri_signed_area(mesh: &TriMesh, t: usize) -> f64 {
 /// [`MeshError`] from the underlying reader; or a node with |z| > 1e-12
 /// (not a planar mesh).
 pub fn read_tagged_tri_mesh(source: &[u8]) -> Result<TaggedTriMesh, MeshError> {
+    read_tagged_tri_mesh_impl(source, false)
+}
+
+/// Load a tagged Gmsh MSH 4.1 ASCII meridian mesh, with coordinates stored as
+/// `(r, z, 0)`. Each curve and surface may belong to at most one physical group.
+///
+/// # Errors
+///
+/// Returns the errors of [`read_tagged_tri_mesh`], or [`MeshError::Parse`] for
+/// multiple physical groups on an entity or invalid meridian geometry.
+pub fn read_axisymmetric_tri_mesh(source: &[u8]) -> Result<TaggedTriMesh, MeshError> {
+    let mesh = read_tagged_tri_mesh_impl(source, true)?;
+    mesh.validate_axisymmetric()?;
+    Ok(mesh)
+}
+
+fn read_tagged_tri_mesh_impl(
+    source: &[u8],
+    axisymmetric: bool,
+) -> Result<TaggedTriMesh, MeshError> {
     let text = std::str::from_utf8(source)
         .map_err(|e| MeshError::Parse(format!("mesh is not UTF-8: {e}")))?;
     let type_counts = msh_tags::element_type_counts(text)?;
@@ -217,6 +237,11 @@ pub fn read_tagged_tri_mesh(source: &[u8]) -> Result<TaggedTriMesh, MeshError> {
     if type_counts.get(&2).copied().unwrap_or(0) == 0 {
         return Err(MeshError::Parse("2-D mesh has no 3-node triangles".into()));
     }
+    let entity_phys = if axisymmetric {
+        msh_tags::parse_single_physical_tags_2d(text)?
+    } else {
+        msh_tags::parse_entities_physical_tags(text)?
+    };
     let tagged = read_tagged_tet_mesh(source)?;
     if !tagged.mesh.tets.is_empty() {
         return Err(MeshError::Parse(format!(
@@ -240,7 +265,6 @@ pub fn read_tagged_tri_mesh(source: &[u8]) -> Result<TaggedTriMesh, MeshError> {
         }
         nodes.push([p[0], p[1]]);
     }
-    let entity_phys = msh_tags::parse_entities_physical_tags(text)?;
     let (lines, line_physical_tags) =
         msh_tags::parse_line_elements_with_entity_tags(text, &entity_phys)?;
     let mut mesh = TriMesh {

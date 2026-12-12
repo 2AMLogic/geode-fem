@@ -37,7 +37,7 @@ use geode_core::mesh::periodic::{
 };
 use geode_core::mesh::{
     TaggedTetMesh, TaggedTriMesh, pec_interior_mask_from_triangles, read_tagged_tet_mesh,
-    read_tagged_tri_mesh,
+    tagged_tri::read_axisymmetric_tri_mesh,
 };
 use sha2::{Digest, Sha256};
 
@@ -1819,16 +1819,10 @@ fn load_axisymmetric_problem(
     mesh_sha256: String,
     bytes: &[u8],
 ) -> Result<Problem, CliError> {
-    let tagged_tri = read_tagged_tri_mesh(bytes).map_err(|err| CliError::Mesh {
+    let tagged_tri = read_axisymmetric_tri_mesh(bytes).map_err(|err| CliError::Mesh {
         path: mesh_path.clone(),
         err,
     })?;
-    tagged_tri
-        .validate_axisymmetric()
-        .map_err(|err| CliError::Mesh {
-            path: mesh_path.clone(),
-            err,
-        })?;
 
     // Resolve every named physical group (dim 2 = material regions,
     // dim 1 = boundary curves), collecting all misses in one error.
