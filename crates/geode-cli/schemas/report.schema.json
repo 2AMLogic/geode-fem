@@ -863,7 +863,7 @@
           "type": "string"
         },
         "element": {
-          "description": "Always `\"p1_tet\"` (nodal linear Lagrange on the tets).",
+          "description": "`\"p1_tet\"` for 3-D tetrahedral meshes or `\"p1_tri_axisymmetric\"` for\n2-D axisymmetric `(r, z)` meridian triangle meshes.",
           "type": "string"
         },
         "ground": {
@@ -1571,8 +1571,17 @@
       "type": "object"
     },
     "ConductorSummary": {
-      "description": "One conductor of a capacitance spec (terminal or ground surface).",
+      "description": "One conductor of a capacitance spec (terminal or ground boundary).",
       "properties": {
+        "n_lines": {
+          "description": "Tagged boundary line elements (additive in v1, issue #1975; present\nfor 2-D axisymmetric conductors, omitted for 3-D surface conductors).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "n_nodes": {
           "description": "Distinct mesh nodes pinned to this conductor's potential.",
           "format": "uint",
@@ -1580,7 +1589,7 @@
           "type": "integer"
         },
         "n_triangles": {
-          "description": "Tagged triangles.",
+          "description": "Tagged triangles (`0` for 2-D boundary curves).",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
@@ -5625,6 +5634,21 @@
       ],
       "type": "object"
     },
+    "MeshGeometry": {
+      "description": "Coordinate geometry of the input mesh (additive in v1, issue #1975).",
+      "oneOf": [
+        {
+          "const": "3d",
+          "description": "3-D tetrahedral mesh (`(x, y, z)` coordinates, dim-3 material regions,\ndim-2 boundary surfaces; default).",
+          "type": "string"
+        },
+        {
+          "const": "axisymmetric",
+          "description": "2-D axisymmetric meridian triangle mesh (`(r, z)` planar coordinates\nrevolved around `r = 0` with volume element `2π r dr dz`, dim-2\nmaterial regions, dim-1 boundary curves).",
+          "type": "string"
+        }
+      ]
+    },
     "MeshReport": {
       "description": "`geode mesh` report (`kind = \"mesh\"`, additive in report schema v1).",
       "properties": {
@@ -5733,13 +5757,17 @@
       "additionalProperties": false,
       "description": "Mesh file reference.",
       "properties": {
+        "geometry": {
+          "$ref": "#/$defs/MeshGeometry",
+          "description": "Coordinate geometry of the mesh (default `\"3d\"`). `\"axisymmetric\"`\ninterprets planar `(x, y)` coordinates as `(r, z)` with `r >= 0` and\nintegrates with `2π r dr dz`."
+        },
         "length_unit_m": {
           "description": "Metres per mesh length unit (e.g. `1e-6` for a micron mesh).",
           "format": "double",
           "type": "number"
         },
         "path": {
-          "description": "Path to a Gmsh MSH 4.1 ASCII tetrahedral mesh. Relative paths are\nresolved against the directory containing the spec file.",
+          "description": "Path to a Gmsh MSH 4.1 ASCII mesh (tetrahedral for `\"3d\"`, planar\ntriangular meridian mesh for `\"axisymmetric\"`). Relative paths are\nresolved against the directory containing the spec file.",
           "type": "string"
         }
       },
@@ -5759,6 +5787,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "geometry": {
+          "description": "Coordinate geometry when non-default (additive in v1, issue #1975;\n`\"axisymmetric\"` for a 2-D `(r, z)` meridian triangle mesh, omitted\nfor 3-D tet meshes).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "length_unit_m": {
           "description": "Metres per mesh length unit.",
           "format": "double",
@@ -5771,7 +5806,7 @@
           "type": "integer"
         },
         "n_edges": {
-          "description": "Nédélec edge-DOF count before PEC elimination.",
+          "description": "Edge count (Nédélec edge-DOF count before PEC elimination in 3-D;\ntriangle-edge count in 2-D).",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
@@ -5789,10 +5824,19 @@
           "type": "integer"
         },
         "n_tets": {
-          "description": "Tet count.",
+          "description": "Tet count (`0` for 2-D triangle meshes).",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
+        },
+        "n_triangles": {
+          "description": "Triangle count (additive in v1, issue #1975; present for 2-D triangle\nmeshes, omitted for 3-D tet meshes).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "path": {
           "description": "Mesh path actually read (spec-relative paths resolved).",
@@ -7435,7 +7479,7 @@
       "type": "object"
     },
     "RegionSummary": {
-      "description": "One volume region.",
+      "description": "One volume (3-D) or meridian surface (2-D axisymmetric) region.",
       "properties": {
         "dispersion": {
           "anyOf": [
@@ -7499,10 +7543,19 @@
           ]
         },
         "n_tets": {
-          "description": "Tets in the region.",
+          "description": "Tets in the region (`0` for 2-D triangle regions).",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
+        },
+        "n_triangles": {
+          "description": "Triangles in the region (additive in v1, issue #1975; present for 2-D\ntriangle regions, omitted for 3-D tet regions).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "physical_group": {
           "description": "Physical-group name (`<untagged>` for tag 0).",

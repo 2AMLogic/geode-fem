@@ -366,6 +366,7 @@ pub(super) fn resolve_materials(
                 name,
                 tag,
                 n_tets,
+                n_triangles: None,
                 eps_r,
                 mu_r: mu_by_tag.get(&tag).copied().unwrap_or(1.0),
                 source,
@@ -594,6 +595,7 @@ pub(super) fn build_periodic(
                 name: name.to_string(),
                 tag,
                 triangles,
+                lines: Vec::new(),
             })
         };
         let master = face(&spec.master, mt)?;

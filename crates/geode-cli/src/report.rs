@@ -70,11 +70,21 @@ pub struct MeshSummary {
     pub sha256: String,
     /// Metres per mesh length unit.
     pub length_unit_m: f64,
+    /// Coordinate geometry when non-default (additive in v1, issue #1975;
+    /// `"axisymmetric"` for a 2-D `(r, z)` meridian triangle mesh, omitted
+    /// for 3-D tet meshes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<&'static str>,
     /// Node count.
     pub n_nodes: usize,
-    /// Tet count.
+    /// Tet count (`0` for 2-D triangle meshes).
     pub n_tets: usize,
-    /// Nédélec edge-DOF count before PEC elimination.
+    /// Triangle count (additive in v1, issue #1975; present for 2-D triangle
+    /// meshes, omitted for 3-D tet meshes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub n_triangles: Option<usize>,
+    /// Edge count (Nédélec edge-DOF count before PEC elimination in 3-D;
+    /// triangle-edge count in 2-D).
     pub n_edges: usize,
     /// DOFs kept after PEC elimination (the linear-system size).
     pub n_interior: usize,
@@ -86,15 +96,19 @@ pub struct MeshSummary {
     pub n_dofs: usize,
 }
 
-/// One volume region.
+/// One volume (3-D) or meridian surface (2-D axisymmetric) region.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct RegionSummary {
     /// Physical-group name (`<untagged>` for tag 0).
     pub physical_group: String,
     /// Physical tag.
     pub tag: i32,
-    /// Tets in the region.
+    /// Tets in the region (`0` for 2-D triangle regions).
     pub n_tets: usize,
+    /// Triangles in the region (additive in v1, issue #1975; present for 2-D
+    /// triangle regions, omitted for 3-D tet regions).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub n_triangles: Option<usize>,
     /// Applied relative permittivity.
     pub eps_r: Complex,
     /// `"spec"`, `"default_vacuum"` or (issue #757) `"dispersion"` — for
@@ -897,15 +911,19 @@ pub struct AdaptiveMeshCheck {
     pub initial_points_per_wavelength: f64,
 }
 
-/// One conductor of a capacitance spec (terminal or ground surface).
+/// One conductor of a capacitance spec (terminal or ground boundary).
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ConductorSummary {
     /// Physical-group name.
     pub physical_group: String,
     /// Physical tag.
     pub tag: i32,
-    /// Tagged triangles.
+    /// Tagged triangles (`0` for 2-D boundary curves).
     pub n_triangles: usize,
+    /// Tagged boundary line elements (additive in v1, issue #1975; present
+    /// for 2-D axisymmetric conductors, omitted for 3-D surface conductors).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub n_lines: Option<usize>,
     /// Distinct mesh nodes pinned to this conductor's potential.
     pub n_nodes: usize,
 }
@@ -922,7 +940,8 @@ pub struct CapacitanceSettingsSummary {
     /// (1 V) every other terminal and every ground surface is held at
     /// 0 V. There is no floating (charge-neutral) conductor model.
     pub conductor_model: &'static str,
-    /// Always `"p1_tet"` (nodal linear Lagrange on the tets).
+    /// `"p1_tet"` for 3-D tetrahedral meshes or `"p1_tri_axisymmetric"` for
+    /// 2-D axisymmetric `(r, z)` meridian triangle meshes.
     pub element: &'static str,
     /// Scalar DOFs before Dirichlet elimination (= mesh nodes).
     pub n_dof: usize,

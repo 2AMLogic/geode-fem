@@ -93,6 +93,15 @@ pub(super) fn validate_capacitance(spec: &ProblemSpec) -> Result<(), CliError> {
         )));
     }
     // Diagonal ε (issue #760): ∇·(ε∇φ) with a real SPD tensor.
+    if spec.mesh.geometry == MeshGeometry::Axisymmetric
+        && let Some(m) = spec.materials.iter().find(|m| m.eps_r_diag.is_some())
+    {
+        return Err(invalid(format!(
+            "materials[{}].eps_r_diag is not supported with mesh.geometry = \"axisymmetric\"; \
+             use scalar `eps_r` on a meridian triangle mesh",
+            m.physical_group
+        )));
+    }
     if let Some(m) = spec.materials.iter().find(|m| {
         m.eps_r_diag.is_some_and(|d| {
             d.components()
@@ -109,10 +118,10 @@ pub(super) fn validate_capacitance(spec: &ProblemSpec) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Bind the capacitance terminals / ground to their tagged triangles and
-/// node sets. Conductors that share a mesh node are electrically shorted
-/// and rejected (the solve would silently give the shared nodes one of
-/// the two potentials).
+/// Bind the capacitance terminals / ground to their tagged boundary elements
+/// (dim-2 triangles in 3-D, dim-1 lines in 2-D axisymmetric) and node sets.
+/// Conductors that share a mesh node are electrically shorted and rejected
+/// (the solve would silently give the shared nodes one of the two potentials).
 pub(super) fn resolve_capacitance(
     c: &crate::spec::CapacitanceSpec,
     terminal_tags: &[i32],
@@ -121,9 +130,7 @@ pub(super) fn resolve_capacitance(
 ) -> Result<CapacitanceTarget, CliError> {
     let conductor = |name: &str, tag: i32, role: &str| -> Result<Conductor, CliError> {
         let surface = surface(name, tag, role)?;
-        let mut nodes: Vec<u32> = surface.triangles.iter().flatten().copied().collect();
-        nodes.sort_unstable();
-        nodes.dedup();
+        let nodes = surface.distinct_nodes();
         Ok(Conductor { surface, nodes })
     };
     let terminals = c

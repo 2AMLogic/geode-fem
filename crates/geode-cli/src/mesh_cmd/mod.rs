@@ -719,6 +719,7 @@ fn bare_spec(mesh_path: PathBuf, length_unit_m: f64, materials: Vec<MaterialSpec
         mesh: MeshSpec {
             path: mesh_path,
             length_unit_m,
+            geometry: crate::spec::MeshGeometry::ThreeD,
         },
         materials,
         boundary_conditions: BoundaryConditionsSpec::default(),

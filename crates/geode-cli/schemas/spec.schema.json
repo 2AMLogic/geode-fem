@@ -1292,17 +1292,36 @@
       ],
       "type": "object"
     },
+    "MeshGeometry": {
+      "description": "Coordinate geometry of the input mesh (additive in v1, issue #1975).",
+      "oneOf": [
+        {
+          "const": "3d",
+          "description": "3-D tetrahedral mesh (`(x, y, z)` coordinates, dim-3 material regions,\ndim-2 boundary surfaces; default).",
+          "type": "string"
+        },
+        {
+          "const": "axisymmetric",
+          "description": "2-D axisymmetric meridian triangle mesh (`(r, z)` planar coordinates\nrevolved around `r = 0` with volume element `2π r dr dz`, dim-2\nmaterial regions, dim-1 boundary curves).",
+          "type": "string"
+        }
+      ]
+    },
     "MeshSpec": {
       "additionalProperties": false,
       "description": "Mesh file reference.",
       "properties": {
+        "geometry": {
+          "$ref": "#/$defs/MeshGeometry",
+          "description": "Coordinate geometry of the mesh (default `\"3d\"`). `\"axisymmetric\"`\ninterprets planar `(x, y)` coordinates as `(r, z)` with `r >= 0` and\nintegrates with `2π r dr dz`."
+        },
         "length_unit_m": {
           "description": "Metres per mesh length unit (e.g. `1e-6` for a micron mesh).",
           "format": "double",
           "type": "number"
         },
         "path": {
-          "description": "Path to a Gmsh MSH 4.1 ASCII tetrahedral mesh. Relative paths are\nresolved against the directory containing the spec file.",
+          "description": "Path to a Gmsh MSH 4.1 ASCII mesh (tetrahedral for `\"3d\"`, planar\ntriangular meridian mesh for `\"axisymmetric\"`). Relative paths are\nresolved against the directory containing the spec file.",
           "type": "string"
         }
       },

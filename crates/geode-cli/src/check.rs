@@ -248,15 +248,19 @@ pub fn inductance_settings_summary(p: &Problem) -> Option<InductanceSettingsSumm
 /// (`None` unless a capacitance spec).
 pub fn capacitance_settings_summary(p: &Problem) -> Option<CapacitanceSettingsSummary> {
     let c = p.capacitance.as_ref()?;
-    let n_dof = p.tagged.mesh.n_nodes();
+    let n_dof = p.n_mesh_nodes();
     Some(CapacitanceSettingsSummary {
         terminals: conductor_summaries(&c.terminals),
         ground: conductor_summaries(&c.ground),
         conductor_model: "non_driven_grounded",
-        element: "p1_tet",
+        element: if p.is_axisymmetric() {
+            "p1_tri_axisymmetric"
+        } else {
+            "p1_tet"
+        },
         n_dof,
         n_free_dof: n_dof - c.n_pinned(),
-        // Two P1 nodes couple iff they share a tet, i.e. a tet edge.
+        // Two P1 nodes couple iff they share an element edge.
         nnz_k: n_dof + 2 * p.edges.len(),
         n_solves: c.terminals.len(),
     })
@@ -570,12 +574,14 @@ pub fn conductor_summaries(list: &[problem::Conductor]) -> Vec<ConductorSummary>
             physical_group: k.surface.name.clone(),
             tag: k.surface.tag,
             n_triangles: k.surface.triangles.len(),
+            n_lines: (!k.surface.lines.is_empty()).then_some(k.surface.lines.len()),
             n_nodes: k.nodes.len(),
         })
         .collect()
 }
 
-/// Volume regions with applied permittivities.
+/// Volume (3-D) or meridian surface (2-D axisymmetric) regions with applied
+/// permittivities.
 pub fn region_summaries(p: &Problem) -> Vec<RegionSummary> {
     p.regions
         .iter()
@@ -583,6 +589,7 @@ pub fn region_summaries(p: &Problem) -> Vec<RegionSummary> {
             physical_group: r.name.clone(),
             tag: r.tag,
             n_tets: r.n_tets,
+            n_triangles: r.n_triangles,
             eps_r: [r.eps_r.re, r.eps_r.im],
             eps_r_source: match r.source {
                 MaterialSource::Spec => "spec",
@@ -774,12 +781,23 @@ pub fn extract_settings_summary(p: &Problem) -> Option<ExtractSettingsSummary> {
 
 /// Mesh summary with DOF counts.
 pub fn mesh_summary(p: &Problem) -> MeshSummary {
+    let (n_nodes, n_tets, n_triangles, geometry) = match &p.tagged_tri {
+        Some(tri) => (
+            tri.mesh.n_nodes(),
+            0,
+            Some(tri.mesh.n_tris()),
+            Some(p.spec.mesh.geometry.name()),
+        ),
+        None => (p.tagged.mesh.n_nodes(), p.tagged.mesh.n_tets(), None, None),
+    };
     MeshSummary {
         path: p.mesh_path.display().to_string(),
         sha256: p.mesh_sha256.clone(),
         length_unit_m: p.length_unit_m(),
-        n_nodes: p.tagged.mesh.n_nodes(),
-        n_tets: p.tagged.mesh.n_tets(),
+        geometry,
+        n_nodes,
+        n_tets,
+        n_triangles,
         n_edges: p.edges.len(),
         n_interior: p.n_interior(),
         element_order: p.spec.element_order.as_u8(),
