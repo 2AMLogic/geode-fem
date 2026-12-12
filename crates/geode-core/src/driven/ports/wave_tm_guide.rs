@@ -59,7 +59,10 @@
 //! (volume-integrated) is at least 0.4 (issue #1041). Both tables are in
 //! `benchmarks/tm_guard_955/`. They were regenerated on the release build
 //! by issue #1916, which supersedes the numbers of the 4.15.2 development
-//! build (`4.15.2-git`).
+//! build (`4.15.2-git`). `tm_guard_p2_measurement_table` also includes
+//! representative circular (`reference/gmsh/guide_cyl.geo`) and
+//! single-ridge (`reference/gmsh/guide_ridge.geo`) Gmsh rows (issue #891);
+//! other non-rectangular sections are outside the measured set.
 //!
 //! - **The cutoff used directly is unsafe.** As `0.98·min(k_TM,h, k_face)`
 //!   (the margin of option 1) it is at or above the reference on 206 of the

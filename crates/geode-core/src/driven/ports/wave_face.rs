@@ -1811,9 +1811,13 @@ pub const TM_GUARD_LONG_GUIDE_KH: f64 = 2.5;
 ///   nothing proved says one number serves both; the 815-row p=2 table
 ///   reaches 70 % of it on the 812 rows where the guard holds, and 219 %
 ///   of it on the three where it does not (issue #1916);
-/// - **any section that is not convex or not rectangular** (a ridge, a
-///   coax). It is outside both the assumptions and the measurement, at
-///   p=2 as at p=1, and nothing detects it;
+/// - **any section outside the measured set** (for example, a coax or
+///   multi-ridge section). `tm_guard_p2_measurement_table` measures
+///   rectangular boxes plus representative circular
+///   (`reference/gmsh/guide_cyl.geo`) and single-ridge
+///   (`reference/gmsh/guide_ridge.geo`) Gmsh guides (issue #891); any other
+///   non-convex or non-rectangular section is outside both the assumptions
+///   and the measurement, at p=2 as at p=1, and nothing detects it;
 /// - **any guide longer than the reach** ([`tm_guard_axial_reach`],
 ///   `3·λ_c`). The validation boxes are all shorter than the reach, and on
 ///   longer coarse guides the guard **fails** (below). A box inside the
@@ -1822,11 +1826,12 @@ pub const TM_GUARD_LONG_GUIDE_KH: f64 = 2.5;
 ///
 /// `tm_guard_p2_measurement_table` (`tests/wave_port_p2.rs`) is the
 /// validation at p=2. It takes the 3-D p=2 box's lowest TM-like resonance
-/// as the cutoff, on structured, stepped and Gmsh guides and on scans of
-/// the box depth (815 rows, rectangular boxes only, at most 4.4 deep:
-/// **boxes shorter than the reach only**, which is about 5.0 to 5.7 on
-/// these guides), and requires the guard below it on every row but three
-/// known breaches (below). At Gmsh 4.15.2, the release build, the guard is
+/// as the cutoff, on structured, stepped and Gmsh guides (rectangular
+/// boxes, plus representative circular and single-ridge guides, issue
+/// #891) and on scans of the box depth (815 rectangular rows at most 4.4
+/// deep plus 11 circular/single-ridge rows: **guides shorter than the
+/// reach only**, which is about 5.0 to 5.7 on these guides), and requires
+/// the guard below it on every row but three known breaches (below). At Gmsh 4.15.2, the release build, the guard is
 /// below the cutoff on 812 rows; the tightest of them has 4.45 points to
 /// spare (at the base margin), and the worst `undershoot ÷ (k_c·h_n)²`
 /// among them is 0.0176, 70 % of the constant. The rows reach `k_c·h_n` =
@@ -2139,7 +2144,11 @@ impl TmCutoffEstimate {
     /// coarse guides shorter than the guard's reach and up to 76 % below it
     /// on guides longer than the reach, with the guard above it on those
     /// rows ([`tm_guard_margin`], "Long guides: where the guard fails";
-    /// issue #1916).
+    /// issue #1916). The p=2 validation table measures rectangular, circular
+    /// (`reference/gmsh/guide_cyl.geo`), and single-ridge
+    /// (`reference/gmsh/guide_ridge.geo`) guides shorter than the reach
+    /// (issue #891); other non-rectangular sections are outside the
+    /// measured set.
     ///
     /// This is a note, not an enforcement: nothing in this crate rejects a
     /// p=2 frequency on this guard ([`tm_guard_margin`], "An interim bound,
