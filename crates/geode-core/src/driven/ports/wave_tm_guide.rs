@@ -57,16 +57,15 @@
 //!
 //! The reference is the box's lowest p=2 mode whose **exact** `E_z` share
 //! (volume-integrated) is at least 0.4 (issue #1041). Both tables are in
-//! `benchmarks/tm_guard_955/`. They were regenerated on the release build
-//! by issue #1916, which supersedes the numbers of the 4.15.2 development
-//! build (`4.15.2-git`). `tm_guard_p2_measurement_table` also includes
-//! representative circular (`reference/gmsh/guide_cyl.geo`) and
-//! single-ridge (`reference/gmsh/guide_ridge.geo`) Gmsh rows (issue #891);
-//! other non-rectangular sections are outside the measured set.
+//! `benchmarks/tm_guard_955/`. Issue #1916 regenerated the rectangular
+//! guides with the Gmsh 4.15.2 release, superseding the 4.15.2 development
+//! build results. The 815-row results below refer to that rectangular run. Issue #891 expanded the measurement table to
+//! 826 rows with five circular (`reference/gmsh/guide_cyl.geo`) and six
+//! single-ridge (`reference/gmsh/guide_ridge.geo`) fixtures.
 //!
 //! - **The cutoff used directly is unsafe.** As `0.98·min(k_TM,h, k_face)`
 //!   (the margin of option 1) it is at or above the reference on 206 of the
-//!   815 rows of `tm_guard_p2_measurement_table` (worst 23.21 % above,
+//!   815 rectangular measurement rows (worst 23.21 % above,
 //!   `gmsh 3×1×4.25`, `lc` 0.9), and on 173 of the 216 long guides of
 //!   `tm_guard_p2_long_guide_table` (26 modes within reach, 109 straddling
 //!   the cut, 38 beyond it). The reference modes it misses on the 815-row
@@ -134,7 +133,7 @@
 //! # The guide-section diagnostic (option 1)
 //!
 //! [`PortFaceProjection::guide_section_tm_diagnostic`] measures what the
-//! 815-row table measures instead of bounding it. It takes the guide
+//! measurement table uses as its reference. It takes the guide
 //! section ([`PortFaceProjection::guide_section`]), closes it with PEC on
 //! its whole boundary, solves the p=2 cavity problem
 //! ([`guide_section_tm_cutoff`]) and keeps the lowest mode whose sampled
@@ -162,11 +161,11 @@
 //! itself creates the failure, and the depth test does not detect it.
 //!
 //! **Measured** (`tests/wave_port_p2.rs`, Gmsh 4.15.2,
-//! `benchmarks/tm_guard_955/measurement_table.toml`). The 815 rows of
-//! `tm_guard_p2_measurement_table` are all boxes shorter than the reach,
-//! so all eligible. There the estimate is below the box's lowest p=2
-//! TM-like mode (exact `E_z` share at least 0.4, issue #1041) on every
-//! row: tightest 2.00 points, median margin below the face 3.91 % against
+//! `benchmarks/tm_guard_955/measurement_table.toml`). All 815 rectangular
+//! guides are shorter than the reach and eligible. On those rows, the
+//! estimate is below the box's lowest p=2 TM-like mode (exact `E_z` share
+//! at least 0.4, issue #1041) on every row. The tightest margin is 2.00
+//! points and the median margin below the face is 3.91 % against
 //! 21.34 % for the interim guard (the estimate on the 718 rows where it is
 //! computed, the interim guard on the 97 depth-sensitive rows). Where the
 //! depths agree it recovers band the interim law gives up: on the `2 × 1`
@@ -757,8 +756,8 @@ fn section_mesh(mesh: &TetMesh, tets: &[usize]) -> TetMesh {
 ///
 /// It is not derived. It absorbs what the computation leaves: the
 /// eigensolve tolerance and the cut, whose effect on the measured value is
-/// what the two-depth test bounds. On the 815-row table the tightest row
-/// sits 2.00 points below the box's TM-like mode, and that margin is all
+/// what the two-depth test bounds. The tightest of the original 815
+/// rectangular rows sits 2.00 points below the box's TM-like mode. That margin is all
 /// of it (the section is the box there, and the estimate is `0.98` times
 /// its mode). It is **not** a safety bound: the cut of a longer guide
 /// moves the section's mode by far more than 2 % (module docs, "What it

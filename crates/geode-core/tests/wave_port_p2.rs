@@ -2203,7 +2203,7 @@ fn gmsh_guide_ridge(
 /// pinned, not skipped: a new breach, or a fixed one, fails the test with
 /// the diff.
 #[test]
-#[ignore = "heavy: 288 p=2 box rows, 815 with gmsh, each with the #955 section solves and the guide-section diagnostic (491 and 547 s in two release runs, structured-only, on a loaded linux host, serial, the eigensolves capped at 2 threads); cargo test --release --test wave_port_p2 -- --ignored tm_guard_p2_measurement_table --nocapture"]
+#[ignore = "heavy: 288 p=2 box rows, 826 with gmsh, each with the #955 section solves and the guide-section diagnostic (491 and 547 s in two release runs, structured-only, on a loaded linux host, serial, the eigensolves capped at 2 threads); cargo test --release --test wave_port_p2 -- --ignored tm_guard_p2_measurement_table --nocapture"]
 fn tm_guard_p2_measurement_table() {
     use geode_core::driven::ports::TM_GUARD_AXIAL_COEFF;
     let mut table = GuardTable {
@@ -2834,7 +2834,7 @@ fn tm_guard_p2_measurement_table() {
              tm_guard_p2_measurement_table --nocapture",
             "Issue #955 option 3: the share-free TM cutoff k_TM,h^2 = min |curl u|^2 / |u.n|^2 \
              over the discretely divergence-free p=2 fields of the PEC-closed guide section \
-             (depths reach and 2/3 reach), per row of tm_guard_p2_measurement_table (815 \
+             (depths reach and 2/3 reach), per row of tm_guard_p2_measurement_table (826 \
              rows with gmsh), against the interim law and option 1 (reproduced). Classifier \
              (issue #1041): ref_k is the box's lowest p=2 mode with exact (volume-integrated) \
              E_z share >= 0.4; ref_k_sampled_classifier is the lowest with five-point sampled \
