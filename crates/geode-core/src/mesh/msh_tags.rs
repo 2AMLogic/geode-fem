@@ -54,6 +54,7 @@ pub(super) fn parse_entities_physical_tags(
 
 /// The axisymmetric mesh reader requires at most one physical group per
 /// curve or surface because material and line assignments use one tag.
+#[cfg(feature = "tensor")]
 pub(super) fn parse_single_physical_tags_2d(
     text: &str,
 ) -> Result<BTreeMap<(i32, i32), i32>, MeshError> {
