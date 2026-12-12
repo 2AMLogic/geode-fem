@@ -2741,8 +2741,8 @@ fn tm_guard_p2_measurement_table() {
     // one, the reproduction's value bit for bit, and the estimate below
     // the reference on every computed row. Structured rows only (CI): 270
     // computed and 18 depth-sensitive, every computed estimate above the
-    // interim guard on the 50 band rows. With Gmsh 4.15.2 the committed
-    // table has 718 and 97.
+    // interim guard on the 50 band rows. The full Gmsh 4.15.2 table
+    // has 723 computed and 103 depth-sensitive rows.
     let d = &t.section;
     assert!(d.mismatches.is_empty(), "{:?}", d.mismatches);
     assert!(d.computed.misses.is_empty(), "{:?}", d.computed.misses);
@@ -2768,7 +2768,8 @@ fn tm_guard_p2_measurement_table() {
         assert_eq!(d.computed.band, [50, 50, 0, 0], "{:?}", d.computed.band);
     } else {
         // A computed estimate is never at or below the interim guard on
-        // the band rows: those are the reproduction's 110 rows above it on Gmsh 4.15.2 release.
+        // the band rows: those are the reproduction's 112 rows above it
+        // on the Gmsh 4.15.2 release.
         assert_eq!(d.computed.band[1], t.opt1.band[1]);
         assert_eq!(d.computed.band[2..], [0, 0], "{:?}", d.computed.band);
     }
