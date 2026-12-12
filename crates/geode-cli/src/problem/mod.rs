@@ -1940,6 +1940,14 @@ fn load_axisymmetric_problem(
                 lines.len()
             )));
         }
+        if lines.iter().any(|line| {
+            line.iter()
+                .all(|&node| tagged_tri.mesh.nodes[node as usize][0] == 0.0)
+        }) {
+            return Err(invalid(format!(
+                "{role} boundary `{name}` contains a line on the symmetry axis with zero revolved area"
+            )));
+        }
         Ok(Surface {
             name: name.to_string(),
             tag,

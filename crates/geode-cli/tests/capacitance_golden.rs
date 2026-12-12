@@ -938,6 +938,42 @@ fn axisymmetric_cli_rejects_multiple_physical_groups_in_either_order() {
 }
 
 #[test]
+fn axisymmetric_cli_rejects_conductor_edges_on_the_symmetry_axis() {
+    let dir = Scratch::new("geode-capacitance-", "axi-conductor-area");
+    let mesh_path = dir.join("cylinder.msh");
+    // The upper axis segment is disjoint from the bottom plate, so these
+    // cases cannot be rejected by the shorted-conductor check.
+    for (case, edges, terminal, ground, role) in [
+        (
+            "plate-and-axis",
+            &[[4, 5], [2, 4]][..],
+            "upper",
+            "bottom",
+            "terminal",
+        ),
+        ("axis-only", &[[2, 4]][..], "bottom", "upper", "ground"),
+    ] {
+        let msh = write_meridian_msh(
+            &[[0., 0.], [1., 0.], [0., 0.5], [1., 0.5], [0., 1.], [1., 1.]],
+            &[(10, "vacuum", &[[0, 1, 3], [0, 3, 2], [2, 3, 5], [2, 5, 4]])],
+            &[(1, "bottom", &[[0, 1]]), (2, "upper", edges)],
+        );
+        std::fs::write(&mesh_path, msh).unwrap();
+        let spec = serde_json::json!({
+            "schema_version": 1,
+            "mesh": {"path": mesh_path, "length_unit_m": 1.0, "geometry": "axisymmetric"},
+            "capacitance": {"terminals": [terminal], "ground": [ground]}
+        });
+        let (code, msg) = cli_support::run_err_in(&dir, "capacitance", case, spec);
+        assert_eq!(code, "invalid_spec", "{case}: {msg}");
+        assert!(
+            msg.contains(&format!("{role} boundary `upper`")) && msg.contains("zero revolved area"),
+            "{case}: {msg}"
+        );
+    }
+}
+
+#[test]
 fn axisymmetric_cli_rejects_invalid_radii_and_unsupported_combinations() {
     let dir = Scratch::new("geode-capacitance-", "axi-errors");
 
