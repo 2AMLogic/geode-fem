@@ -553,7 +553,7 @@ mod axisymmetric {
         // Mesh: a = 1 mm, b = 1.6 mm, c = 2.5 mm, L = 1 mm, 16 + 16 radial x 4
         // axial divisions. Time step dt = tau / 500, backward Euler. Samples at
         // the junction r = b: t = 0+ (capacitive divider), t = tau and the late
-        // time t = 10 tau (DC limit).
+        // time t = 10 tau (near the DC limit).
         let x = coax(1e-10, 3e-10);
         let (t1, t2) = (x.c[0] / x.g[0], x.c[1] / x.g[1]);
         assert!(
@@ -562,10 +562,12 @@ mod axisymmetric {
         );
         let (_, v_init, v_inf, tau) = coax_reference(&x, 0.0);
         assert!(V0 != 0.0 && (v_init - v_inf).abs() > 0.1 * V0);
-        // The late sample stands in for the DC limit well inside the tolerance.
-        assert!((v_init - v_inf).abs() * (-(AXI_LATE_TAU as f64)).exp() < 0.1 * AXI_REL_TOL * V0);
-
         let dt = tau / AXI_STEPS_PER_TAU as f64;
+        let n_late = AXI_LATE_TAU * AXI_STEPS_PER_TAU;
+        let v_late = coax_reference(&x, dt * n_late as f64).0;
+        // Require the late reference to be within a tenth of the test tolerance of DC.
+        assert!((v_late - v_inf).abs() / v_inf.abs() < 0.1 * AXI_REL_TOL);
+
         let sys = assemble_eqs_axisymmetric(
             &x.m,
             &x.eps,
@@ -577,17 +579,10 @@ mod axisymmetric {
         .unwrap();
         let junction = nodes_at_r(&x.m, B_M);
         assert_eq!(junction.len(), AXI_NZ + 1);
-        let samples = [
-            (0, v_init),
-            (
-                AXI_STEPS_PER_TAU,
-                coax_reference(&x, dt * AXI_STEPS_PER_TAU as f64).0,
-            ),
-            (AXI_LATE_TAU * AXI_STEPS_PER_TAU, v_inf),
-        ];
-        for (n_steps, want) in samples {
+        for n_steps in [0, AXI_STEPS_PER_TAU, n_late] {
             let h = sys.run_axisymmetric(&x.m, &step, n_steps, &[]).unwrap();
             let t = h.steps.last().unwrap().t;
+            let want = coax_reference(&x, t).0;
             // Worst junction node: the uniform-diagonal mesh is not mirror
             // symmetric in z, so the discrete solution carries an O(h²)
             // z-variation on top of the radial Maxwell-Wagner relaxation.
@@ -599,7 +594,7 @@ mod axisymmetric {
                 });
             let err = junction
                 .iter()
-                .map(|&k| (h.phi_final[k as usize] - want).abs() / V0)
+                .map(|&k| (h.phi_final[k as usize] - want).abs() / want.abs())
                 .fold(0.0, f64::max);
             println!(
                 "axisymmetric coax t = {t:e} s: phi_b in [{best}, {worst}] V vs {want} (rel err              {err:e})"
