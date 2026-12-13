@@ -387,3 +387,43 @@ fn meridian_coax_reports_revolved_current_and_resistance_in_si() {
             .contains("dim 1")
     );
 }
+
+#[test]
+fn meridian_open_circuit_omits_resistance_in_both_terminal_orders() {
+    let dir = Scratch::new("geode-", "conduction-open");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/conduction_annulus.msh");
+    let text = std::fs::read_to_string(&src).unwrap();
+    // Drop triangles 9 and 10 (one full radial strip) so the annulus is cut.
+    let cut = text
+        .replace("3 18 1 18\n", "3 16 1 18\n")
+        .replace("2 1 2 16\n", "2 1 2 14\n")
+        .replace("9 4 5 14\n10 4 14 13\n", "");
+    assert_ne!(cut, text);
+    let mesh = dir.join("cut.msh");
+    std::fs::write(&mesh, cut).unwrap();
+    for terminals in [["inner", "outer"], ["outer", "inner"]] {
+        let spec = json!({
+            "schema_version": 1,
+            "mesh": {"path": mesh, "geometry": "axisymmetric", "length_unit_m": UNIT_M},
+            "materials": [{"physical_group": "annulus", "conductivity_s_m": 2.0}],
+            "conduction": {"terminals": terminals}
+        });
+        let r = run(&dir, "cut", &spec).unwrap();
+        assert_eq!(r["mesh"]["n_triangles"], 14);
+        assert!(
+            r.get("resistance_ohm").is_none_or(|v| v.is_null()),
+            "{terminals:?}: {}",
+            r["resistance_ohm"]
+        );
+    }
+    // A connected but very resistive path keeps a finite resistance.
+    let spec = json!({
+        "schema_version": 1,
+        "mesh": {"path": src, "geometry": "axisymmetric", "length_unit_m": UNIT_M},
+        "materials": [{"physical_group": "annulus", "conductivity_s_m": 1e-12}],
+        "conduction": {"terminals": ["inner", "outer"]}
+    });
+    let r = run(&dir, "resistive", &spec).unwrap();
+    let analytic = 2.0_f64.ln() / (std::f64::consts::TAU * 1e-12 * 3.0 * UNIT_M);
+    assert!(rel(r["resistance_ohm"].as_f64().unwrap(), analytic) < 1e-3);
+}

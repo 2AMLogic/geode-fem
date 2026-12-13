@@ -219,7 +219,13 @@ pub fn run(
         regions: region_summaries(&p),
         conduction: settings,
         terminals: gm.names.clone(),
-        resistance_ohm: (terminals.len() == 2 && g_siemens[0][0] > 0.0)
+        // Report a resistance only when a conducting path links the two
+        // terminals. With no path the transfer conductance is zero while the
+        // diagonal can hold a roundoff-level positive residue whose
+        // reciprocal is a meaningless finite "resistance".
+        resistance_ohm: (terminals.len() == 2
+            && g_siemens[0][0] > 0.0
+            && -0.5 * (g_siemens[0][1] + g_siemens[1][0]) > 1e-9 * g_siemens[0][0])
             .then(|| g_siemens[0][0].recip())
             .filter(|r| r.is_finite()),
         g_siemens,
