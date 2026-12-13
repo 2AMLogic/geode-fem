@@ -422,7 +422,7 @@ fn error_paths() {
 
 #[cfg(feature = "tensor")]
 mod axisymmetric {
-    use super::{E0, EqsOptions, EqsRegion, EqsTerminal, V0, assemble_eqs, bar};
+    use super::{E0, EqsOptions, EqsRegion, EqsTerminal, V0, assemble_eqs, bar, case, step, terms};
     use geode_core::analytic::waveguide::TriMesh;
     use geode_core::assembly::eqs_transient::assemble_eqs_axisymmetric;
 
