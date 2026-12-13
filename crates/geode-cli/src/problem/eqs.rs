@@ -99,9 +99,11 @@ fn validate_waveform(terminal: &str, w: &WaveformSpec) -> Result<(), CliError> {
     Ok(())
 }
 
-/// The one period of the terminals' `pulse_train` waveforms, `None` when
-/// no terminal has one. Several must agree: the driver runs one period.
-fn pulse_train_period(e: &EqsSpec) -> Result<Option<f64>, CliError> {
+/// Validate the drives for a limit-cycle run and return their common period.
+fn pulse_train_period(e: &EqsSpec, t: &EqsTransientSpec) -> Result<Option<f64>, CliError> {
+    if t.pulse_train.is_none() {
+        return Ok(None);
+    }
     let mut first: Option<(&str, f64)> = None;
     for term in &e.terminals {
         if let Some(WaveformSpec::PulseTrain { period, .. }) = &term.waveform {
@@ -118,7 +120,23 @@ fn pulse_train_period(e: &EqsSpec) -> Result<Option<f64>, CliError> {
             }
         }
     }
-    Ok(first.map(|(_, p)| p))
+    let (_, period) = first.ok_or_else(needs_pulse_train_waveform)?;
+    for term in &e.terminals {
+        let periodic = match &term.waveform {
+            Some(WaveformSpec::PulseTrain { .. }) => true,
+            Some(WaveformSpec::Step { t0, v }) => *t0 == 0.0 || *v == 0.0,
+            Some(WaveformSpec::Pulse { v, .. }) => *v == 0.0,
+            Some(WaveformSpec::Pl { points }) => points.windows(2).all(|p| p[0][1] == p[1][1]),
+            None => false,
+        };
+        if !periodic {
+            return Err(invalid(format!(
+                "eqs.terminals[{}]: a periodic run requires a pulse train or a constant bias",
+                term.name
+            )));
+        }
+    }
+    Ok(Some(period))
 }
 
 /// The rejection of a `transient.pulse_train` block without a
@@ -145,7 +163,7 @@ fn steps_per_period(t: &EqsTransientSpec, period: f64) -> Option<usize> {
 /// puts every cycle end on a time level, and the sample set, tolerance and
 /// cycle limit are usable.
 fn validate_pulse_train(
-    e: &EqsSpec,
+    period: f64,
     t: &EqsTransientSpec,
     p: &EqsPulseTrainSpec,
 ) -> Result<(), CliError> {
@@ -156,10 +174,6 @@ fn validate_pulse_train(
              after `max_cycles`"
         )));
     }
-    let period = match pulse_train_period(e)? {
-        Some(period) => period,
-        None => return Err(needs_pulse_train_waveform()),
-    };
     if p.samples.is_empty() {
         return Err(invalid(format!(
             "{at}.samples must name at least one boundary group whose free nodes are sampled"
@@ -242,11 +256,7 @@ pub(super) fn validate_eqs(spec: &ProblemSpec) -> Result<(), CliError> {
                     }
                 }
             }
-            let period = match (pulse_train_period(e)?, t.pulse_train.is_some()) {
-                (Some(period), _) => Some(period),
-                (None, true) => return Err(needs_pulse_train_waveform()),
-                (None, false) => None,
-            };
+            let period = pulse_train_period(e, t)?;
             if let Some(t_end) = t.t_end {
                 if !(t_end.is_finite() && t_end > 0.0) {
                     return Err(invalid(format!(
@@ -320,8 +330,8 @@ pub(super) fn validate_eqs(spec: &ProblemSpec) -> Result<(), CliError> {
                     t.theta
                 )));
             }
-            if let Some(p) = &t.pulse_train {
-                validate_pulse_train(e, t, p)?;
+            if let (Some(p), Some(period)) = (&t.pulse_train, period) {
+                validate_pulse_train(period, t, p)?;
             }
         }
         (None, Some(f)) => {
@@ -471,9 +481,9 @@ pub(super) fn resolve_eqs(
         }
     }
     let waveforms = e.terminals.iter().map(|t| t.waveform.clone()).collect();
-    let period = pulse_train_period(e)?;
     let mode = match (&e.transient, &e.frequencies) {
         (Some(t), _) => {
+            let period = pulse_train_period(e, t)?;
             let span = match (t.t_end, period) {
                 (Some(t_end), _) => t_end,
                 (None, Some(period)) => period,

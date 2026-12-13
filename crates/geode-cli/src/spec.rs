@@ -1087,7 +1087,7 @@ fn pulse_value(t: f64, delay: f64, rise: f64, width: f64, fall: f64, v: f64) -> 
 
 impl WaveformSpec {
     /// Value (V) at time `t` (s).
-    pub fn eval(&self, t: f64) -> f64 {
+    pub fn eval(&self, t: f64, dt: f64) -> f64 {
         match self {
             WaveformSpec::Step { t0, v } => {
                 if t >= *t0 {
@@ -1110,7 +1110,26 @@ impl WaveformSpec {
                 width,
                 fall,
                 v,
-            } => pulse_value(t.rem_euclid(*period), *delay, *rise, *width, *fall, *v),
+            } => {
+                // Reduce whole periods in step indices so a rounded timestamp
+                // just below k * period still samples the start of the cycle.
+                let steps = period / dt;
+                let n = steps.round();
+                let phase =
+                    if n >= 1.0 && n.is_finite() && (steps - n).abs() <= 2.0 * f64::EPSILON * n {
+                        (t / dt).round().rem_euclid(n) * dt
+                    } else {
+                        let phase = t.rem_euclid(*period);
+                        // Even an off-grid period can land on a later time level.
+                        let roundoff = 2.0 * f64::EPSILON * t;
+                        if roundoff < 0.5 * period.min(dt) && period - phase <= roundoff {
+                            0.0
+                        } else {
+                            phase
+                        }
+                    };
+                pulse_value(phase, *delay, *rise, *width, *fall, *v)
+            }
             WaveformSpec::Pl { points } => {
                 let first = points[0];
                 let last = points[points.len() - 1];

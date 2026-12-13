@@ -1368,11 +1368,11 @@ fn pulse_train_waveform_alone_keeps_the_single_run() {
         msh::coaxial_meridian_msh(AX_A, AX_B, AX_C, AX_LEN, 2, 2, 2),
     )
     .unwrap();
-    let period = 2.0e-3;
+    let period = 0.1;
     let p = Pulse {
         delay: 0.0,
         rise: 0.0,
-        width: 0.4 * period,
+        width: 0.025,
         fall: 0.0,
         v: V0,
     };
@@ -1384,25 +1384,33 @@ fn pulse_train_waveform_alone_keeps_the_single_run() {
             json!({
                 "terminals": [
                     {"name": "outer", "waveform": wave},
-                    {"name": "inner", "waveform": {"kind": "step", "t0": 0.0, "v": 0.0}},
+                    {"name": "inner", "waveform": p.waveform(2.0 * period)},
                 ],
-                "transient": {"n_steps": 20, "t_end": 2.0 * period},
+                "transient": {"dt": 0.01, "t_end": 1.0},
             }),
         )
     };
-    let train = run(&dir, "eqs", "train", &drive(&p.waveform(period))).expect("solve");
+    let spec = drive(&p.waveform(period));
+    run(&dir, "check", "two-periods", &spec).expect("check");
+    let train = run(&dir, "eqs", "train", &spec).expect("solve");
     let tr = &train["transient"];
     assert!(tr.get("pulse_train").is_none(), "{tr}");
     let steps = tr["steps"].as_array().unwrap();
-    assert_eq!(steps.len(), 21);
+    assert_eq!(steps.len(), 101);
     assert_eq!(steps[0]["t_s"], 0.0);
-    // Two periods of ten steps (dt = 0.1 T): on over [0, 0.4 T] inclusive
-    // of both edges, off until the next rising edge at the period boundary.
-    let v = |k: usize| steps[k]["v"][0].as_f64().unwrap();
-    assert_eq!(
-        (v(0), v(3), v(6), v(9), v(10), v(16), v(20)),
-        (V0, V0, 0.0, 0.0, V0, 0.0, V0)
-    );
+    for (k, s) in steps.iter().enumerate() {
+        for (terminal, cycle_steps) in [10, 20].into_iter().enumerate() {
+            let expected = if k % cycle_steps < 3 { V0 } else { 0.0 };
+            assert_eq!(s["v"][terminal], expected, "step {k}, terminal {terminal}");
+        }
+    }
+    // A 7.5-step period puts every second rising edge on the grid.
+    let fractional = run(&dir, "eqs", "fractional", &drive(&p.waveform(0.075))).expect("solve");
+    let steps = &fractional["transient"]["steps"];
+    for k in (15..=100).step_by(15) {
+        assert_eq!(steps[k - 1]["v"][0], 0.0);
+        assert_eq!(steps[k]["v"][0], V0);
+    }
     let step = run(
         &dir,
         "eqs",
@@ -1511,6 +1519,17 @@ fn pulse_train_specs_are_rejected_at_check_time() {
         "period must be finite and > 0",
     );
     bad(
+        "delayed_companion",
+        eqs(
+            json!([
+                {"name": "outer", "waveform": wave(period, 0.0, 0.0, 4e-4, 0.0)},
+                {"name": "inner", "waveform": {"kind": "step", "t0": 0.5 * period, "v": 2.0}},
+            ]),
+            json!({"n_steps": 50, "pulse_train": block(json!({}))}),
+        ),
+        "a periodic run requires a pulse train or a constant bias",
+    );
+    bad(
         "periods_differ",
         eqs(
             json!([
@@ -1598,6 +1617,9 @@ fn pulse_train_specs_are_rejected_at_check_time() {
     );
     let check = run(&dir, "check", "ok", &spec).expect("check");
     assert_eq!(check["analysis"], "eqs");
+    let mut biased = spec;
+    biased["eqs"]["terminals"][1]["waveform"]["v"] = json!(2.0);
+    run(&dir, "check", "constant-bias", &biased).expect("constant bias is periodic");
 }
 
 #[test]

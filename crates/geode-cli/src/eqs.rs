@@ -165,7 +165,7 @@ pub fn run(spec_path: &Path, provenance: Provenance) -> Result<EqsReport, CliErr
                 .iter()
                 .map(|w| w.as_ref().expect("transient terminals have waveforms"))
                 .collect();
-            let drive = |t: f64| -> Vec<f64> { waveforms.iter().map(|w| w.eval(t)).collect() };
+            let drive = |t: f64| -> Vec<f64> { waveforms.iter().map(|w| w.eval(t, *dt)).collect() };
             let regions: Vec<EqsRegion> = target
                 .regions
                 .iter()

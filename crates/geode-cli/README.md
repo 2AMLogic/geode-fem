@@ -1264,7 +1264,9 @@ boundary groups is compared with the previous cycle's at the same phase,
 edge that falls on `k T`). The run stops when that change is within `tol_v`
 (volts) or after `max_cycles` cycles, so `t_end` is not given; `period`
 must be an integer multiple of `dt` (`n_steps` then counts per period), and
-a sample group is neither a terminal nor a floating conductor. The report
+a sample group is neither a terminal nor a floating conductor. All driven
+terminals in a limit-cycle run must share the pulse period or hold a constant
+voltage. In a single run to `t_end`, each train uses its own period. The report
 adds `transient.pulse_train`: `status` (`"converged"` or `"cycle_limit"`),
 `cycles`, the per-cycle `cycle_max_change_v`, and `interface_phi_v`, the
 rows `φ_i(kT)` for `k = 0..=cycles`. `transient.steps` then holds the last
