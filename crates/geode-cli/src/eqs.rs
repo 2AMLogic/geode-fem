@@ -16,6 +16,11 @@
 //! curves. The admittance mode stays on the 3-D tetrahedral path (rejected
 //! at validation for an axisymmetric mesh).
 //!
+//! An opt-in periodic pulse-train driver (`transient.pulse_train`, issue
+//! #1978) steps a `pulse_train` waveform cycle by cycle, keeps the state
+//! across periods and reports whether the sampled interface potential has
+//! reached a periodic limit cycle (`transient.pulse_train` in the report).
+//!
 //! Units: the library integrates in mesh units with `ε` in F/m and `σ` in
 //! S/m, so `C` and `K` — hence every current, `G`, `C` and `Y` — carry one
 //! factor of the mesh length unit `L` (multiplied back in here); on the
@@ -28,16 +33,17 @@ use std::path::Path;
 use std::time::Instant;
 
 use geode_core::assembly::eqs_transient::{
-    EqsFloating, EqsOptions, EqsRegion, EqsTerminal, assemble_eqs, assemble_eqs_axisymmetric,
-    eqs_admittance,
+    EqsCycle, EqsFloating, EqsHistory, EqsOptions, EqsPeriodicHistory, EqsPeriodicOptions,
+    EqsRegion, EqsStep, EqsTerminal, assemble_eqs, assemble_eqs_axisymmetric, eqs_admittance,
 };
 
 use crate::check::{conductor_summaries, mesh_summary, region_summaries};
 use crate::error::{CliError, scaled_matrix};
+use crate::problem::EqsPulseTrainTarget;
 use crate::problem::{self, EqsMode};
 use crate::report::{
-    EqsAdmittanceReport, EqsReport, EqsSettingsSummary, EqsSolverStats, EqsStepReport,
-    EqsTransientReport, Provenance,
+    EqsAdmittanceReport, EqsPulseTrainReport, EqsReport, EqsSettingsSummary, EqsSolverStats,
+    EqsStepReport, EqsTransientReport, Provenance,
 };
 use crate::spec::Analysis;
 
@@ -64,6 +70,53 @@ fn midpoint_disp(t: &[f64], v: &[Vec<f64>], i: &[Vec<f64>], terminal: usize) -> 
             vm * i[k][terminal] * (t[k] - t[k - 1])
         })
         .sum()
+}
+
+/// The cycle data of a periodic run that the report carries.
+struct Cycles {
+    sample_phi_0: Vec<f64>,
+    cycles: Vec<EqsCycle>,
+    converged: bool,
+}
+
+/// Split a periodic history into its step records, region names and cycle
+/// data.
+fn cycles_of(h: EqsPeriodicHistory) -> (Vec<EqsStep>, Vec<String>, Option<Cycles>) {
+    let EqsPeriodicHistory {
+        steps,
+        region_names,
+        sample_phi_0,
+        cycles,
+        converged,
+        ..
+    } = h;
+    (
+        steps,
+        region_names,
+        Some(Cycles {
+            sample_phi_0,
+            cycles,
+            converged,
+        }),
+    )
+}
+
+/// One time level of the core history in SI units.
+fn step_report(s: &EqsStep, scale: f64) -> EqsStepReport {
+    EqsStepReport {
+        t_s: s.t,
+        v: s.v.clone(),
+        floating_phi_v: s.floating_phi.clone(),
+        i_cond_a: s.i_cond.iter().map(|x| x * scale).collect(),
+        i_disp_a: s.i_disp.iter().map(|x| x * scale).collect(),
+        floating_current_a: s.floating_current.iter().map(|x| x * scale).collect(),
+        region_e_v_m: s
+            .region_e
+            .iter()
+            .map(|e| [e[0] / scale, e[1] / scale, e[2] / scale])
+            .collect(),
+        charge_residual: s.charge_residual,
+    }
 }
 
 /// Load, solve and report.
@@ -97,7 +150,12 @@ pub fn run(spec_path: &Path, provenance: Provenance) -> Result<EqsReport, CliErr
 
     let t0 = Instant::now();
     let (transient, admittance, method) = match &target.mode {
-        EqsMode::Transient { dt, n_steps, theta } => {
+        EqsMode::Transient {
+            dt,
+            n_steps,
+            theta,
+            pulse_train,
+        } => {
             let opts = EqsOptions {
                 dt: *dt,
                 theta: *theta,
@@ -117,7 +175,16 @@ pub fn run(spec_path: &Path, provenance: Provenance) -> Result<EqsReport, CliErr
                     tets: r.tets.clone(),
                 })
                 .collect();
-            let hist = match &p.tagged_tri {
+            // A single run, or the periodic driver (issue #1978): the same
+            // waveform stepped cycle by cycle without resetting the state.
+            let periodic = |pt: &EqsPulseTrainTarget| EqsPeriodicOptions {
+                steps_per_period: pt.steps_per_period,
+                sample_nodes: pt.sample_nodes.clone(),
+                tol: pt.tol_v,
+                max_cycles: pt.max_cycles,
+            };
+            let single = |h: EqsHistory| (h.steps, h.region_names, None);
+            let (steps, region_names, cycles) = match &p.tagged_tri {
                 None => {
                     let sys = assemble_eqs(
                         mesh,
@@ -127,7 +194,12 @@ pub fn run(spec_path: &Path, provenance: Provenance) -> Result<EqsReport, CliErr
                         &floating,
                         opts,
                     )?;
-                    sys.run(mesh, &drive, *n_steps, &regions)?
+                    match pulse_train {
+                        None => single(sys.run(mesh, &drive, *n_steps, &regions)?),
+                        Some(pt) => {
+                            cycles_of(sys.run_periodic(mesh, &drive, periodic(pt), &regions)?)
+                        }
+                    }
                 }
                 Some(tri) => {
                     let sys = assemble_eqs_axisymmetric(
@@ -138,27 +210,20 @@ pub fn run(spec_path: &Path, provenance: Provenance) -> Result<EqsReport, CliErr
                         &floating,
                         opts,
                     )?;
-                    sys.run_axisymmetric(&tri.mesh, &drive, *n_steps, &regions)?
+                    match pulse_train {
+                        None => {
+                            single(sys.run_axisymmetric(&tri.mesh, &drive, *n_steps, &regions)?)
+                        }
+                        Some(pt) => cycles_of(sys.run_periodic_axisymmetric(
+                            &tri.mesh,
+                            &drive,
+                            periodic(pt),
+                            &regions,
+                        )?),
+                    }
                 }
             };
-            let steps: Vec<EqsStepReport> = hist
-                .steps
-                .iter()
-                .map(|s| EqsStepReport {
-                    t_s: s.t,
-                    v: s.v.clone(),
-                    floating_phi_v: s.floating_phi.clone(),
-                    i_cond_a: s.i_cond.iter().map(|x| x * scale).collect(),
-                    i_disp_a: s.i_disp.iter().map(|x| x * scale).collect(),
-                    floating_current_a: s.floating_current.iter().map(|x| x * scale).collect(),
-                    region_e_v_m: s
-                        .region_e
-                        .iter()
-                        .map(|e| [e[0] / scale, e[1] / scale, e[2] / scale])
-                        .collect(),
-                    charge_residual: s.charge_residual,
-                })
-                .collect();
+            let steps: Vec<EqsStepReport> = steps.iter().map(|s| step_report(s, scale)).collect();
             let finite = |x: &f64| x.is_finite();
             for (k, s) in steps.iter().enumerate() {
                 let ok = s.i_cond_a.iter().all(finite)
@@ -176,16 +241,47 @@ pub fn run(spec_path: &Path, provenance: Provenance) -> Result<EqsReport, CliErr
             let ic: Vec<Vec<f64>> = steps.iter().map(|s| s.i_cond_a.clone()).collect();
             let id: Vec<Vec<f64>> = steps.iter().map(|s| s.i_disp_a.clone()).collect();
             let nt = terminals.len();
-            let report = EqsTransientReport {
+            let steps_done = match &cycles {
+                Some(c) => {
+                    c.cycles.len()
+                        * pulse_train
+                            .as_ref()
+                            .expect("a periodic run has a pulse-train target")
+                            .steps_per_period
+                }
+                None => *n_steps,
+            };
+            let mut report = EqsTransientReport {
                 dt_s: *dt,
-                n_steps: *n_steps,
+                n_steps: steps_done,
                 theta: *theta,
-                regions: hist.region_names.clone(),
+                regions: region_names,
                 delivered_energy_cond_j: (0..nt).map(|i| trapezoid(&t, &v, &ic, i)).collect(),
                 delivered_energy_disp_j: (0..nt).map(|i| midpoint_disp(&t, &v, &id, i)).collect(),
                 energy_quadrature: "cond:trapezoid,disp:midpoint",
                 steps,
+                pulse_train: None,
             };
+            if let (Some(pt), Some(c)) = (pulse_train.as_ref(), cycles) {
+                report.pulse_train = Some(EqsPulseTrainReport {
+                    period_s: pt.period,
+                    steps_per_period: pt.steps_per_period,
+                    samples: pt.samples.iter().map(|s| s.name.clone()).collect(),
+                    n_sample_nodes: pt.sample_nodes.len(),
+                    tol_v: pt.tol_v,
+                    max_cycles: pt.max_cycles,
+                    status: if c.converged {
+                        "converged"
+                    } else {
+                        "cycle_limit"
+                    },
+                    cycles: c.cycles.len(),
+                    cycle_max_change_v: c.cycles.iter().map(|c| c.max_change).collect(),
+                    interface_phi_v: std::iter::once(c.sample_phi_0)
+                        .chain(c.cycles.iter().map(|c| c.sample_phi.clone()))
+                        .collect(),
+                });
+            }
             (Some(report), None, "theta_method")
         }
         EqsMode::Frequencies(freqs) => {

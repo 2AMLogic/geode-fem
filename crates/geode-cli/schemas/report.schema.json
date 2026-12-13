@@ -2811,6 +2811,118 @@
       ],
       "type": "object"
     },
+    "EqsPulseTrainReport": {
+      "description": "Periodic pulse-train result of `geode eqs` (`transient.pulse_train`,\nissue #1978): the drive stepped cycle by cycle without resetting the\nstate, until the sampled interface potential stopped changing from one\ncycle to the next or the cycle limit was reached.",
+      "properties": {
+        "cycle_max_change_v": {
+          "description": "Per-cycle maximum absolute change of the sampled potential at\nmatching phase (V): entry `k` is `max_i |phi_i((k+1)T) − phi_i(kT)|`\nover the sample nodes.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "cycles": {
+          "description": "Cycles run (`<= max_cycles`; `transient.n_steps / steps_per_period`).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "interface_phi_v": {
+          "description": "Sampled interface potential (V) at `t = k T` for `k = 0..=cycles`:\nrow `k`, column `i`, is `phi_i(kT)` in sample-node order (ascending\nnode index). Sampled on the right-hand side of a voltage edge that\nfalls on `k T`, i.e. after its capacitive jump.",
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "max_cycles": {
+          "description": "Cycle limit that was given.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "n_sample_nodes": {
+          "description": "Number of sample nodes (the length of each `interface_phi_v` row).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "period_s": {
+          "description": "Repetition period `T` (s).",
+          "format": "double",
+          "type": "number"
+        },
+        "samples": {
+          "description": "Sampled boundary groups, in spec order; their free nodes are the\nsample nodes.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "status": {
+          "description": "`\"converged\"`: the last cycle's change is within `tol_v`. Or\n`\"cycle_limit\"`: `max_cycles` were run with the last change still\nabove `tol_v`.",
+          "type": "string"
+        },
+        "steps_per_period": {
+          "description": "Time steps per period (`period_s / dt_s`).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tol_v": {
+          "description": "Convergence tolerance (V) on `cycle_max_change_v`.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "period_s",
+        "steps_per_period",
+        "samples",
+        "n_sample_nodes",
+        "tol_v",
+        "max_cycles",
+        "status",
+        "cycles",
+        "cycle_max_change_v",
+        "interface_phi_v"
+      ],
+      "type": "object"
+    },
+    "EqsPulseTrainSpec": {
+      "additionalProperties": false,
+      "description": "Periodic pulse-train driver of an `eqs` transient (issue #1978).\n\nThe state is kept across periods and, at every cycle end `t = k T`, the\npotential of the sampled interface nodes is compared with the previous\ncycle's at the same phase. The report tells a converged limit cycle\n(`\"converged\"`, per-cycle change within `tol_v`) from a run that\nexhausted `max_cycles` first (`\"cycle_limit\"`).",
+      "properties": {
+        "max_cycles": {
+          "description": "Cycle limit (`>= 1`): the run stops after this many periods.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "samples": {
+          "description": "Interface sample nodes: dimension-2 physical groups (dimension-1\nboundary curves on an axisymmetric meridian mesh) whose free nodes\nare sampled, distinct, at least one, and none a terminal or floating\nconductor.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tol_v": {
+          "description": "Convergence tolerance (V, finite, `>= 0`) on the per-cycle maximum\nabsolute change of the sampled potential.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "samples",
+        "tol_v",
+        "max_cycles"
+      ],
+      "type": "object"
+    },
     "EqsReport": {
       "description": "`geode eqs` report (`kind = \"eqs\"`, additive in v1). Exactly one of\n`transient` and `admittance` is present, matching `eqs.mode`.",
       "properties": {
@@ -3172,14 +3284,25 @@
           "type": "number"
         },
         "energy_quadrature": {
-          "description": "Quadrature of the two energies. The conduction energy is the\ntrapezoid of `V I_cond` over the reported steps; the displacement\nenergy is the midpoint form, the mean of the step-end voltages times\neach step's displacement charge increment, so a closed lossless\npulse nets to round-off even with discontinuous edges. The impulsive\ndisplacement current at `t = 0` is zero, so a step at `t = 0`\nexcludes its initial charging pulse.",
+          "description": "Quadrature of the two energies. The conduction energy is the\ntrapezoid of `V I_cond` over the reported steps; the displacement\nenergy is the midpoint form, the mean of the step-end voltages times\neach step's displacement charge increment, so a closed lossless\npulse nets to round-off even with discontinuous edges. The impulsive\ndisplacement current at `t = 0` is zero, so a step at `t = 0`\nexcludes its initial charging pulse. With `pulse_train` the energies\nare those of the reported (last) cycle.",
           "type": "string"
         },
         "n_steps": {
-          "description": "Number of steps (`steps` has one more entry, `t = 0` first).",
+          "description": "Steps taken. `steps` has one more entry, `t = 0` first; with\n`pulse_train` it holds the last cycle instead, from `t = (cycles − 1)\nT`.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
+        },
+        "pulse_train": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EqsPulseTrainReport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Periodic pulse-train driver (present when the spec has\n`transient.pulse_train`)."
         },
         "regions": {
           "description": "Region names for `region_e_v_m` (the `materials[]` volume groups).",
@@ -3215,7 +3338,7 @@
     },
     "EqsTransientSpec": {
       "additionalProperties": false,
-      "description": "θ-method time stepping of an `eqs` transient.",
+      "description": "θ-method time stepping of an `eqs` transient: either a single run to\n`t_end`, or — with [`EqsTransientSpec::pulse_train`] — a periodic\npulse-train run that ends at convergence or at the cycle limit.",
       "properties": {
         "dt": {
           "description": "Time step (s, `> 0`). Give exactly one of `dt` and `n_steps`.",
@@ -3226,7 +3349,7 @@
           ]
         },
         "n_steps": {
-          "description": "Number of steps (`>= 1`); `dt = t_end / n_steps`.",
+          "description": "Number of steps (`>= 1`); `dt = t_end / n_steps`, or the steps per\nperiod with `pulse_train` (`dt = period / n_steps`).",
           "format": "uint",
           "minimum": 0,
           "type": [
@@ -3234,10 +3357,24 @@
             "null"
           ]
         },
+        "pulse_train": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EqsPulseTrainSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Opt-in periodic pulse-train driver (issue #1978). Needs a\n`pulse_train` waveform on a terminal; its `period` is the driver's\nperiod and must be an integer multiple of `dt`."
+        },
         "t_end": {
-          "description": "End time (s, `> 0`).",
+          "description": "End time (s, `> 0`). Required without `pulse_train` and not allowed\nwith it: a pulse-train run ends when the per-cycle change is within\n`tol_v`, or after `max_cycles`.",
           "format": "double",
-          "type": "number"
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "theta": {
           "default": 1.0,
@@ -3247,7 +3384,6 @@
         }
       },
       "required": [
-        "t_end",
         "theta"
       ],
       "type": "object"
@@ -9914,6 +10050,56 @@
           },
           "required": [
             "kind",
+            "delay",
+            "rise",
+            "width",
+            "fall",
+            "v"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Unipolar pulse train (issue #1978): the `pulse` shape (`0` until\n`delay`, a rise over `rise`, flat for `width`, a fall over `fall`)\nrepeated every `period` seconds, `V(t) = pulse(t mod period)`. The\npulse must end within its period (`delay + rise + width + fall <=\nperiod`). Like `pulse`, `V` is closed over its flat top: it has\nthe post-edge value at the time of a rising edge and the pre-edge\nvalue at the time of a falling one.",
+          "properties": {
+            "delay": {
+              "description": "Start of the rising edge within each period (s, `>= 0`).",
+              "format": "double",
+              "type": "number"
+            },
+            "fall": {
+              "description": "Fall time (s, `>= 0`).",
+              "format": "double",
+              "type": "number"
+            },
+            "kind": {
+              "const": "pulse_train",
+              "type": "string"
+            },
+            "period": {
+              "description": "Repetition period (s, finite, `> 0`).",
+              "format": "double",
+              "type": "number"
+            },
+            "rise": {
+              "description": "Rise time (s, `>= 0`).",
+              "format": "double",
+              "type": "number"
+            },
+            "v": {
+              "description": "Pulse level (V).",
+              "format": "double",
+              "type": "number"
+            },
+            "width": {
+              "description": "Flat-top width (s, `>= 0`).",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "period",
             "delay",
             "rise",
             "width",

@@ -1492,7 +1492,17 @@ pub(super) fn validate_surface_roles(spec: &ProblemSpec) -> Result<(), CliError>
         Some(e) => e.floating.iter().map(String::as_str).collect(),
         None => Vec::new(),
     };
-    let lists: [(&'static str, Vec<&str>); 14] = [
+    let eqs_samples: Vec<&str> = match &spec.eqs {
+        Some(e) => e
+            .transient
+            .iter()
+            .filter_map(|t| t.pulse_train.as_ref())
+            .flat_map(|p| &p.samples)
+            .map(String::as_str)
+            .collect(),
+        None => Vec::new(),
+    };
+    let lists: [(&'static str, Vec<&str>); 15] = [
         (
             "port",
             spec.ports
@@ -1540,6 +1550,7 @@ pub(super) fn validate_surface_roles(spec: &ProblemSpec) -> Result<(), CliError>
         ("conduction terminal", conduction_terminals),
         ("eqs terminal", eqs_terminals),
         ("eqs floating conductor", eqs_floating),
+        ("eqs sample group", eqs_samples),
     ];
     for (role, names) in &lists {
         for &name in names {

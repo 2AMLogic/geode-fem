@@ -1252,12 +1252,50 @@ pub struct EqsStepReport {
     pub charge_residual: Option<f64>,
 }
 
+/// Periodic pulse-train result of `geode eqs` (`transient.pulse_train`,
+/// issue #1978): the drive stepped cycle by cycle without resetting the
+/// state, until the sampled interface potential stopped changing from one
+/// cycle to the next or the cycle limit was reached.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct EqsPulseTrainReport {
+    /// Repetition period `T` (s).
+    pub period_s: f64,
+    /// Time steps per period (`period_s / dt_s`).
+    pub steps_per_period: usize,
+    /// Sampled boundary groups, in spec order; their free nodes are the
+    /// sample nodes.
+    pub samples: Vec<String>,
+    /// Number of sample nodes (the length of each `interface_phi_v` row).
+    pub n_sample_nodes: usize,
+    /// Convergence tolerance (V) on `cycle_max_change_v`.
+    pub tol_v: f64,
+    /// Cycle limit that was given.
+    pub max_cycles: usize,
+    /// `"converged"`: the last cycle's change is within `tol_v`. Or
+    /// `"cycle_limit"`: `max_cycles` were run with the last change still
+    /// above `tol_v`.
+    pub status: &'static str,
+    /// Cycles run (`<= max_cycles`; `transient.n_steps / steps_per_period`).
+    pub cycles: usize,
+    /// Per-cycle maximum absolute change of the sampled potential at
+    /// matching phase (V): entry `k` is `max_i |phi_i((k+1)T) − phi_i(kT)|`
+    /// over the sample nodes.
+    pub cycle_max_change_v: Vec<f64>,
+    /// Sampled interface potential (V) at `t = k T` for `k = 0..=cycles`:
+    /// row `k`, column `i`, is `phi_i(kT)` in sample-node order (ascending
+    /// node index). Sampled on the right-hand side of a voltage edge that
+    /// falls on `k T`, i.e. after its capacitive jump.
+    pub interface_phi_v: Vec<Vec<f64>>,
+}
+
 /// Time-domain result of `geode eqs`.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct EqsTransientReport {
     /// Time step (s).
     pub dt_s: f64,
-    /// Number of steps (`steps` has one more entry, `t = 0` first).
+    /// Steps taken. `steps` has one more entry, `t = 0` first; with
+    /// `pulse_train` it holds the last cycle instead, from `t = (cycles − 1)
+    /// T`.
     pub n_steps: usize,
     /// θ-method weight.
     pub theta: f64,
@@ -1278,8 +1316,13 @@ pub struct EqsTransientReport {
     /// each step's displacement charge increment, so a closed lossless
     /// pulse nets to round-off even with discontinuous edges. The impulsive
     /// displacement current at `t = 0` is zero, so a step at `t = 0`
-    /// excludes its initial charging pulse.
+    /// excludes its initial charging pulse. With `pulse_train` the energies
+    /// are those of the reported (last) cycle.
     pub energy_quadrature: &'static str,
+    /// Periodic pulse-train driver (present when the spec has
+    /// `transient.pulse_train`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pulse_train: Option<EqsPulseTrainReport>,
 }
 
 /// Small-signal terminal admittance at one frequency (SI units).

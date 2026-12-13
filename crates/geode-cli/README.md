@@ -1224,16 +1224,18 @@ section:
 |---|---|
 | `terminals` | `[{name, waveform?}]`: dimension-2 physical groups pinned to `V(t)` (report order) |
 | `floating` | dimension-2 groups merged into one equipotential with zero net current, initially uncharged |
-| `transient` | `{dt \| n_steps, t_end, theta}`: θ-method (`theta` in `[0.5, 1]`, default `1` backward Euler; `0.5` Crank-Nicolson); `dt` and `n_steps` are exclusive |
+| `transient` | `{dt \| n_steps, t_end, theta, pulse_train?}`: θ-method (`theta` in `[0.5, 1]`, default `1` backward Euler; `0.5` Crank-Nicolson); `dt` and `n_steps` are exclusive; `t_end` is required unless `pulse_train` is given |
 | `frequencies` | list of Hz (`≥ 0`); small-signal admittance |
 
 Give exactly one of `transient` and `frequencies`. Every terminal of a
 transient needs a `waveform`: `{"kind": "step", t0, v}`,
 `{"kind": "pulse", delay, rise, width, fall, v}` (SPICE-style trapezoid
-from 0) or `{"kind": "pl", points: [[t, v], ..]}` (times strictly
-increasing; first / last value held outside the table). `check` rejects
-`theta` outside `[0.5, 1]`, `dt ≤ 0`, both / neither mode, and a
-non-monotone table before any solve.
+from 0), `{"kind": "pulse_train", period, delay, rise, width, fall, v}`
+(that pulse repeated every `period` seconds, issue #1978) or
+`{"kind": "pl", points: [[t, v], ..]}` (times strictly increasing; first /
+last value held outside the table). `check` rejects `theta` outside
+`[0.5, 1]`, `dt ≤ 0`, both / neither mode, a non-monotone table and a
+pulse that overruns its period before any solve.
 
 The initial state is the electrostatic solution for the waveform at
 `t = 0` (a step at `t = 0` starts on the capacitive divider); with a
@@ -1252,6 +1254,22 @@ and `C` carry the mesh length unit; `E` is in V/m. Not supported:
 `sensitivity`, order 2, dispersive / anisotropic materials, field-dependent
 conductivity. Worked example:
 [`examples/eqs/`](examples/eqs/README.md).
+
+**Periodic pulse trains** (issue #1978). `transient.pulse_train =
+{samples, tol_v, max_cycles}` turns a transient driven by a `pulse_train`
+waveform into a limit-cycle run: the state is kept across periods and at
+every cycle end `t = k T` the potential of the free nodes of the `samples`
+boundary groups is compared with the previous cycle's at the same phase,
+`max_i |φ_i(kT) − φ_i((k−1)T)|` (sampled after the capacitive jump of an
+edge that falls on `k T`). The run stops when that change is within `tol_v`
+(volts) or after `max_cycles` cycles, so `t_end` is not given; `period`
+must be an integer multiple of `dt` (`n_steps` then counts per period), and
+a sample group is neither a terminal nor a floating conductor. The report
+adds `transient.pulse_train`: `status` (`"converged"` or `"cycle_limit"`),
+`cycles`, the per-cycle `cycle_max_change_v`, and `interface_phi_v`, the
+rows `φ_i(kT)` for `k = 0..=cycles`. `transient.steps` then holds the last
+cycle and the delivered energies are per cycle. Without the block a
+`pulse_train` waveform is an ordinary drive of a single run.
 
 ## Steady heat and Joule self-heating (`geode thermal`, `geode self-heating`, issue #1804)
 

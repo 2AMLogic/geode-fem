@@ -909,3 +909,759 @@ fn t_end_must_be_a_multiple_of_dt() {
         run(&dir, "eqs", "ok_end", &s).expect("accepted");
     }
 }
+
+// ---- periodic pulse train (issue #1978) ------------------------------------
+
+/// One unipolar pulse of a `pulse_train` waveform inside its period.
+#[derive(Debug, Clone, Copy)]
+struct Pulse {
+    delay: f64,
+    rise: f64,
+    width: f64,
+    fall: f64,
+    v: f64,
+}
+
+impl Pulse {
+    fn waveform(&self, period: f64) -> Value {
+        json!({"kind": "pulse_train", "period": period, "delay": self.delay,
+               "rise": self.rise, "width": self.width, "fall": self.fall, "v": self.v})
+    }
+
+    /// The pulse opens with an instantaneous rising edge on the period
+    /// boundary, so the sampled phase `0` sits on that edge.
+    fn edge_at_phase_0(&self) -> bool {
+        self.delay == 0.0 && self.rise == 0.0
+    }
+
+    /// The drive at phase `t` of the period, as the CLI evaluates the
+    /// waveform: right continuous at a rising edge, a falling edge at the
+    /// closed end of the flat top.
+    fn v_at(&self, t: f64) -> f64 {
+        let u = t - self.delay;
+        if u < 0.0 {
+            0.0
+        } else if u < self.rise {
+            self.v * u / self.rise
+        } else if u <= self.rise + self.width {
+            self.v
+        } else if u < self.rise + self.width + self.fall {
+            self.v * (1.0 - (u - self.rise - self.width) / self.fall)
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Two leaky layers in series between the drive and ground, as seen from
+/// the interface potential:
+/// `(C_d + C_g) φ' + (G_d + G_g) φ = C_d V' + G_d V`, the drive-side layer
+/// `d` and the grounded one `g`.
+#[derive(Debug, Clone, Copy)]
+struct Ladder {
+    c_d: f64,
+    g_d: f64,
+    c_g: f64,
+    g_g: f64,
+}
+
+impl Ladder {
+    fn tau(&self) -> f64 {
+        (self.c_d + self.c_g) / (self.g_d + self.g_g)
+    }
+
+    /// The interface potential right after the drive jumps by `dv`: the
+    /// interface charge is conserved, so `φ` takes the share
+    /// `C_d / (C_d + C_g)` of the jump.
+    fn jump(&self, phi: f64, dv: f64) -> f64 {
+        phi + self.c_d * dv / (self.c_d + self.c_g)
+    }
+
+    /// Exact propagation over `h` of a drive that is linear in time,
+    /// `V = v + s·t`: the particular solution `A t + B` of
+    /// `(C_d + C_g) φ' + (G_d + G_g) φ = G_d V + C_d V'` plus the
+    /// transient that meets the incoming `phi`.
+    fn relax(&self, phi: f64, v: f64, s: f64, h: f64) -> f64 {
+        let (c, g) = (self.c_d + self.c_g, self.g_d + self.g_g);
+        let a = self.g_d * s / g;
+        let b = (self.g_d * v + self.c_d * s - c * a) / g;
+        a * h + b + (phi - b) * (-h / self.tau()).exp()
+    }
+
+    /// The electrostatic interface potential under a constant drive `v`.
+    fn divider(&self, v: f64) -> f64 {
+        v * self.c_d / (self.c_d + self.c_g)
+    }
+
+    /// The interface potential one period later at the same phase, from
+    /// `phi` at phase `0`: through the off interval before the pulse, the
+    /// rise, the flat top, the fall and the off interval to the period end,
+    /// with the capacitive jump at every instantaneous edge. Like the
+    /// waveform at phase `0`: on the far side of an instantaneous rising
+    /// edge that falls on the period boundary, at both ends.
+    fn cycle(&self, phi: f64, p: &Pulse, period: f64) -> f64 {
+        let mut phi = phi;
+        let mut t = 0.0;
+        if p.delay > 0.0 {
+            phi = self.relax(phi, 0.0, 0.0, p.delay);
+            t = p.delay;
+        }
+        if p.rise > 0.0 {
+            phi = self.relax(phi, 0.0, p.v / p.rise, p.rise);
+            t += p.rise;
+        } else if p.delay > 0.0 {
+            phi = self.jump(phi, p.v);
+        }
+        phi = self.relax(phi, p.v, 0.0, p.width);
+        t += p.width;
+        if p.fall > 0.0 {
+            phi = self.relax(phi, p.v, -p.v / p.fall, p.fall);
+            t += p.fall;
+        } else {
+            phi = self.jump(phi, -p.v);
+        }
+        phi = self.relax(phi, 0.0, 0.0, period - t);
+        if p.edge_at_phase_0() {
+            phi = self.jump(phi, p.v);
+        }
+        phi
+    }
+
+    /// The interface potential at phase `t` of a cycle that starts at
+    /// `phi` at phase `0` (right after any edge on the boundary).
+    fn at(&self, mut phi: f64, p: &Pulse, t: f64) -> f64 {
+        let mut now = 0.0;
+        if t <= now {
+            return phi;
+        }
+        if p.delay > 0.0 {
+            let end = p.delay;
+            phi = self.relax(phi, 0.0, 0.0, t.min(end) - now);
+            if t <= end {
+                return phi;
+            }
+            now = end;
+        }
+        if p.rise > 0.0 {
+            let end = now + p.rise;
+            phi = self.relax(phi, 0.0, p.v / p.rise, t.min(end) - now);
+            if t <= end {
+                return phi;
+            }
+            now = end;
+        } else if p.delay > 0.0 {
+            phi = self.jump(phi, p.v);
+        }
+        let end = now + p.width;
+        phi = self.relax(phi, p.v, 0.0, t.min(end) - now);
+        if t <= end {
+            return phi;
+        }
+        now = end;
+        if p.fall > 0.0 {
+            let end = now + p.fall;
+            phi = self.relax(phi, p.v, -p.v / p.fall, t.min(end) - now);
+            if t <= end {
+                return phi;
+            }
+            now = end;
+        } else {
+            phi = self.jump(phi, -p.v);
+        }
+        self.relax(phi, 0.0, 0.0, t - now)
+    }
+
+    /// The Joule energy (J) dissipated in both layers over one period of
+    /// the limit cycle, by the trapezoid rule on a fine grid.
+    fn dissipated_per_cycle(&self, x: f64, p: &Pulse, period: f64) -> f64 {
+        let n = 20_000;
+        let power = |t: f64| {
+            let phi = self.at(x, p, t);
+            self.g_g * phi * phi + self.g_d * (p.v_at(t) - phi).powi(2)
+        };
+        (0..n)
+            .map(|i| {
+                let (t0, t1) = (
+                    period * i as f64 / n as f64,
+                    period * (i + 1) as f64 / n as f64,
+                );
+                0.5 * (power(t0) + power(t1)) * (t1 - t0)
+            })
+            .sum()
+    }
+
+    /// The drive at phase `0` (right continuous).
+    fn v_at_phase_0(p: &Pulse) -> f64 {
+        if p.edge_at_phase_0() { p.v } else { 0.0 }
+    }
+
+    /// The periodic fixed point: the one-period map iterated from the
+    /// electrostatic state for the drive at phase `0` until it stops moving.
+    fn fixed_point(&self, p: &Pulse, period: f64) -> f64 {
+        let mut x = self.divider(Self::v_at_phase_0(p));
+        for _ in 0..1000 {
+            let next = self.cycle(x, p, period);
+            if (next - x).abs() <= 1e-15 * p.v.abs() {
+                return next;
+            }
+            x = next;
+        }
+        panic!("the one-period map did not converge");
+    }
+}
+
+/// The sampled interface potential at `t = k T` for `k = 0` and every
+/// completed cycle, as the report lists it.
+fn interface_phi(pt: &Value) -> Vec<Vec<f64>> {
+    pt["interface_phi_v"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(f64s)
+        .collect()
+}
+
+#[test]
+fn axisymmetric_pulse_train_converges_to_the_analytic_limit_cycle() {
+    // Mesh: a = 1 mm, b = 1.6 mm, c = 2.5 mm, L = 1 mm, 16 + 16 radial x 4
+    // axial divisions; `outer` driven by one unipolar pulse per period,
+    // `inner` grounded, the junction `shield` sampled. The period is tau
+    // and backward Euler takes 250, then 500 steps per period. Two pulses:
+    // a rectangular one whose rising edge falls on the sampled phase (the
+    // sample sits on the post-edge side of the jump), and a delayed
+    // trapezoid with ramps that ends inside the period.
+    let dir = Scratch::new("geode-", "eqs-train");
+    let r = ax_rc();
+    let ladder = Ladder {
+        c_d: r.c[1],
+        g_d: r.g[1],
+        c_g: r.c[0],
+        g_g: r.g[0],
+    };
+    let tau = ax_dividers(&r).2;
+    assert!((ladder.tau() - tau).abs() < 1e-12 * tau);
+    let period = tau;
+    let cases = [
+        (
+            "edge_on_phase",
+            Pulse {
+                delay: 0.0,
+                rise: 0.0,
+                width: 0.5 * period,
+                fall: 0.0,
+                v: V0,
+            },
+        ),
+        (
+            "ramped",
+            Pulse {
+                delay: 0.25 * period,
+                rise: 0.125 * period,
+                width: 0.25 * period,
+                fall: 0.125 * period,
+                v: V0,
+            },
+        ),
+    ];
+    let mesh = dir.join("coax.msh");
+    std::fs::write(
+        &mesh,
+        msh::coaxial_meridian_msh(AX_A, AX_B, AX_C, AX_LEN, AX_NR, AX_NR, AX_NZ),
+    )
+    .unwrap();
+    let max_cycles = 400;
+    let tol_v = 1e-9;
+    for (tag, p) in cases {
+        // The analytic reference: same phase, same side of the edge.
+        let fixed = ladder.fixed_point(&p, period);
+        let phi_0 = ladder.divider(Ladder::v_at_phase_0(&p));
+        let phi_1 = ladder.cycle(phi_0, &p, period);
+        assert!(
+            (fixed - phi_0).abs() > 0.05 * V0,
+            "{tag}: {fixed} vs {phi_0}"
+        );
+        let mut err = Vec::new();
+        for steps_per_period in [250usize, 500] {
+            let spec = ax_spec(
+                &mesh,
+                UNIT_M,
+                "eqs",
+                json!({
+                    "terminals": [
+                        {"name": "outer", "waveform": p.waveform(period)},
+                        {"name": "inner", "waveform": {"kind": "step", "t0": 0.0, "v": 0.0}},
+                    ],
+                    "transient": {
+                        "n_steps": steps_per_period,
+                        "pulse_train": {
+                            "samples": ["shield"], "tol_v": tol_v, "max_cycles": max_cycles
+                        },
+                    },
+                }),
+            );
+            let rep = run(&dir, "eqs", tag, &spec).expect("solve");
+            assert_eq!(rep["eqs"]["mode"], "transient");
+            let tr = &rep["transient"];
+            let pt = &tr["pulse_train"];
+            assert_eq!(pt["period_s"], period);
+            assert_eq!(pt["steps_per_period"], steps_per_period);
+            assert_eq!(pt["tol_v"], tol_v);
+            assert_eq!(pt["max_cycles"], max_cycles);
+            assert_eq!(pt["samples"], json!(["shield"]));
+            assert_eq!(pt["n_sample_nodes"], AX_NZ + 1);
+            assert_eq!(pt["status"], "converged", "{tag}: {pt}");
+            let cycles = pt["cycles"].as_u64().unwrap() as usize;
+            assert!(cycles < max_cycles, "{tag}: {cycles} cycles");
+            // Per-cycle maximum absolute change at matching phase: one
+            // entry per cycle, shrinking geometrically, the last within tol.
+            let change = f64s(&pt["cycle_max_change_v"]);
+            assert_eq!(change.len(), cycles);
+            assert!(change.windows(2).all(|w| w[1] < w[0]), "{tag}: {change:?}");
+            assert!(
+                change[..cycles - 1].iter().all(|c| *c > tol_v) && change[cycles - 1] <= tol_v,
+                "{tag}: {change:?}"
+            );
+            // The interface potential at t = 0 and at every cycle end.
+            let phi = interface_phi(pt);
+            assert_eq!(phi.len(), cycles + 1);
+            for row in &phi {
+                assert_eq!(row.len(), AX_NZ + 1);
+            }
+            let mean = |row: &[f64]| row.iter().sum::<f64>() / row.len() as f64;
+            let spread = |row: &[f64]| {
+                row.iter()
+                    .map(|x| (x - mean(row)).abs())
+                    .fold(0.0_f64, f64::max)
+            };
+            assert!(
+                (mean(&phi[0]) - phi_0).abs() < 1e-3 * V0,
+                "{tag}: {:?}",
+                phi[0]
+            );
+            // One cycle from the electrostatic state, then the fixed point.
+            let e1 = (mean(&phi[1]) - phi_1).abs();
+            assert!(e1 < 3e-3 * V0, "{tag}: {} vs {phi_1}", mean(&phi[1]));
+            let e = (mean(&phi[cycles]) - fixed).abs();
+            // The interface is an equipotential in the 1-D reference.
+            assert!(spread(&phi[cycles]) < 3e-3 * V0, "{tag}: {:?}", phi[cycles]);
+            err.push(e);
+            // The transient block carries the last cycle, and the count of
+            // steps actually taken.
+            assert_eq!(tr["n_steps"], cycles * steps_per_period);
+            let steps = tr["steps"].as_array().unwrap();
+            assert_eq!(steps.len(), steps_per_period + 1);
+            let t0 = steps[0]["t_s"].as_f64().unwrap();
+            let t1 = steps[steps.len() - 1]["t_s"].as_f64().unwrap();
+            assert!((t0 - (cycles - 1) as f64 * period).abs() < 1e-9 * period);
+            assert!((t1 - cycles as f64 * period).abs() < 1e-9 * period);
+            // Sampled at the start of the last cycle, like every cycle end.
+            let v0 = steps[0]["v"][0].as_f64().unwrap();
+            assert_eq!(v0, Ladder::v_at_phase_0(&p), "{tag}: drive at phase 0");
+            // The reported cycle is the limit cycle: the energy its steps
+            // deliver equals the Joule energy the analytic cycle dissipates
+            // (the reported quadratures are first order in dt).
+            let e_cond = f64s(&tr["delivered_energy_cond_j"])[0];
+            let e_disp = f64s(&tr["delivered_energy_disp_j"])[0];
+            let dissipated = ladder.dissipated_per_cycle(fixed, &p, period);
+            assert!(
+                e_cond > 0.0 && ((e_cond + e_disp) - dissipated).abs() < 2e-2 * dissipated,
+                "{tag}: {e_cond} {e_disp} vs {dissipated}"
+            );
+            // The grounded terminal delivers no energy.
+            assert_eq!(f64s(&tr["delivered_energy_cond_j"])[1], 0.0);
+            assert_eq!(f64s(&tr["delivered_energy_disp_j"])[1], 0.0);
+        }
+        // Backward Euler is first order: the distance to the fixed point
+        // halves with the step.
+        assert!(
+            err[1] < 2e-3 * V0,
+            "{tag}: {err:?} against the fixed point {fixed}"
+        );
+        assert!(
+            (1.6..=2.4).contains(&(err[0] / err[1])),
+            "{tag}: {err:?} against the fixed point {fixed}"
+        );
+    }
+}
+
+#[test]
+fn pulse_train_tells_convergence_from_the_cycle_limit() {
+    let dir = Scratch::new("geode-", "eqs-train-limit");
+    let r = ax_rc();
+    let tau = ax_dividers(&r).2;
+    let period = 0.5 * tau;
+    let p = Pulse {
+        delay: 0.0,
+        rise: 0.0,
+        width: 0.25 * period,
+        fall: 0.0,
+        v: V0,
+    };
+    let mesh = dir.join("coax.msh");
+    std::fs::write(
+        &mesh,
+        msh::coaxial_meridian_msh(AX_A, AX_B, AX_C, AX_LEN, 2, 2, 2),
+    )
+    .unwrap();
+    let steps_per_period = 50;
+    let tol_v = 1e-7;
+    let solve = |name: &str, max_cycles: usize| -> Value {
+        let spec = ax_spec(
+            &mesh,
+            UNIT_M,
+            "eqs",
+            json!({
+                "terminals": [
+                    {"name": "outer", "waveform": p.waveform(period)},
+                    {"name": "inner", "waveform": {"kind": "step", "t0": 0.0, "v": 0.0}},
+                ],
+                "transient": {
+                    "dt": period / steps_per_period as f64,
+                    "pulse_train": {
+                        "samples": ["shield"], "tol_v": tol_v, "max_cycles": max_cycles
+                    },
+                },
+            }),
+        );
+        run(&dir, "eqs", name, &spec).expect("solve")
+    };
+    // Generous limit: the run stops on the tolerance.
+    let pt = solve("limit", 100)["transient"]["pulse_train"].clone();
+    assert_eq!(pt["status"], "converged");
+    let k = pt["cycles"].as_u64().unwrap() as usize;
+    assert!(k > 2 && k < 100, "{k} cycles");
+    assert_eq!(pt["steps_per_period"], steps_per_period);
+    // Meeting the tolerance on the last allowed cycle still converges.
+    let last = solve("exact", k)["transient"]["pulse_train"].clone();
+    assert_eq!(last["status"], "converged");
+    assert_eq!(last["cycles"], k);
+    // One cycle short, the limit is exhausted before the tolerance is met.
+    let short = solve("short", k - 1)["transient"]["pulse_train"].clone();
+    assert_eq!(short["status"], "cycle_limit");
+    assert_eq!(short["cycles"], k - 1);
+    let change = f64s(&short["cycle_max_change_v"]);
+    assert_eq!(change.len(), k - 1);
+    assert!(change.iter().all(|c| *c > tol_v), "{change:?}");
+    assert_eq!(interface_phi(&short).len(), k);
+    assert_eq!(
+        short["interface_phi_v"][k - 1],
+        pt["interface_phi_v"][k - 1],
+        "the cycles before the limit are the same run"
+    );
+    let tr = &solve("again", k - 1)["transient"];
+    assert_eq!(tr["n_steps"], (k - 1) * steps_per_period);
+    let steps = tr["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), steps_per_period + 1);
+    let t0 = steps[0]["t_s"].as_f64().unwrap();
+    assert!((t0 - (k - 2) as f64 * period).abs() < 1e-9 * period);
+}
+
+#[test]
+fn pulse_train_waveform_alone_keeps_the_single_run() {
+    // Without the `transient.pulse_train` block a `pulse_train` waveform is
+    // an ordinary drive of a single run to `t_end`, and the report has no
+    // `pulse_train` block — like every single-run report.
+    let dir = Scratch::new("geode-", "eqs-train-single");
+    let mesh = dir.join("coax.msh");
+    std::fs::write(
+        &mesh,
+        msh::coaxial_meridian_msh(AX_A, AX_B, AX_C, AX_LEN, 2, 2, 2),
+    )
+    .unwrap();
+    let period = 2.0e-3;
+    let p = Pulse {
+        delay: 0.0,
+        rise: 0.0,
+        width: 0.4 * period,
+        fall: 0.0,
+        v: V0,
+    };
+    let drive = |wave: &Value| {
+        ax_spec(
+            &mesh,
+            UNIT_M,
+            "eqs",
+            json!({
+                "terminals": [
+                    {"name": "outer", "waveform": wave},
+                    {"name": "inner", "waveform": {"kind": "step", "t0": 0.0, "v": 0.0}},
+                ],
+                "transient": {"n_steps": 20, "t_end": 2.0 * period},
+            }),
+        )
+    };
+    let train = run(&dir, "eqs", "train", &drive(&p.waveform(period))).expect("solve");
+    let tr = &train["transient"];
+    assert!(tr.get("pulse_train").is_none(), "{tr}");
+    let steps = tr["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 21);
+    assert_eq!(steps[0]["t_s"], 0.0);
+    // Two periods of ten steps (dt = 0.1 T): on over [0, 0.4 T] inclusive
+    // of both edges, off until the next rising edge at the period boundary.
+    let v = |k: usize| steps[k]["v"][0].as_f64().unwrap();
+    assert_eq!(
+        (v(0), v(3), v(6), v(9), v(10), v(16), v(20)),
+        (V0, V0, 0.0, 0.0, V0, 0.0, V0)
+    );
+    let step = run(
+        &dir,
+        "eqs",
+        "step",
+        &drive(&json!({"kind": "step", "t0": 0.0, "v": V0})),
+    )
+    .expect("solve");
+    assert!(step["transient"].get("pulse_train").is_none());
+}
+
+#[test]
+fn pulse_train_specs_are_rejected_at_check_time() {
+    let dir = Scratch::new("geode-", "eqs-train-bad");
+    let mesh = dir.join("coax.msh");
+    std::fs::write(
+        &mesh,
+        msh::coaxial_meridian_msh(AX_A, AX_B, AX_C, AX_LEN, 2, 2, 2),
+    )
+    .unwrap();
+    let period = 1.0e-3;
+    let wave = |period: f64, delay: f64, rise: f64, width: f64, fall: f64| {
+        json!({"kind": "pulse_train", "period": period, "delay": delay, "rise": rise,
+               "width": width, "fall": fall, "v": V0})
+    };
+    let ground = json!({"name": "inner", "waveform": {"kind": "step", "t0": 0.0, "v": 0.0}});
+    let block = |extra: Value| {
+        let mut b = json!({"samples": ["shield"], "tol_v": 1e-6, "max_cycles": 50});
+        for (k, v) in extra.as_object().unwrap() {
+            b[k] = v.clone();
+        }
+        b
+    };
+    let eqs = |terms: Value, transient: Value| {
+        ax_spec(
+            &mesh,
+            UNIT_M,
+            "eqs",
+            json!({"terminals": terms, "transient": transient}),
+        )
+    };
+    let bad = |name: &str, s: Value, needle: &str| {
+        for sub in ["eqs", "check"] {
+            let e = run(&dir, sub, name, &s).expect_err(name);
+            assert!(e.contains(needle), "{sub} {name}: `{e}` lacks `{needle}`");
+        }
+    };
+    let tr = |mut t: Value, extra: Value| {
+        for (k, v) in extra.as_object().unwrap() {
+            t[k] = v.clone();
+        }
+        eqs(
+            json!([{"name": "outer", "waveform": wave(period, 0.0, 0.0, 4e-4, 0.0)}, ground]),
+            t,
+        )
+    };
+    bad(
+        "with_t_end",
+        tr(
+            json!({"n_steps": 50, "t_end": 1.0}),
+            json!({"pulse_train": block(json!({}))}),
+        ),
+        "takes no `t_end`",
+    );
+    bad(
+        "without_waveform",
+        eqs(
+            json!([
+                {"name": "outer", "waveform": {"kind": "step", "t0": 0.0, "v": V0}},
+                ground
+            ]),
+            json!({"n_steps": 50, "pulse_train": block(json!({}))}),
+        ),
+        "needs a `pulse_train` waveform",
+    );
+    bad(
+        "period_off_grid",
+        tr(
+            json!({"dt": period / 49.5, "t_end": 0.0}),
+            json!({"t_end": null, "pulse_train": block(json!({}))}),
+        ),
+        "not an integer multiple of dt",
+    );
+    bad(
+        "pulse_past_period",
+        eqs(
+            json!([{"name": "outer", "waveform": wave(period, 0.0, 0.0, 1.2 * period, 0.0)}, ground]),
+            json!({"n_steps": 50, "pulse_train": block(json!({}))}),
+        ),
+        "after its period",
+    );
+    bad(
+        "no_pulse_train_period",
+        eqs(
+            json!([{"name": "outer", "waveform": {"kind": "pulse_train", "delay": 0.0, "rise": 0.0,
+                                                   "width": 4e-4, "fall": 0.0, "v": V0}}, ground]),
+            json!({"n_steps": 50, "pulse_train": block(json!({}))}),
+        ),
+        "missing field `period`",
+    );
+    bad(
+        "period_zero",
+        eqs(
+            json!([{"name": "outer", "waveform": wave(0.0, 0.0, 0.0, 4e-4, 0.0)}, ground]),
+            json!({"n_steps": 50, "pulse_train": block(json!({}))}),
+        ),
+        "period must be finite and > 0",
+    );
+    bad(
+        "periods_differ",
+        eqs(
+            json!([
+                {"name": "outer", "waveform": wave(period, 0.0, 0.0, 4e-4, 0.0)},
+                {"name": "inner", "waveform": wave(2.0 * period, 0.0, 0.0, 4e-4, 0.0)},
+            ]),
+            json!({"n_steps": 50, "pulse_train": block(json!({}))}),
+        ),
+        "the pulse-train driver runs one period",
+    );
+    bad(
+        "no_samples",
+        tr(
+            json!({"n_steps": 50}),
+            json!({"pulse_train": block(json!({"samples": []}))}),
+        ),
+        "at least one boundary group",
+    );
+    bad(
+        "sample_is_terminal",
+        tr(
+            json!({"n_steps": 50}),
+            json!({"pulse_train": block(json!({"samples": ["outer"]}))}),
+        ),
+        "is both an eqs terminal and an eqs sample group",
+    );
+    bad(
+        "sample_twice",
+        tr(
+            json!({"n_steps": 50}),
+            json!({"pulse_train": block(json!({"samples": ["shield", "shield"]}))}),
+        ),
+        "more than one eqs sample group",
+    );
+    bad(
+        "negative_tol",
+        tr(
+            json!({"n_steps": 50}),
+            json!({"pulse_train": block(json!({"tol_v": -1.0}))}),
+        ),
+        "tol_v must be finite and >= 0",
+    );
+    bad(
+        "zero_cycles",
+        tr(
+            json!({"n_steps": 50}),
+            json!({"pulse_train": block(json!({"max_cycles": 0}))}),
+        ),
+        "max_cycles must be in [1,",
+    );
+    bad(
+        "too_many_steps",
+        tr(
+            json!({"n_steps": 50}),
+            json!({"pulse_train": block(json!({"max_cycles": 30_000}))}),
+        ),
+        "is more than the",
+    );
+    bad(
+        "unknown_sample",
+        tr(
+            json!({"n_steps": 50}),
+            json!({"pulse_train": block(json!({"samples": ["nope"]}))}),
+        ),
+        "`nope` (dim 1, eqs sample)",
+    );
+    bad(
+        "neither_dt_nor_steps",
+        tr(json!({}), json!({"pulse_train": block(json!({}))})),
+        "give exactly one of `dt` and `n_steps`",
+    );
+    // A single run still needs its end time.
+    bad(
+        "single_without_t_end",
+        eqs(
+            json!([{"name": "outer", "waveform": wave(period, 0.0, 0.0, 4e-4, 0.0)}, ground]),
+            json!({"n_steps": 50}),
+        ),
+        "needs `t_end`",
+    );
+    // `geode check` accepts the valid form.
+    let spec = tr(
+        json!({"n_steps": 50}),
+        json!({"pulse_train": block(json!({}))}),
+    );
+    let check = run(&dir, "check", "ok", &spec).expect("check");
+    assert_eq!(check["analysis"], "eqs");
+}
+
+#[test]
+fn bar_pulse_train_samples_the_layer_interface_in_3d() {
+    // The two-layer bar driven at `a` (the `layer1` side) by one pulse per
+    // period, `plate` left floating-free and sampled: its 25 nodes are the
+    // interface unknowns on the 3-D path.
+    let dir = Scratch::new("geode-", "eqs-train-bar");
+    let mesh = write_bar(&dir);
+    let r = rc(1e-10, 3e-10);
+    let ladder = Ladder {
+        c_d: r.c[0],
+        g_d: r.g[0],
+        c_g: r.c[1],
+        g_g: r.g[1],
+    };
+    let tau = tau(&r);
+    let p = Pulse {
+        delay: 0.0,
+        rise: 0.0,
+        width: 0.5 * tau,
+        fall: 0.0,
+        v: V0,
+    };
+    let fixed = ladder.fixed_point(&p, tau);
+    let s = spec(
+        &mesh,
+        1e-10,
+        3e-10,
+        "eqs",
+        json!({
+            "terminals": [
+                {"name": "a", "waveform": p.waveform(tau)},
+                {"name": "b", "waveform": {"kind": "step", "t0": 0.0, "v": 0.0}},
+            ],
+            "transient": {
+                "n_steps": 500,
+                "pulse_train": {"samples": ["plate"], "tol_v": 1e-9, "max_cycles": 400},
+            },
+        }),
+    );
+    let rep = run(&dir, "eqs", "bar", &s).expect("solve");
+    let tr = &rep["transient"];
+    assert_eq!(tr["pulse_train"]["status"], "converged");
+    assert_eq!(tr["pulse_train"]["samples"], json!(["plate"]));
+    assert_eq!(tr["pulse_train"]["n_sample_nodes"], 25);
+    assert_eq!(
+        tr["n_steps"],
+        tr["pulse_train"]["cycles"].as_u64().unwrap() * 500
+    );
+    let phi = interface_phi(&tr["pulse_train"]);
+    let last = phi.last().unwrap();
+    assert_eq!(last.len(), 25);
+    assert!(
+        last.iter().all(|x| (x - fixed).abs() < 4e-3 * V0),
+        "{last:?} against the fixed point {fixed}"
+    );
+    assert!(
+        phi[0]
+            .iter()
+            .all(|x| (x - ladder.divider(V0)).abs() < 1e-3 * V0),
+        "{:?}",
+        phi[0]
+    );
+    let check = run(&dir, "check", "bar", &s).expect("check");
+    assert_eq!(check["analysis"], "eqs");
+}
