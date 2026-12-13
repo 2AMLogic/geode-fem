@@ -61,6 +61,20 @@
 //! in A; in a mesh unit of `u` metres every capacitance, conductance and
 //! current carries one factor of `u`, exactly as in 3-D. The small-signal
 //! admittance ([`eqs_admittance`]) stays on the 3-D tetrahedral path.
+//!
+//! # Periodic drives
+//!
+//! [`EqsSystem::run_periodic`] steps a `T`-periodic drive period by period
+//! **without resetting the state** (issue #1978): each period is
+//! `steps_per_period` steps of `Δt`, and at every cycle end `t = k T` the
+//! potential at the sampled nodes is compared with the previous cycle's.
+//! The waveform is evaluated at the phase within the period (`j·Δt`, the
+//! cycle end being phase `0` exactly), so every period sees the same drive
+//! values at the same phase whatever `k T` rounds to. An
+//! [`EqsPeriodicHistory`] reports the per-cycle change
+//! `max_i |φ_i(kT) − φ_i((k−1)T)|`, whether the run stopped on the
+//! tolerance (`converged`) or on the cycle limit, and the steps of the last
+//! cycle.
 
 use faer::sparse::{SparseColMat, Triplet};
 
@@ -162,6 +176,62 @@ pub struct EqsHistory {
     /// `steps[0]` is `t = 0`; `steps[n]` is `t = n·Δt`.
     pub steps: Vec<EqsStep>,
     /// Final nodal potential (V).
+    pub phi_final: Vec<f64>,
+}
+
+/// Settings of the periodic driver of [`EqsSystem::run_periodic`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct EqsPeriodicOptions {
+    /// Time steps per period, `≥ 1` (the period is `steps_per_period · Δt`).
+    pub steps_per_period: usize,
+    /// Sampled mesh nodes, non-empty: the per-cycle change is the maximum
+    /// over them. A pinned terminal node simply echoes the drive.
+    pub sample_nodes: Vec<u32>,
+    /// Convergence tolerance (V), finite and `≥ 0`: the run stops once the
+    /// per-cycle change is `≤ tol`.
+    pub tol: f64,
+    /// Cycle limit, `≥ 1`: the run stops after this many periods whatever
+    /// the per-cycle change is.
+    pub max_cycles: usize,
+}
+
+/// One completed period of an [`EqsPeriodicHistory`].
+#[derive(Debug, Clone)]
+pub struct EqsCycle {
+    /// Cycle index `k`: the period `[(k − 1) T, k T]`.
+    pub k: usize,
+    /// Time `t = k T` (s).
+    pub t: f64,
+    /// Potential (V) of each sample node at `t = k T`.
+    pub sample_phi: Vec<f64>,
+    /// `max_i |φ_i(kT) − φ_i((k−1)T)|` (V) over the sample nodes.
+    pub max_change: f64,
+}
+
+/// Result of [`EqsSystem::run_periodic`]: a periodic drive stepped cycle by
+/// cycle from the electrostatic state, without resetting it in between.
+#[derive(Debug, Clone)]
+pub struct EqsPeriodicHistory {
+    /// Terminal names in column order.
+    pub terminal_names: Vec<String>,
+    /// Floating-conductor names.
+    pub floating_names: Vec<String>,
+    /// Region names.
+    pub region_names: Vec<String>,
+    /// Potential (V) of each sample node at `t = 0`.
+    pub sample_phi_0: Vec<f64>,
+    /// One entry per completed cycle, in order.
+    pub cycles: Vec<EqsCycle>,
+    /// The steps of the last cycle: `steps[0]` is the state at its start
+    /// `t = (K − 1) T` and `steps[j]` the state `j` steps later, with
+    /// absolute times (`K` the number of completed cycles). The first entry
+    /// of the first cycle is the initial record (`i_disp` zero, no charge
+    /// residual); afterwards it is the step that ended the previous cycle.
+    pub steps: Vec<EqsStep>,
+    /// Whether the last cycle's change is within `EqsPeriodicOptions::tol`;
+    /// `false` when the cycle limit ended the run first.
+    pub converged: bool,
+    /// Final nodal potential (V) at `t = K T`.
     pub phi_final: Vec<f64>,
 }
 
@@ -526,6 +596,11 @@ impl Ops {
     fn sum_over(nodes: &[u32], x: &[f64]) -> f64 {
         nodes.iter().map(|&n| x[n as usize]).sum()
     }
+
+    /// `x` at the sample nodes.
+    fn sample(x: &[f64], nodes: &[u32]) -> Vec<f64> {
+        nodes.iter().map(|&n| x[n as usize]).collect()
+    }
 }
 
 /// An assembled and factored EQS transient problem.
@@ -693,6 +768,51 @@ impl EqsSystem {
         self.step_through(EqsMesh::Tri(mesh), waveform, n_steps, regions)
     }
 
+    /// Step a `T`-periodic `waveform` cycle by cycle on the 3-D
+    /// tetrahedral mesh the system was assembled on, keeping the state
+    /// across periods, until the per-cycle change of the sampled potential
+    /// is within `opts.tol` or `opts.max_cycles` periods are done.
+    ///
+    /// `opts.steps_per_period` steps of `Δt` make a period. As in
+    /// [`EqsSystem::run`], the run starts from the electrostatic state for
+    /// `waveform(0)`. The waveform, which must be `T`-periodic, is
+    /// evaluated at the phase within the period, the cycle end being phase
+    /// `0`: a drive edge on the period boundary is therefore taken on the
+    /// same side at every cycle end, as in the initial state.
+    ///
+    /// # Errors
+    ///
+    /// As [`EqsSystem::run`], plus [`ElectrostaticError::ShapeMismatch`] for
+    /// a zero `steps_per_period` or `max_cycles`, a non-finite or negative
+    /// `tol`, an empty `sample_nodes` or a sample node out of range.
+    pub fn run_periodic(
+        &self,
+        mesh: &TetMesh,
+        waveform: &dyn Fn(f64) -> Vec<f64>,
+        opts: EqsPeriodicOptions,
+        regions: &[EqsRegion],
+    ) -> Result<EqsPeriodicHistory, ElectrostaticError> {
+        self.step_periodic(EqsMesh::Tet(mesh), waveform, &opts, regions)
+    }
+
+    /// [`EqsSystem::run_periodic`] on the axisymmetric `(r, z)` meridian
+    /// triangle mesh the system was assembled on.
+    ///
+    /// # Errors
+    ///
+    /// As [`EqsSystem::run_periodic`], plus [`ElectrostaticError::ShapeMismatch`] for
+    /// a mesh of the other kind.
+    #[cfg(feature = "tensor")]
+    pub fn run_periodic_axisymmetric(
+        &self,
+        mesh: &TriMesh,
+        waveform: &dyn Fn(f64) -> Vec<f64>,
+        opts: EqsPeriodicOptions,
+        regions: &[EqsRegion],
+    ) -> Result<EqsPeriodicHistory, ElectrostaticError> {
+        self.step_periodic(EqsMesh::Tri(mesh), waveform, &opts, regions)
+    }
+
     fn step_through(
         &self,
         mesh: EqsMesh<'_>,
@@ -700,7 +820,106 @@ impl EqsSystem {
         n_steps: usize,
         regions: &[EqsRegion],
     ) -> Result<EqsHistory, ElectrostaticError> {
-        self.ops.check_mesh(&mesh)?;
+        self.check_run(&mesh, regions)?;
+        let dt = self.opts.dt;
+        let v0 = self.volt(waveform, 0.0)?;
+        let mut phi = self.electrostatic_state(&v0)?;
+        let mut steps = Vec::with_capacity(n_steps + 1);
+        steps.push(self.initial_step(&mesh, &phi, v0, regions)?);
+        for s in 1..=n_steps {
+            let t = s as f64 * dt;
+            let v = self.volt(waveform, t)?;
+            let (new, step) = self.advance(&mesh, &phi, &v, t, regions)?;
+            steps.push(step);
+            phi = new;
+        }
+        Ok(EqsHistory {
+            terminal_names: self.ops.term_names.clone(),
+            floating_names: self.ops.float_names.clone(),
+            region_names: regions.iter().map(|r| r.name.clone()).collect(),
+            steps,
+            phi_final: phi,
+        })
+    }
+
+    /// Advance a `T`-periodic `waveform` cycle by cycle, keeping the state
+    /// across periods, and stop on the per-cycle change or the cycle limit.
+    fn step_periodic(
+        &self,
+        mesh: EqsMesh<'_>,
+        waveform: &dyn Fn(f64) -> Vec<f64>,
+        opts: &EqsPeriodicOptions,
+        regions: &[EqsRegion],
+    ) -> Result<EqsPeriodicHistory, ElectrostaticError> {
+        self.check_run(&mesh, regions)?;
+        check_periodic_options(opts, self.ops.n_nodes)?;
+        let n = opts.steps_per_period;
+        let dt = self.opts.dt;
+        let v0 = self.volt(waveform, 0.0)?;
+        let mut phi = self.electrostatic_state(&v0)?;
+        let sample_phi_0 = Ops::sample(&phi, &opts.sample_nodes);
+        // The samples at the start of the cycle in progress.
+        let mut first = sample_phi_0.clone();
+        // The records of the cycle in progress, its starting state first.
+        let mut window = vec![self.initial_step(&mesh, &phi, v0, regions)?];
+        let mut cycles = Vec::new();
+        let mut converged = false;
+        for k in 1..=opts.max_cycles {
+            if k > 1 {
+                // The cycle starts where the previous one ended; the other
+                // records are dropped, so memory stays at one cycle.
+                let start = window.pop().expect("a cycle has at least one step");
+                window.clear();
+                window.push(start);
+            }
+            for j in 1..=n {
+                // The drive of level `j` at its phase within the period;
+                // the cycle end is phase 0 exactly, like the initial state.
+                let phase = if j == n { 0.0 } else { j as f64 * dt };
+                let v = self.volt(waveform, phase)?;
+                let t = ((k - 1) * n + j) as f64 * dt;
+                let (new, step) = self.advance(&mesh, &phi, &v, t, regions)?;
+                phi = new;
+                window.push(step);
+            }
+            let sample_phi = Ops::sample(&phi, &opts.sample_nodes);
+            let max_change = sample_phi
+                .iter()
+                .zip(&first)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f64, f64::max);
+            let t = window.last().expect("a cycle has at least one step").t;
+            cycles.push(EqsCycle {
+                k,
+                t,
+                sample_phi,
+                max_change,
+            });
+            if max_change <= opts.tol {
+                converged = true;
+                break;
+            }
+            first = cycles.last().expect("just pushed").sample_phi.clone();
+        }
+        Ok(EqsPeriodicHistory {
+            terminal_names: self.ops.term_names.clone(),
+            floating_names: self.ops.float_names.clone(),
+            region_names: regions.iter().map(|r| r.name.clone()).collect(),
+            sample_phi_0,
+            cycles,
+            steps: window,
+            converged,
+            phi_final: phi,
+        })
+    }
+
+    /// Check the mesh and the requested regions against the assembled system.
+    fn check_run(
+        &self,
+        mesh: &EqsMesh<'_>,
+        regions: &[EqsRegion],
+    ) -> Result<(), ElectrostaticError> {
+        self.ops.check_mesh(mesh)?;
         for r in regions {
             if r.tets.is_empty() || r.tets.iter().any(|&t| t >= self.ops.n_elems) {
                 return Err(shape(format!(
@@ -709,113 +928,164 @@ impl EqsSystem {
                 )));
             }
         }
+        Ok(())
+    }
+
+    /// The drive `waveform(t)`, checked against the terminal count.
+    fn volt(
+        &self,
+        waveform: &dyn Fn(f64) -> Vec<f64>,
+        t: f64,
+    ) -> Result<Vec<f64>, ElectrostaticError> {
+        let v = waveform(t);
         let nt = self.n_terminals();
-        let volt = |t: f64| -> Result<Vec<f64>, ElectrostaticError> {
-            let v = waveform(t);
-            if v.len() != nt {
-                return Err(shape(format!(
-                    "waveform length {} != terminal count {nt}",
-                    v.len()
-                )));
-            }
-            if let Some(x) = v.iter().find(|x| !x.is_finite()) {
-                return Err(shape(format!("non-finite waveform value {x}")));
-            }
-            Ok(v)
-        };
-        let dt = self.opts.dt;
+        if v.len() != nt {
+            return Err(shape(format!(
+                "waveform length {} != terminal count {nt}",
+                v.len()
+            )));
+        }
+        if let Some(x) = v.iter().find(|x| !x.is_finite()) {
+            return Err(shape(format!("non-finite waveform value {x}")));
+        }
+        Ok(v)
+    }
+
+    /// The record of a state `phi` under drive `v` that no step leads into
+    /// (the start of a run): conduction currents only, no displacement
+    /// current and no charge residual.
+    fn initial_step(
+        &self,
+        mesh: &EqsMesh<'_>,
+        phi: &[f64],
+        v: Vec<f64>,
+        regions: &[EqsRegion],
+    ) -> Result<EqsStep, ElectrostaticError> {
+        let ops = &self.ops;
+        let kphi = spmv(ops.k.as_ref(), phi);
+        let i_cond: Vec<f64> = ops
+            .term_nodes
+            .iter()
+            .map(|n| Ops::sum_over(n, &kphi))
+            .collect();
+        let floating_current: Vec<f64> = ops
+            .float_nodes
+            .iter()
+            .map(|n| Ops::sum_over(n, &kphi))
+            .collect();
+        Ok(EqsStep {
+            t: 0.0,
+            v,
+            floating_phi: ops.float_nodes.iter().map(|n| phi[n[0] as usize]).collect(),
+            i_disp: vec![0.0; ops.term_nodes.len()],
+            i_cond,
+            floating_current,
+            region_e: region_fields(mesh, phi, regions)?,
+            charge_residual: None,
+        })
+    }
+
+    /// One θ-method step from `phi` under the drive `v` of the new time
+    /// level `t`: the new nodal potential and its record.
+    fn advance(
+        &self,
+        mesh: &EqsMesh<'_>,
+        phi: &[f64],
+        v: &[f64],
+        t: f64,
+        regions: &[EqsRegion],
+    ) -> Result<(Vec<f64>, EqsStep), ElectrostaticError> {
         let th = self.opts.theta;
         let ops = &self.ops;
+        let w = ops.pinned(v);
+        let bphi = spmv(self.b_full.as_ref(), phi);
+        let aw = spmv(self.a_full.as_ref(), &w);
+        let rhs_full: Vec<f64> = bphi.iter().zip(&aw).map(|(b, a)| b - a).collect();
+        let u = lu_solve(&self.lu_a, &ops.reduce_vec(&rhs_full));
+        check_finite(&u, "time step")?;
+        let new = ops.expand(&u, &w);
 
-        let v0 = volt(0.0)?;
-        let mut phi = self.electrostatic_state(&v0)?;
-        let mut steps = Vec::with_capacity(n_steps + 1);
-        {
-            let kphi = spmv(ops.k.as_ref(), &phi);
-            let i_cond: Vec<f64> = ops
-                .term_nodes
-                .iter()
-                .map(|n| Ops::sum_over(n, &kphi))
-                .collect();
-            let floating_current: Vec<f64> = ops
-                .float_nodes
-                .iter()
-                .map(|n| Ops::sum_over(n, &kphi))
-                .collect();
-            steps.push(EqsStep {
-                t: 0.0,
-                v: v0,
-                floating_phi: ops.float_nodes.iter().map(|n| phi[n[0] as usize]).collect(),
-                i_disp: vec![0.0; nt],
-                i_cond,
-                floating_current,
-                region_e: region_fields(&mesh, &phi, regions)?,
-                charge_residual: None,
-            });
-        }
-        for s in 1..=n_steps {
-            let t = s as f64 * dt;
-            let v = volt(t)?;
-            let w = ops.pinned(&v);
-            let bphi = spmv(self.b_full.as_ref(), &phi);
-            let aw = spmv(self.a_full.as_ref(), &w);
-            let rhs_full: Vec<f64> = bphi.iter().zip(&aw).map(|(b, a)| b - a).collect();
-            let u = lu_solve(&self.lu_a, &ops.reduce_vec(&rhs_full));
-            check_finite(&u, "time step")?;
-            let new = ops.expand(&u, &w);
-
-            let k_new = spmv(ops.k.as_ref(), &new);
-            let k_old = spmv(ops.k.as_ref(), &phi);
-            let dphi: Vec<f64> = new.iter().zip(&phi).map(|(a, b)| (a - b) / dt).collect();
-            let cd = spmv(ops.c.as_ref(), &dphi);
-            let cond: Vec<f64> = k_new
-                .iter()
-                .zip(&k_old)
-                .map(|(a, b)| th * a + (1.0 - th) * b)
-                .collect();
-            let i_cond: Vec<f64> = ops
-                .term_nodes
-                .iter()
-                .map(|n| Ops::sum_over(n, &cond))
-                .collect();
-            let i_disp: Vec<f64> = ops
-                .term_nodes
-                .iter()
-                .map(|n| Ops::sum_over(n, &cd))
-                .collect();
-            let floating_current: Vec<f64> = ops
-                .float_nodes
-                .iter()
-                .map(|n| Ops::sum_over(n, &cond) + Ops::sum_over(n, &cd))
-                .collect();
-            let tot_terms: f64 = i_cond.iter().zip(&i_disp).map(|(a, b)| a + b).sum();
-            let tot_float: f64 = floating_current.iter().sum();
-            let scale = i_cond
-                .iter()
-                .zip(&i_disp)
-                .map(|(a, b)| (a + b).abs())
-                .fold(0.0_f64, f64::max)
-                .max(f64::MIN_POSITIVE);
-            steps.push(EqsStep {
+        let dt = self.opts.dt;
+        let k_new = spmv(ops.k.as_ref(), &new);
+        let k_old = spmv(ops.k.as_ref(), phi);
+        let dphi: Vec<f64> = new.iter().zip(phi).map(|(a, b)| (a - b) / dt).collect();
+        let cd = spmv(ops.c.as_ref(), &dphi);
+        let cond: Vec<f64> = k_new
+            .iter()
+            .zip(&k_old)
+            .map(|(a, b)| th * a + (1.0 - th) * b)
+            .collect();
+        let i_cond: Vec<f64> = ops
+            .term_nodes
+            .iter()
+            .map(|n| Ops::sum_over(n, &cond))
+            .collect();
+        let i_disp: Vec<f64> = ops
+            .term_nodes
+            .iter()
+            .map(|n| Ops::sum_over(n, &cd))
+            .collect();
+        let floating_current: Vec<f64> = ops
+            .float_nodes
+            .iter()
+            .map(|n| Ops::sum_over(n, &cond) + Ops::sum_over(n, &cd))
+            .collect();
+        let tot_terms: f64 = i_cond.iter().zip(&i_disp).map(|(a, b)| a + b).sum();
+        let tot_float: f64 = floating_current.iter().sum();
+        let scale = i_cond
+            .iter()
+            .zip(&i_disp)
+            .map(|(a, b)| (a + b).abs())
+            .fold(0.0_f64, f64::max)
+            .max(f64::MIN_POSITIVE);
+        let floating_phi: Vec<f64> = ops.float_nodes.iter().map(|n| new[n[0] as usize]).collect();
+        let region_e = region_fields(mesh, &new, regions)?;
+        Ok((
+            new,
+            EqsStep {
                 t,
-                v,
-                floating_phi: ops.float_nodes.iter().map(|n| new[n[0] as usize]).collect(),
+                v: v.to_vec(),
+                floating_phi,
                 i_cond,
                 i_disp,
                 floating_current,
-                region_e: region_fields(&mesh, &new, regions)?,
+                region_e,
                 charge_residual: Some((tot_terms + tot_float).abs() / scale),
-            });
-            phi = new;
-        }
-        Ok(EqsHistory {
-            terminal_names: ops.term_names.clone(),
-            floating_names: ops.float_names.clone(),
-            region_names: regions.iter().map(|r| r.name.clone()).collect(),
-            steps,
-            phi_final: phi,
-        })
+            },
+        ))
     }
+}
+
+/// Validate the periodic-driver options against a mesh of `n_nodes` nodes.
+fn check_periodic_options(
+    opts: &EqsPeriodicOptions,
+    n_nodes: usize,
+) -> Result<(), ElectrostaticError> {
+    if opts.steps_per_period == 0 {
+        return Err(shape("steps_per_period must be >= 1".into()));
+    }
+    if opts.max_cycles == 0 {
+        return Err(shape("max_cycles must be >= 1".into()));
+    }
+    if opts.max_cycles.checked_mul(opts.steps_per_period).is_none() {
+        return Err(shape(format!(
+            "max_cycles x steps_per_period = {} x {} overflows",
+            opts.max_cycles, opts.steps_per_period
+        )));
+    }
+    if !(opts.tol.is_finite() && opts.tol >= 0.0) {
+        return Err(shape(format!(
+            "tol must be finite and >= 0, got {}",
+            opts.tol
+        )));
+    }
+    if opts.sample_nodes.is_empty() {
+        return Err(shape("sample_nodes must not be empty".into()));
+    }
+    if let Some(&n) = opts.sample_nodes.iter().find(|&&n| n as usize >= n_nodes) {
+        return Err(shape(format!("sample node {n} >= node count {n_nodes}")));
+    }
+    Ok(())
 }
 
 /// Volume-averaged `E = −∇φ` per region, over the 3-D tets or the revolved

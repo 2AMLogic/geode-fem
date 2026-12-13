@@ -13,13 +13,17 @@
 //! The axisymmetric sibling (issue #1977) runs the same Maxwell–Wagner
 //! relaxation on two leaky coaxial shells, `C_j = 2π ε_j L / ln(r_out/j /
 //! r_in/j)` in series, on a tagged `(r, z)` meridian triangle mesh.
+//!
+//! The periodic driver (issue #1978) steps the bar under one rectangular
+//! pulse per period to the fixed point of the same lumped model.
 #![allow(clippy::needless_range_loop)]
 
 use geode_core::assembly::conduction::{
     ConductionOptions, ConductionTerminal, assemble_conduction,
 };
 use geode_core::assembly::eqs_transient::{
-    EqsFloating, EqsOptions, EqsRegion, EqsTerminal, assemble_eqs, eqs_admittance,
+    EqsFloating, EqsOptions, EqsPeriodicOptions, EqsRegion, EqsTerminal, assemble_eqs,
+    eqs_admittance,
 };
 use geode_core::mesh::{TetMesh, cube_tet_mesh};
 
@@ -711,4 +715,113 @@ mod axisymmetric {
         }];
         assert!(tri_sys.run_axisymmetric(&x.m, &step, 1, &oob).is_err());
     }
+}
+
+#[test]
+fn periodic_driver_keeps_the_state_and_checks_its_options() {
+    let c = case(1e-10, 3e-10);
+    let t = tau(&c);
+    let n = 500;
+    let dt = t / n as f64;
+    let sys = assemble_eqs(
+        &c.m,
+        &c.eps,
+        &c.sigma,
+        &terms(&c.m),
+        &[],
+        EqsOptions { dt, theta: 1.0 },
+    )
+    .unwrap();
+    // One pulse of `V0` over the first half of every period (`a` driven,
+    // `b` grounded), closed at its falling edge.
+    let period = t;
+    let pulse = |ph: f64| vec![if ph <= 0.5 * period { V0 } else { 0.0 }, 0.0];
+    let mid = mid(&c.m);
+    let opts = EqsPeriodicOptions {
+        steps_per_period: n,
+        sample_nodes: mid.clone(),
+        tol: 1e-9,
+        max_cycles: 400,
+    };
+    let h = sys.run_periodic(&c.m, &pulse, opts.clone(), &[]).unwrap();
+    assert!(h.converged);
+    let k = h.cycles.len();
+    assert!(k > 2 && k < opts.max_cycles);
+    assert_eq!(h.cycles[k - 1].k, k);
+    // The per-cycle change shrinks geometrically and ends within `tol`.
+    for w in h.cycles.windows(2) {
+        assert!(w[1].max_change < w[0].max_change);
+    }
+    assert!(h.cycles[k - 1].max_change <= opts.tol);
+    assert!(h.cycles[..k - 1].iter().all(|c| c.max_change > opts.tol));
+    // The state carries over: every cycle ends on a different potential.
+    assert_ne!(h.sample_phi_0, h.cycles[0].sample_phi);
+    for w in h.cycles.windows(2) {
+        assert_ne!(w[0].sample_phi, w[1].sample_phi);
+    }
+    // The records of the last cycle only, with absolute times.
+    assert_eq!(h.steps.len(), n + 1);
+    assert_eq!(h.cycles[k - 1].t, (k * n) as f64 * dt);
+    assert!((h.steps[0].t - ((k - 1) * n) as f64 * dt).abs() < 1e-12 * period);
+    assert_eq!(h.steps[n].t, h.cycles[k - 1].t);
+    assert_eq!(h.steps[n].v[0], V0);
+    // Fixed point of the lumped model: the drive-side layer is layer 1,
+    // `(C₁+C₂) φ' + (G₁+G₂) φ = C₁ V' + G₁ V`, so a drive jump `ΔV` moves
+    // the interface by `J = ΔV C₁/(C₁+C₂)` and a held `V0` relaxes towards
+    // `V₀ G₁/(G₁+G₂)`.
+    let (c_sum, g_sum) = (c.c[0] + c.c[1], c.g[0] + c.g[1]);
+    let (j, phi_inf) = (V0 * c.c[0] / c_sum, V0 * c.g[0] / g_sum);
+    let (e_w, e_off) = ((-0.5 * period / t).exp(), (-0.5 * period / t).exp());
+    let fixed = (e_off * (phi_inf * (1.0 - e_w) - j) + j) / (1.0 - e_w * e_off);
+    assert!((fixed - j).abs() > 0.1 * V0);
+    // P1 reproduces the electrostatic divider exactly ...
+    assert!(h.sample_phi_0.iter().all(|p| (p - j).abs() < 1e-9 * V0));
+    // ... and backward Euler reaches the fixed point to its O(dt) error.
+    assert!(
+        h.cycles[k - 1]
+            .sample_phi
+            .iter()
+            .all(|p| (p - fixed).abs() < 2e-3 * V0),
+        "{:?} against {fixed}",
+        h.cycles[k - 1].sample_phi
+    );
+    // The cycle limit ends the run first.
+    let short = sys
+        .run_periodic(
+            &c.m,
+            &pulse,
+            EqsPeriodicOptions {
+                max_cycles: 2,
+                ..opts.clone()
+            },
+            &[],
+        )
+        .unwrap();
+    assert!(!short.converged);
+    assert_eq!(short.cycles.len(), 2);
+    assert_eq!(short.steps.len(), n + 1);
+    assert_eq!(short.steps[0].t, n as f64 * dt);
+    assert_eq!(short.cycles[0].sample_phi, h.cycles[0].sample_phi);
+    // Option checks.
+    let bad = |steps_per_period, sample_nodes: Vec<u32>, tol, max_cycles| {
+        sys.run_periodic(
+            &c.m,
+            &pulse,
+            EqsPeriodicOptions {
+                steps_per_period,
+                sample_nodes,
+                tol,
+                max_cycles,
+            },
+            &[],
+        )
+        .is_err()
+    };
+    assert!(bad(0, mid.clone(), 1.0, 1));
+    assert!(bad(n, Vec::new(), 1.0, 1));
+    assert!(bad(n, vec![c.m.n_nodes() as u32], 1.0, 1));
+    assert!(bad(n, mid.clone(), -1.0, 1));
+    assert!(bad(n, mid.clone(), f64::NAN, 1));
+    assert!(bad(n, mid, 1.0, 0));
+    assert!(bad(usize::MAX, vec![0], 1.0, usize::MAX));
 }

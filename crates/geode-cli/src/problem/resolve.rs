@@ -93,20 +93,25 @@ pub(super) fn resolve_group_tags(
             .collect(),
         None => Vec::new(),
     };
-    let (eqs_terminal_tags, eqs_floating_tags): (Vec<Option<i32>>, Vec<Option<i32>>) =
-        match &spec.eqs {
-            Some(e) => (
-                e.terminals
-                    .iter()
-                    .map(|t| resolve(2, &t.name, "eqs terminal"))
-                    .collect(),
-                e.floating
-                    .iter()
-                    .map(|n| resolve(2, n, "eqs floating conductor"))
-                    .collect(),
-            ),
-            None => (Vec::new(), Vec::new()),
-        };
+    let (eqs_terminal_tags, eqs_floating_tags, eqs_sample_tags) = match &spec.eqs {
+        Some(e) => (
+            e.terminals
+                .iter()
+                .map(|t| resolve(2, &t.name, "eqs terminal"))
+                .collect::<Vec<Option<i32>>>(),
+            e.floating
+                .iter()
+                .map(|n| resolve(2, n, "eqs floating conductor"))
+                .collect::<Vec<Option<i32>>>(),
+            e.transient
+                .iter()
+                .filter_map(|t| t.pulse_train.as_ref())
+                .flat_map(|p| &p.samples)
+                .map(|n| resolve(2, n, "eqs sample"))
+                .collect::<Vec<Option<i32>>>(),
+        ),
+        None => (Vec::new(), Vec::new(), Vec::new()),
+    };
     let heat_region_names: Vec<&str> = match (&spec.thermal, &spec.self_heating) {
         (Some(t), _) => t
             .regions
@@ -239,6 +244,7 @@ pub(super) fn resolve_group_tags(
         conduction_terminal: resolved(conduction_tags),
         eqs_terminal: resolved(eqs_terminal_tags),
         eqs_floating: resolved(eqs_floating_tags),
+        eqs_sample: resolved(eqs_sample_tags),
         heat_region: resolved(heat_region_tags),
         heat_fixed: resolved(heat_fixed_tags),
         heat_terminal: resolved(heat_terminal_tags),

@@ -626,10 +626,13 @@ pub enum EqsMode {
     Transient {
         /// Time step (s).
         dt: f64,
-        /// Number of steps.
+        /// Number of steps (the most a pulse-train run takes).
         n_steps: usize,
         /// θ-method weight.
         theta: f64,
+        /// The periodic pulse-train driver, when `transient.pulse_train`
+        /// is given (issue #1978).
+        pulse_train: Option<EqsPulseTrainTarget>,
     },
     /// Small-signal admittance at these frequencies (Hz).
     Frequencies(Vec<f64>),
@@ -653,6 +656,34 @@ pub struct EqsTarget {
     pub regions: Vec<EqsRegionTarget>,
     /// Transient or admittance (admittance: 3-D meshes only, issue #1977).
     pub mode: EqsMode,
+}
+
+/// One sampled boundary group of a `transient.pulse_train` block: its
+/// free nodes are the interface sample nodes (issue #1978).
+#[derive(Debug, Clone)]
+pub struct EqsSampleSet {
+    /// Physical-group name.
+    pub name: String,
+    /// Sorted, deduplicated free nodes of the group.
+    pub nodes: Vec<u32>,
+}
+
+/// A resolved `transient.pulse_train` block (issue #1978).
+#[derive(Debug, Clone)]
+pub struct EqsPulseTrainTarget {
+    /// Period `T` (s): that of the terminals' `pulse_train` waveforms.
+    pub period: f64,
+    /// Time steps per period.
+    pub steps_per_period: usize,
+    /// Sampled boundary groups, in spec order.
+    pub samples: Vec<EqsSampleSet>,
+    /// Sorted, deduplicated free nodes of every sampled group, in the
+    /// order the core samples them.
+    pub sample_nodes: Vec<u32>,
+    /// Convergence tolerance (V) on the per-cycle change.
+    pub tol_v: f64,
+    /// Cycle limit.
+    pub max_cycles: usize,
 }
 
 /// One resolved open current path of an inductance spec.
@@ -1322,6 +1353,7 @@ struct GroupTags {
     conduction_terminal: Vec<i32>,
     eqs_terminal: Vec<i32>,
     eqs_floating: Vec<i32>,
+    eqs_sample: Vec<i32>,
     heat_region: Vec<i32>,
     heat_fixed: Vec<i32>,
     heat_terminal: Vec<i32>,
@@ -1691,6 +1723,7 @@ pub fn load_parsed(
                 e,
                 &tags.eqs_terminal,
                 &tags.eqs_floating,
+                &tags.eqs_sample,
                 eps_f_m,
                 sigma,
                 regions,
@@ -1865,20 +1898,25 @@ fn load_axisymmetric_problem(
             ),
             None => (Vec::new(), Vec::new()),
         };
-    let (eqs_terminal_tags, eqs_floating_tags): (Vec<Option<i32>>, Vec<Option<i32>>) =
-        match &spec.eqs {
-            Some(e) => (
-                e.terminals
-                    .iter()
-                    .map(|t| resolve(1, &t.name, "eqs terminal"))
-                    .collect(),
-                e.floating
-                    .iter()
-                    .map(|n| resolve(1, n, "eqs floating conductor"))
-                    .collect(),
-            ),
-            None => (Vec::new(), Vec::new()),
-        };
+    let (eqs_terminal_tags, eqs_floating_tags, eqs_sample_tags) = match &spec.eqs {
+        Some(e) => (
+            e.terminals
+                .iter()
+                .map(|t| resolve(1, &t.name, "eqs terminal"))
+                .collect::<Vec<Option<i32>>>(),
+            e.floating
+                .iter()
+                .map(|n| resolve(1, n, "eqs floating conductor"))
+                .collect::<Vec<Option<i32>>>(),
+            e.transient
+                .iter()
+                .filter_map(|t| t.pulse_train.as_ref())
+                .flat_map(|p| &p.samples)
+                .map(|n| resolve(1, n, "eqs sample"))
+                .collect::<Vec<Option<i32>>>(),
+        ),
+        None => (Vec::new(), Vec::new(), Vec::new()),
+    };
     let conduction_tags = spec
         .conduction
         .iter()
@@ -1903,6 +1941,7 @@ fn load_axisymmetric_problem(
     let cap_ground_tags = resolved(cap_ground_tags);
     let eqs_terminal_tags = resolved(eqs_terminal_tags);
     let eqs_floating_tags = resolved(eqs_floating_tags);
+    let eqs_sample_tags = resolved(eqs_sample_tags);
 
     // Resolve per-triangle materials (dim-2 physical groups; unlisted default to vacuum).
     let mut eps_by_tag: BTreeMap<i32, c64> = BTreeMap::new();
@@ -2026,6 +2065,7 @@ fn load_axisymmetric_problem(
                 e,
                 &eqs_terminal_tags,
                 &eqs_floating_tags,
+                &eqs_sample_tags,
                 eps_f_m,
                 sigma,
                 regions,

@@ -1,7 +1,7 @@
 //! EQS-spec validation and resolution (issue #1494).
 
 use super::*;
-use crate::spec::{EqsSpec, WaveformSpec};
+use crate::spec::{EqsPulseTrainSpec, EqsSpec, EqsTransientSpec, WaveformSpec};
 
 /// Upper bound on `transient` steps (the history is held in memory).
 const MAX_EQS_STEPS: usize = 1_000_000;
@@ -14,6 +14,26 @@ fn finite_nonneg(what: &str, x: f64) -> Result<(), CliError> {
     } else {
         Err(invalid(format!("{what} must be finite and >= 0 (got {x})")))
     }
+}
+
+/// The five pulse-shape fields shared by the `pulse` and `pulse_train`
+/// waveform kinds: times finite and `>= 0`, level finite.
+fn validate_pulse_shape(
+    at: &str,
+    delay: f64,
+    rise: f64,
+    width: f64,
+    fall: f64,
+    v: f64,
+) -> Result<(), CliError> {
+    finite_nonneg(&format!("{at}.delay"), delay)?;
+    finite_nonneg(&format!("{at}.rise"), rise)?;
+    finite_nonneg(&format!("{at}.width"), width)?;
+    finite_nonneg(&format!("{at}.fall"), fall)?;
+    if !v.is_finite() {
+        return Err(invalid(format!("{at}.v must be finite (got {v})")));
+    }
+    Ok(())
 }
 
 fn validate_waveform(terminal: &str, w: &WaveformSpec) -> Result<(), CliError> {
@@ -31,13 +51,27 @@ fn validate_waveform(terminal: &str, w: &WaveformSpec) -> Result<(), CliError> {
             width,
             fall,
             v,
+        } => validate_pulse_shape(&at, *delay, *rise, *width, *fall, *v)?,
+        WaveformSpec::PulseTrain {
+            period,
+            delay,
+            rise,
+            width,
+            fall,
+            v,
         } => {
-            finite_nonneg(&format!("{at}.delay"), *delay)?;
-            finite_nonneg(&format!("{at}.rise"), *rise)?;
-            finite_nonneg(&format!("{at}.width"), *width)?;
-            finite_nonneg(&format!("{at}.fall"), *fall)?;
-            if !v.is_finite() {
-                return Err(invalid(format!("{at}.v must be finite (got {v})")));
+            if !(period.is_finite() && *period > 0.0) {
+                return Err(invalid(format!(
+                    "{at}.period must be finite and > 0 (got {period})"
+                )));
+            }
+            validate_pulse_shape(&at, *delay, *rise, *width, *fall, *v)?;
+            let end = delay + rise + width + fall;
+            if end > period * (1.0 + END_TIME_REL_TOL) {
+                return Err(invalid(format!(
+                    "{at}: the pulse ends at {end} s, after its period {period} s — shorten the \
+                     pulse or lengthen the period so one period holds the whole pulse"
+                )));
             }
         }
         WaveformSpec::Pl { points } => {
@@ -61,6 +95,110 @@ fn validate_waveform(terminal: &str, w: &WaveformSpec) -> Result<(), CliError> {
                 }
             }
         }
+    }
+    Ok(())
+}
+
+/// Validate the drives for a limit-cycle run and return their common period.
+fn pulse_train_period(e: &EqsSpec, t: &EqsTransientSpec) -> Result<Option<f64>, CliError> {
+    if t.pulse_train.is_none() {
+        return Ok(None);
+    }
+    let mut first: Option<(&str, f64)> = None;
+    for term in &e.terminals {
+        if let Some(WaveformSpec::PulseTrain { period, .. }) = &term.waveform {
+            match first {
+                Some((name, p0)) if p0 != *period => {
+                    return Err(invalid(format!(
+                        "eqs.terminals[{name}] and eqs.terminals[{}] have `pulse_train` periods \
+                         {p0} and {period}: the pulse-train driver runs one period",
+                        term.name
+                    )));
+                }
+                Some(_) => {}
+                None => first = Some((&term.name, *period)),
+            }
+        }
+    }
+    let (_, period) = first.ok_or_else(needs_pulse_train_waveform)?;
+    for term in &e.terminals {
+        let periodic = match &term.waveform {
+            Some(WaveformSpec::PulseTrain { .. }) => true,
+            Some(WaveformSpec::Step { t0, v }) => *t0 == 0.0 || *v == 0.0,
+            Some(WaveformSpec::Pulse { v, .. }) => *v == 0.0,
+            Some(WaveformSpec::Pl { points }) => points.windows(2).all(|p| p[0][1] == p[1][1]),
+            None => false,
+        };
+        if !periodic {
+            return Err(invalid(format!(
+                "eqs.terminals[{}]: a periodic run requires a pulse train or a constant bias",
+                term.name
+            )));
+        }
+    }
+    Ok(Some(period))
+}
+
+/// The rejection of a `transient.pulse_train` block without a
+/// `pulse_train` waveform to drive it.
+fn needs_pulse_train_waveform() -> CliError {
+    invalid(
+        "eqs.transient.pulse_train needs a `pulse_train` waveform on a terminal: its `period` \
+         is the driver's period",
+    )
+}
+
+/// Steps per cycle of a `pulse_train` transient: `n_steps`, or
+/// `round(period / dt)`. `None` when the step is missing or ambiguous, which
+/// the caller's own `dt` / `n_steps` rules report.
+fn steps_per_period(t: &EqsTransientSpec, period: f64) -> Option<usize> {
+    match (t.dt, t.n_steps) {
+        (Some(dt), _) => Some((period / dt).round() as usize),
+        (None, Some(n)) => Some(n),
+        (None, None) => None,
+    }
+}
+
+/// Rules of the `transient.pulse_train` block (issue #1978): the time grid
+/// puts every cycle end on a time level, and the sample set, tolerance and
+/// cycle limit are usable.
+fn validate_pulse_train(
+    period: f64,
+    t: &EqsTransientSpec,
+    p: &EqsPulseTrainSpec,
+) -> Result<(), CliError> {
+    let at = "eqs.transient.pulse_train";
+    if t.t_end.is_some() {
+        return Err(invalid(format!(
+            "{at} takes no `t_end`: the run ends when the per-cycle change is within `tol_v`, or \
+             after `max_cycles`"
+        )));
+    }
+    if p.samples.is_empty() {
+        return Err(invalid(format!(
+            "{at}.samples must name at least one boundary group whose free nodes are sampled"
+        )));
+    }
+    if !(p.tol_v.is_finite() && p.tol_v >= 0.0) {
+        return Err(invalid(format!(
+            "{at}.tol_v must be finite and >= 0 (got {})",
+            p.tol_v
+        )));
+    }
+    if !(1..=MAX_EQS_STEPS).contains(&p.max_cycles) {
+        return Err(invalid(format!(
+            "{at}.max_cycles must be in [1, {MAX_EQS_STEPS}] (got {})",
+            p.max_cycles
+        )));
+    }
+    if let Some(n) = steps_per_period(t, period)
+        && n.saturating_mul(p.max_cycles) > MAX_EQS_STEPS
+    {
+        return Err(invalid(format!(
+            "{at}: {n} steps per cycle x max_cycles = {} is more than the {MAX_EQS_STEPS} steps \
+             a transient may take",
+            p.max_cycles
+        )));
     }
     Ok(())
 }
@@ -118,12 +256,25 @@ pub(super) fn validate_eqs(spec: &ProblemSpec) -> Result<(), CliError> {
                     }
                 }
             }
-            if !(t.t_end.is_finite() && t.t_end > 0.0) {
-                return Err(invalid(format!(
-                    "eqs.transient.t_end must be finite and > 0 (got {})",
-                    t.t_end
-                )));
+            let period = pulse_train_period(e, t)?;
+            if let Some(t_end) = t.t_end {
+                if !(t_end.is_finite() && t_end > 0.0) {
+                    return Err(invalid(format!(
+                        "eqs.transient.t_end must be finite and > 0 (got {t_end})"
+                    )));
+                }
+            } else if t.pulse_train.is_none() {
+                return Err(invalid(
+                    "eqs.transient needs `t_end` (the end time in seconds, > 0) for a single run",
+                ));
             }
+            // The time a single run (`t_end`) or one cycle (the `pulse_train`
+            // period) spans; both must be an integer number of steps.
+            let (span, what) = match (t.t_end, period) {
+                (Some(t_end), _) => (t_end, "t_end"),
+                (None, Some(period)) => (period, "the `pulse_train` period"),
+                (None, None) => unreachable!("rejected above"),
+            };
             match (t.dt, t.n_steps) {
                 (Some(_), Some(_)) => {
                     return Err(invalid(
@@ -141,22 +292,26 @@ pub(super) fn validate_eqs(spec: &ProblemSpec) -> Result<(), CliError> {
                             "eqs.transient.dt must be finite and > 0 (got {dt})"
                         )));
                     }
-                    let ratio = t.t_end / dt;
+                    let ratio = span / dt;
                     let n = ratio.round();
                     if (ratio - n).abs() > END_TIME_REL_TOL * ratio.max(1.0) {
+                        let (unit, hint) = if t.pulse_train.is_some() {
+                            ("period lengths", "so every cycle ends on a time level")
+                        } else {
+                            ("end times", "so the run reaches the requested end time")
+                        };
                         return Err(invalid(format!(
-                            "eqs.transient: t_end = {} is not an integer multiple of dt = {dt} \
-                             (t_end / dt = {ratio}; nearest end times {} and {}) — adjust t_end \
-                             or dt so the run reaches the requested end time",
-                            t.t_end,
+                            "eqs.transient: {what} = {span} is not an integer multiple of dt = \
+                             {dt} ({what} / dt = {ratio}; nearest {unit} {} and {}) — adjust it \
+                             or dt {hint}",
                             ratio.floor() * dt,
                             ratio.ceil() * dt
                         )));
                     }
                     if !(1.0..=MAX_EQS_STEPS as f64).contains(&n) {
                         return Err(invalid(format!(
-                            "eqs.transient: t_end / dt = {} steps is outside [1, {MAX_EQS_STEPS}]",
-                            t.t_end / dt
+                            "eqs.transient: {what} / dt = {ratio} steps is outside \
+                             [1, {MAX_EQS_STEPS}]"
                         )));
                     }
                 }
@@ -174,6 +329,9 @@ pub(super) fn validate_eqs(spec: &ProblemSpec) -> Result<(), CliError> {
                      Crank-Nicolson",
                     t.theta
                 )));
+            }
+            if let (Some(p), Some(period)) = (&t.pulse_train, period) {
+                validate_pulse_train(period, t, p)?;
             }
         }
         (None, Some(f)) => {
@@ -277,10 +435,12 @@ pub(super) fn validate_eqs(spec: &ProblemSpec) -> Result<(), CliError> {
 /// elements (dim-2 triangles in 3-D, dim-1 lines in 2-D axisymmetric) and
 /// node sets and build the per-element material arrays. Conductors that
 /// share a mesh node are electrically shorted and rejected.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_eqs(
     e: &EqsSpec,
     terminal_tags: &[i32],
     floating_tags: &[i32],
+    sample_tags: &[i32],
     eps_f_m: Vec<f64>,
     sigma_s_m: Vec<f64>,
     regions: Vec<EqsRegionTarget>,
@@ -323,15 +483,71 @@ pub(super) fn resolve_eqs(
     let waveforms = e.terminals.iter().map(|t| t.waveform.clone()).collect();
     let mode = match (&e.transient, &e.frequencies) {
         (Some(t), _) => {
-            let (dt, n_steps) = match (t.dt, t.n_steps) {
-                (Some(dt), _) => (dt, (t.t_end / dt).round() as usize),
-                (None, Some(n)) => (t.t_end / n as f64, n),
+            let period = pulse_train_period(e, t)?;
+            let span = match (t.t_end, period) {
+                (Some(t_end), _) => t_end,
+                (None, Some(period)) => period,
                 (None, None) => unreachable!("validated"),
+            };
+            let (dt, steps) = match (t.dt, t.n_steps) {
+                (Some(dt), _) => (dt, (span / dt).round() as usize),
+                (None, Some(n)) => (span / n as f64, n),
+                (None, None) => unreachable!("validated"),
+            };
+            let pulse_train = match (&t.pulse_train, period) {
+                (Some(p), Some(period)) => {
+                    let is_conductor =
+                        |n: &u32| all.iter().any(|c| c.nodes.binary_search(n).is_ok());
+                    let samples: Vec<EqsSampleSet> = p
+                        .samples
+                        .iter()
+                        .zip(sample_tags)
+                        .map(|(name, &tag)| {
+                            let nodes: Vec<u32> = surface(name, tag, "eqs sample")?
+                                .distinct_nodes()
+                                .into_iter()
+                                .filter(|n| !is_conductor(n))
+                                .collect();
+                            if nodes.is_empty() {
+                                return Err(invalid(format!(
+                                    "eqs.transient.pulse_train: every node of sample group \
+                                     `{name}` belongs to a terminal or floating conductor; sample an \
+                                     interface with free nodes"
+                                )));
+                            }
+                            Ok(EqsSampleSet {
+                                name: name.clone(),
+                                nodes,
+                            })
+                        })
+                        .collect::<Result<_, CliError>>()?;
+                    let mut sample_nodes: Vec<u32> = samples
+                        .iter()
+                        .flat_map(|s| s.nodes.iter().copied())
+                        .collect();
+                    sample_nodes.sort_unstable();
+                    sample_nodes.dedup();
+                    Some(EqsPulseTrainTarget {
+                        period,
+                        steps_per_period: steps,
+                        samples,
+                        sample_nodes,
+                        tol_v: p.tol_v,
+                        max_cycles: p.max_cycles,
+                    })
+                }
+                (None, _) => None,
+                (Some(_), None) => unreachable!("validated: `pulse_train` needs a waveform"),
+            };
+            let n_steps = match &pulse_train {
+                Some(p) => p.steps_per_period * p.max_cycles,
+                None => steps,
             };
             EqsMode::Transient {
                 dt,
                 n_steps,
                 theta: t.theta,
+                pulse_train,
             }
         }
         (None, Some(f)) => EqsMode::Frequencies(f.clone()),

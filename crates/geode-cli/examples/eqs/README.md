@@ -28,5 +28,8 @@ terminal currents to `3e-3`, and the `t → ∞` currents to `geode conduction`.
 Replace `transient` by `"frequencies": [..]` (Hz, and drop the terminal
 `waveform`s) for the small-signal admittance `Y = G + jωC` per frequency
 (`g_siemens`, `y_im_siemens`, `c_farad`; `c_farad` is `null` at 0 Hz).
-Waveform kinds: `step {t0, v}`, `pulse {delay, rise, width, fall, v}` and
+Waveform kinds: `step {t0, v}`, `pulse {delay, rise, width, fall, v}`,
+`pulse_train {period, delay, rise, width, fall, v}` (one unipolar pulse per
+period; with `transient.pulse_train = {samples, tol_v, max_cycles}` the run
+instead steps cycle by cycle to the periodic limit cycle, issue #1978) and
 `pl {points: [[t, v], ..]}`.

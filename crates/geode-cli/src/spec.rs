@@ -1039,6 +1039,27 @@ pub enum WaveformSpec {
         /// Pulse level (V).
         v: f64,
     },
+    /// Unipolar pulse train (issue #1978): the `pulse` shape (`0` until
+    /// `delay`, a rise over `rise`, flat for `width`, a fall over `fall`)
+    /// repeated every `period` seconds, `V(t) = pulse(t mod period)`. The
+    /// pulse must end within its period (`delay + rise + width + fall <=
+    /// period`). Like `pulse`, `V` is closed over its flat top: it has
+    /// the post-edge value at the time of a rising edge and the pre-edge
+    /// value at the time of a falling one.
+    PulseTrain {
+        /// Repetition period (s, finite, `> 0`).
+        period: f64,
+        /// Start of the rising edge within each period (s, `>= 0`).
+        delay: f64,
+        /// Rise time (s, `>= 0`).
+        rise: f64,
+        /// Flat-top width (s, `>= 0`).
+        width: f64,
+        /// Fall time (s, `>= 0`).
+        fall: f64,
+        /// Pulse level (V).
+        v: f64,
+    },
     /// Piecewise-linear `[[t, v], ...]` (`t` strictly increasing); the
     /// first / last value is held before / after the table.
     Pl {
@@ -1047,9 +1068,39 @@ pub enum WaveformSpec {
     },
 }
 
+/// The `pulse` shape at `t` (s), with an inclusive flat top. A grid sample
+/// within `edge_tolerance` of an instantaneous edge uses its value at the edge.
+fn pulse_value(
+    t: f64,
+    delay: f64,
+    rise: f64,
+    width: f64,
+    fall: f64,
+    v: f64,
+    edge_tolerance: f64,
+) -> f64 {
+    let u = t - delay;
+    let flat_end = rise + width;
+    let rise_tolerance = if rise == 0.0 { edge_tolerance } else { 0.0 };
+    let fall_tolerance = if fall == 0.0 { edge_tolerance } else { 0.0 };
+    if u < -rise_tolerance {
+        return 0.0;
+    }
+    let u = u.max(0.0);
+    if u < rise {
+        v * u / rise
+    } else if u - flat_end <= fall_tolerance {
+        v
+    } else if u < flat_end + fall {
+        v * (1.0 - (u - rise - width) / fall)
+    } else {
+        0.0
+    }
+}
+
 impl WaveformSpec {
     /// Value (V) at time `t` (s).
-    pub fn eval(&self, t: f64) -> f64 {
+    pub fn eval(&self, t: f64, dt: f64) -> f64 {
         match self {
             WaveformSpec::Step { t0, v } => {
                 if t >= *t0 {
@@ -1064,19 +1115,41 @@ impl WaveformSpec {
                 width,
                 fall,
                 v,
+            } => pulse_value(t, *delay, *rise, *width, *fall, *v, 0.0),
+            WaveformSpec::PulseTrain {
+                period,
+                delay,
+                rise,
+                width,
+                fall,
+                v,
             } => {
-                let u = t - delay;
-                if u < 0.0 {
-                    0.0
-                } else if u < *rise {
-                    v * u / rise
-                } else if u <= rise + width {
-                    *v
-                } else if u < rise + width + fall {
-                    v * (1.0 - (u - rise - width) / fall)
+                // Reduce whole periods in step indices so a rounded timestamp
+                // just below k * period still samples the start of the cycle.
+                let steps = period / dt;
+                let n = steps.round();
+                let (phase, scale) =
+                    if n >= 1.0 && n.is_finite() && (steps - n).abs() <= 2.0 * f64::EPSILON * n {
+                        let phase = (t / dt).round().rem_euclid(n) * dt;
+                        (phase, phase)
+                    } else {
+                        (t.rem_euclid(*period), t)
+                    };
+                // Account for rounding in the phase and edge arithmetic.
+                // Keep the tolerance below half a sample and half a period.
+                let roundoff = 4.0 * f64::EPSILON * scale;
+                let edge_tolerance = if roundoff < 0.5 * period.min(dt) {
+                    roundoff
                 } else {
                     0.0
-                }
+                };
+                // A fractional period can land on a later time level.
+                let (phase, edge_tolerance) = if phase.min(period - phase) <= edge_tolerance {
+                    (0.0, 0.0)
+                } else {
+                    (phase, edge_tolerance)
+                };
+                pulse_value(phase, *delay, *rise, *width, *fall, *v, edge_tolerance)
             }
             WaveformSpec::Pl { points } => {
                 let first = points[0];
@@ -1109,26 +1182,59 @@ pub struct EqsTerminalSpec {
     pub waveform: Option<WaveformSpec>,
 }
 
-/// θ-method time stepping of an `eqs` transient.
+/// θ-method time stepping of an `eqs` transient: either a single run to
+/// `t_end`, or — with [`EqsTransientSpec::pulse_train`] — a periodic
+/// pulse-train run that ends at convergence or at the cycle limit.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EqsTransientSpec {
     /// Time step (s, `> 0`). Give exactly one of `dt` and `n_steps`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dt: Option<f64>,
-    /// Number of steps (`>= 1`); `dt = t_end / n_steps`.
+    /// Number of steps (`>= 1`); `dt = t_end / n_steps`, or the steps per
+    /// period with `pulse_train` (`dt = period / n_steps`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub n_steps: Option<usize>,
-    /// End time (s, `> 0`).
-    pub t_end: f64,
+    /// End time (s, `> 0`). Required without `pulse_train` and not allowed
+    /// with it: a pulse-train run ends when the per-cycle change is within
+    /// `tol_v`, or after `max_cycles`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_end: Option<f64>,
     /// θ-method weight in `[0.5, 1]` (default `1`, backward Euler;
     /// `0.5` is Crank-Nicolson).
     #[serde(default = "default_eqs_theta")]
     pub theta: f64,
+    /// Opt-in periodic pulse-train driver (issue #1978). Needs a
+    /// `pulse_train` waveform on a terminal; its `period` is the driver's
+    /// period and must be an integer multiple of `dt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pulse_train: Option<EqsPulseTrainSpec>,
 }
 
 fn default_eqs_theta() -> f64 {
     1.0
+}
+
+/// Periodic pulse-train driver of an `eqs` transient (issue #1978).
+///
+/// The state is kept across periods and, at every cycle end `t = k T`, the
+/// potential of the sampled interface nodes is compared with the previous
+/// cycle's at the same phase. The report tells a converged limit cycle
+/// (`"converged"`, per-cycle change within `tol_v`) from a run that
+/// exhausted `max_cycles` first (`"cycle_limit"`).
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EqsPulseTrainSpec {
+    /// Interface sample nodes: dimension-2 physical groups (dimension-1
+    /// boundary curves on an axisymmetric meridian mesh) whose free nodes
+    /// are sampled, distinct, at least one, and none a terminal or floating
+    /// conductor.
+    pub samples: Vec<String>,
+    /// Convergence tolerance (V, finite, `>= 0`) on the per-cycle maximum
+    /// absolute change of the sampled potential.
+    pub tol_v: f64,
+    /// Cycle limit (`>= 1`): the run stops after this many periods.
+    pub max_cycles: usize,
 }
 
 /// Electro-quasi-static settings (`geode eqs`, issue #1494).

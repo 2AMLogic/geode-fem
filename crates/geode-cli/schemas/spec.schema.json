@@ -663,6 +663,36 @@
       ],
       "type": "object"
     },
+    "EqsPulseTrainSpec": {
+      "additionalProperties": false,
+      "description": "Periodic pulse-train driver of an `eqs` transient (issue #1978).\n\nThe state is kept across periods and, at every cycle end `t = k T`, the\npotential of the sampled interface nodes is compared with the previous\ncycle's at the same phase. The report tells a converged limit cycle\n(`\"converged\"`, per-cycle change within `tol_v`) from a run that\nexhausted `max_cycles` first (`\"cycle_limit\"`).",
+      "properties": {
+        "max_cycles": {
+          "description": "Cycle limit (`>= 1`): the run stops after this many periods.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "samples": {
+          "description": "Interface sample nodes: dimension-2 physical groups (dimension-1\nboundary curves on an axisymmetric meridian mesh) whose free nodes\nare sampled, distinct, at least one, and none a terminal or floating\nconductor.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tol_v": {
+          "description": "Convergence tolerance (V, finite, `>= 0`) on the per-cycle maximum\nabsolute change of the sampled potential.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "samples",
+        "tol_v",
+        "max_cycles"
+      ],
+      "type": "object"
+    },
     "EqsSpec": {
       "additionalProperties": false,
       "description": "Electro-quasi-static settings (`geode eqs`, issue #1494).\n\nSolves `div(sigma grad phi + d/dt(eps grad phi)) = 0`\n([`geode_core::assembly::eqs_transient`]) with per-region `eps_r` and\n`conductivity_s_m` from `materials[]` (every material needs\n`conductivity_s_m`; unlisted regions are vacuum, `sigma = 0`). Exactly\none of `transient` (time-domain response to the terminal waveforms) and\n`frequencies` (small-signal admittance) must be given. On an axisymmetric\nmeridian mesh (`mesh.geometry = \"axisymmetric\"`, issue #1977) materials\nare dim-2 triangle regions, electrodes dim-1 boundary curves, and only\n`transient` is supported.",
@@ -736,7 +766,7 @@
     },
     "EqsTransientSpec": {
       "additionalProperties": false,
-      "description": "θ-method time stepping of an `eqs` transient.",
+      "description": "θ-method time stepping of an `eqs` transient: either a single run to\n`t_end`, or — with [`EqsTransientSpec::pulse_train`] — a periodic\npulse-train run that ends at convergence or at the cycle limit.",
       "properties": {
         "dt": {
           "description": "Time step (s, `> 0`). Give exactly one of `dt` and `n_steps`.",
@@ -747,7 +777,7 @@
           ]
         },
         "n_steps": {
-          "description": "Number of steps (`>= 1`); `dt = t_end / n_steps`.",
+          "description": "Number of steps (`>= 1`); `dt = t_end / n_steps`, or the steps per\nperiod with `pulse_train` (`dt = period / n_steps`).",
           "format": "uint",
           "minimum": 0,
           "type": [
@@ -755,10 +785,24 @@
             "null"
           ]
         },
+        "pulse_train": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EqsPulseTrainSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Opt-in periodic pulse-train driver (issue #1978). Needs a\n`pulse_train` waveform on a terminal; its `period` is the driver's\nperiod and must be an integer multiple of `dt`."
+        },
         "t_end": {
-          "description": "End time (s, `> 0`).",
+          "description": "End time (s, `> 0`). Required without `pulse_train` and not allowed\nwith it: a pulse-train run ends when the per-cycle change is within\n`tol_v`, or after `max_cycles`.",
           "format": "double",
-          "type": "number"
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "theta": {
           "default": 1.0,
@@ -767,9 +811,6 @@
           "type": "number"
         }
       },
-      "required": [
-        "t_end"
-      ],
       "type": "object"
     },
     "ExtractSpec": {
@@ -2610,6 +2651,56 @@
           },
           "required": [
             "kind",
+            "delay",
+            "rise",
+            "width",
+            "fall",
+            "v"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Unipolar pulse train (issue #1978): the `pulse` shape (`0` until\n`delay`, a rise over `rise`, flat for `width`, a fall over `fall`)\nrepeated every `period` seconds, `V(t) = pulse(t mod period)`. The\npulse must end within its period (`delay + rise + width + fall <=\nperiod`). Like `pulse`, `V` is closed over its flat top: it has\nthe post-edge value at the time of a rising edge and the pre-edge\nvalue at the time of a falling one.",
+          "properties": {
+            "delay": {
+              "description": "Start of the rising edge within each period (s, `>= 0`).",
+              "format": "double",
+              "type": "number"
+            },
+            "fall": {
+              "description": "Fall time (s, `>= 0`).",
+              "format": "double",
+              "type": "number"
+            },
+            "kind": {
+              "const": "pulse_train",
+              "type": "string"
+            },
+            "period": {
+              "description": "Repetition period (s, finite, `> 0`).",
+              "format": "double",
+              "type": "number"
+            },
+            "rise": {
+              "description": "Rise time (s, `>= 0`).",
+              "format": "double",
+              "type": "number"
+            },
+            "v": {
+              "description": "Pulse level (V).",
+              "format": "double",
+              "type": "number"
+            },
+            "width": {
+              "description": "Flat-top width (s, `>= 0`).",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "period",
             "delay",
             "rise",
             "width",
