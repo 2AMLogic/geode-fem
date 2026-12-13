@@ -1112,7 +1112,7 @@
               "type": "null"
             }
           ],
-          "description": "Up-front memory / cost estimate for the solve (additive in v1;\norder-of-magnitude only — see [`ResourceEstimate`]). `null` for a\ncapacitance spec: the estimate is calibrated on the complex / real\nNédélec H(curl) pencil and has no measured basis for the scalar\nelectrostatic system (whose size is in `capacitance`)."
+          "description": "Up-front memory / cost estimate for the solve (additive in v1;\norder-of-magnitude only — see [`ResourceEstimate`]). `null` for capacitance\nand axisymmetric EQS. The estimate is calibrated on a tetrahedral\nNédélec H(curl) system."
         },
         "schema_version": {
           "const": 1,

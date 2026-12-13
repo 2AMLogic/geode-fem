@@ -71,10 +71,13 @@ fn validate_waveform(terminal: &str, w: &WaveformSpec) -> Result<(), CliError> {
 pub(super) fn validate_eqs(spec: &ProblemSpec) -> Result<(), CliError> {
     let e = spec.eqs.as_ref().expect("eqs spec has an eqs section");
     if e.terminals.is_empty() {
-        return Err(invalid(
-            "eqs.terminals must name at least one driven terminal surface (a dimension-2 \
-             physical group)",
-        ));
+        let boundary = match spec.mesh.geometry {
+            MeshGeometry::ThreeD => "surface (a dimension-2 physical group)",
+            MeshGeometry::Axisymmetric => "curve (a dimension-1 physical group)",
+        };
+        return Err(invalid(format!(
+            "eqs.terminals must name at least one driven terminal {boundary}"
+        )));
     }
     let mut seen: Vec<&str> = Vec::new();
     for n in e

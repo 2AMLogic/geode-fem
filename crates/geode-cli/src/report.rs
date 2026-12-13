@@ -870,10 +870,9 @@ pub struct CheckReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub periodic: Option<PeriodicSummary>,
     /// Up-front memory / cost estimate for the solve (additive in v1;
-    /// order-of-magnitude only — see [`ResourceEstimate`]). `null` for a
-    /// capacitance spec: the estimate is calibrated on the complex / real
-    /// Nédélec H(curl) pencil and has no measured basis for the scalar
-    /// electrostatic system (whose size is in `capacitance`).
+    /// order-of-magnitude only — see [`ResourceEstimate`]). `null` for capacitance
+    /// and axisymmetric EQS. The estimate is calibrated on a tetrahedral
+    /// Nédélec H(curl) system.
     pub resources: Option<ResourceEstimate>,
     /// Warnings of the hybrid wave ports' face solves (issue #807;
     /// additive in v1; present only when there are any) — the same ones a

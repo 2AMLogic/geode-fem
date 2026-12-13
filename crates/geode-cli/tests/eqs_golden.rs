@@ -777,6 +777,7 @@ fn axisymmetric_two_shell_voltage_step_reports_amperes() {
         let check = run(&dir, "check", tag, &spec).expect("check");
         assert_eq!(check["analysis"], "eqs");
         assert_eq!(check["mesh"]["geometry"], "axisymmetric");
+        assert_eq!(check.get("resources"), Some(&Value::Null));
         seen.push((tag.to_string(), got));
     }
     // The length unit rescales the revolved metric and the gradients
@@ -807,6 +808,19 @@ fn axisymmetric_eqs_rejects_admittance_and_bad_conductors() {
             e.contains("axisymmetric")
                 && e.contains("`eqs.transient`")
                 && e.contains("frequencies"),
+            "{sub}: {e}"
+        );
+    }
+    let empty = ax_spec(
+        Path::new("does-not-exist.msh"),
+        UNIT_M,
+        "eqs",
+        json!({"terminals": [], "transient": {"n_steps": 2, "t_end": 1.0}}),
+    );
+    for sub in ["eqs", "check"] {
+        let e = run(&dir, sub, "empty", &empty).expect_err(sub);
+        assert!(
+            e.contains("curve (a dimension-1 physical group)"),
             "{sub}: {e}"
         );
     }
