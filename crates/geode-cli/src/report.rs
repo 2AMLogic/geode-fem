@@ -1046,7 +1046,7 @@ pub struct ConductionSettingsSummary {
     /// Terminal voltages (V) of the reported operating point: the first
     /// terminal at 1 V, every other terminal at 0 V.
     pub operating_point_v: Vec<f64>,
-    /// Always `"p1_tet"`.
+    /// Scalar P1 element, either `p1_tet` or `p1_tri_axisymmetric`.
     pub element: &'static str,
     /// Scalar DOFs before Dirichlet elimination (= mesh nodes).
     pub n_dof: usize,
@@ -1164,6 +1164,9 @@ pub struct ConductionReport {
     /// The N×N terminal conductance matrix (S): `I_i = Σ_j G_ij V_j`,
     /// symmetric; rows sum to zero when no terminal drains to ground.
     pub g_siemens: Vec<Vec<f64>>,
+    /// Two-terminal resistance in ohms, including external series resistors, when finite.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resistance_ohm: Option<f64>,
     /// `max |G_ij − G_ji| / max(|G_ij|, |G_ji|)` over off-diagonal pairs.
     pub max_rel_asymmetry: f64,
     /// `max_i |Σ_j G_ij| / G_ii`.

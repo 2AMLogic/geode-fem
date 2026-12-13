@@ -810,15 +810,15 @@ fn axisymmetric_eqs_rejects_admittance_and_bad_conductors() {
             "{sub}: {e}"
         );
     }
-    // 2. The other scalar analyses are still 3-D only (conduction: #1976).
-    let conduction = ax_spec(
+    // 2. The other analyses are still 3-D only.
+    let inductance = ax_spec(
         Path::new("does-not-exist.msh"),
         UNIT_M,
-        "conduction",
-        json!({"terminals": ["outer"]}),
+        "inductance",
+        json!({"paths": [{"name": "p", "conductor": "c", "source": "a", "sink": "b"}]}),
     );
-    for sub in ["conduction", "check"] {
-        let e = run(&dir, sub, "conduction", &conduction).expect_err(sub);
+    for sub in ["inductance", "check"] {
+        let e = run(&dir, sub, "inductance", &inductance).expect_err(sub);
         assert!(
             e.contains("axisymmetric") && e.contains("`capacitance`"),
             "{sub}: {e}"

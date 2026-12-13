@@ -541,7 +541,7 @@ pub struct ConductionTarget {
     pub terminals: Vec<Conductor>,
     /// Optional lumped series resistance (Ω) per terminal.
     pub r_ext: Vec<Option<f64>>,
-    /// Per-tet conductivity (S/m); `0` in unlisted (insulating) regions.
+    /// Per-element conductivity (S/m), zero in unlisted (insulating) regions.
     pub sigma_s_m: Vec<f64>,
 }
 
@@ -1432,11 +1432,14 @@ pub fn load_parsed(
     validate_adaptive_mesh(&spec, analysis)?;
 
     // ---- scalar validation (before touching the mesh) ----------------
-    let axisymmetric_ok = matches!(analysis, Analysis::Capacitance | Analysis::Eqs);
+    let axisymmetric_ok = matches!(
+        analysis,
+        Analysis::Capacitance | Analysis::Conduction | Analysis::Eqs
+    );
     if spec.mesh.geometry == MeshGeometry::Axisymmetric && !axisymmetric_ok {
         return Err(invalid(format!(
-            "mesh.geometry = \"axisymmetric\" is currently supported only for `capacitance` specs \
-             and transient `eqs` specs (got a `{}` spec)",
+            "mesh.geometry = \"axisymmetric\" is currently supported only for `capacitance`, \
+             `conduction` and transient `eqs` specs (got a `{}` spec)",
             analysis.name()
         )));
     }
@@ -1819,8 +1822,8 @@ pub fn load_parsed(
 /// tagged 2-D `(r, z)` meridian triangle mesh: dim-2 triangle regions carry
 /// materials and dim-1 boundary curves carry terminals / ground electrodes.
 ///
-/// Designed to be shared across axisymmetric scalar analyses (`capacitance`
-/// and transient `eqs`; later `conduction`).
+/// Designed to be shared across axisymmetric scalar analyses (`capacitance`,
+/// `conduction` and transient `eqs`).
 fn load_axisymmetric_problem(
     spec: ProblemSpec,
     analysis: Analysis,
@@ -1876,6 +1879,12 @@ fn load_axisymmetric_problem(
             ),
             None => (Vec::new(), Vec::new()),
         };
+    let conduction_tags = spec
+        .conduction
+        .iter()
+        .flat_map(|c| &c.terminals)
+        .map(|name| resolve(1, name, "conduction terminal"))
+        .collect();
     if !missing.is_empty() {
         let available = tagged_tri
             .physical_groups
@@ -2026,6 +2035,23 @@ fn load_axisymmetric_problem(
         None => None,
     };
 
+    let conduction = match &spec.conduction {
+        Some(c) => {
+            let sigma = tagged_tri
+                .tri_physical_tags
+                .iter()
+                .map(|tag| sigma_by_tag.get(tag).copied().unwrap_or(0.0))
+                .collect();
+            Some(resolve_conduction(
+                c,
+                &resolved(conduction_tags),
+                sigma,
+                &boundary,
+            )?)
+        }
+        None => None,
+    };
+
     let edges = tagged_tri.mesh.edges();
     let resolved_solver = spec.solver;
 
@@ -2062,7 +2088,7 @@ fn load_axisymmetric_problem(
         extract: None,
         capacitance,
         inductance: None,
-        conduction: None,
+        conduction,
         eqs,
         thermal: None,
         self_heating: None,
