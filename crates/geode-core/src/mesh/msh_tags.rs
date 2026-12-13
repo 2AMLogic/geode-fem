@@ -49,6 +49,22 @@ use super::{MeshError, TetMesh};
 pub(super) fn parse_entities_physical_tags(
     text: &str,
 ) -> Result<BTreeMap<(i32, i32), i32>, MeshError> {
+    parse_entity_physical_tags(text, false)
+}
+
+/// The axisymmetric mesh reader requires at most one physical group per
+/// curve or surface because material and line assignments use one tag.
+#[cfg(feature = "tensor")]
+pub(super) fn parse_single_physical_tags_2d(
+    text: &str,
+) -> Result<BTreeMap<(i32, i32), i32>, MeshError> {
+    parse_entity_physical_tags(text, true)
+}
+
+fn parse_entity_physical_tags(
+    text: &str,
+    single_tag_2d: bool,
+) -> Result<BTreeMap<(i32, i32), i32>, MeshError> {
     let Some(start) = text.find("$Entities") else {
         // Missing $Entities is fine — no per-tet tagging available.
         return Ok(BTreeMap::new());
@@ -87,9 +103,21 @@ pub(super) fn parse_entities_physical_tags(
         }
     }
     // Curves: tag minX minY minZ maxX maxY maxZ numPhys ... numBound ...
-    parse_entity_block(&mut lines, n_curves, 1, &mut out)?;
-    parse_entity_block(&mut lines, n_surf, 2, &mut out)?;
-    parse_entity_block(&mut lines, n_vol, 3, &mut out)?;
+    parse_entity_block(
+        &mut lines,
+        n_curves,
+        1,
+        single_tag_2d.then_some("curve"),
+        &mut out,
+    )?;
+    parse_entity_block(
+        &mut lines,
+        n_surf,
+        2,
+        single_tag_2d.then_some("surface"),
+        &mut out,
+    )?;
+    parse_entity_block(&mut lines, n_vol, 3, None, &mut out)?;
 
     Ok(out)
 }
@@ -98,6 +126,7 @@ fn parse_entity_block<'a, I>(
     lines: &mut I,
     count: usize,
     dim: i32,
+    single_tag_entity: Option<&str>,
     out: &mut BTreeMap<(i32, i32), i32>,
 ) -> Result<(), MeshError>
 where
@@ -112,6 +141,12 @@ where
             it.next();
         }
         let n_phys: usize = parse_next(&mut it, "numPhysical")?;
+        if let Some(entity) = single_tag_entity.filter(|_| n_phys > 1) {
+            return Err(MeshError::Parse(format!(
+                "axisymmetric mesh {entity} entity {tag} belongs to multiple physical groups \
+                 ({n_phys}); at most one physical group per curve or surface is supported"
+            )));
+        }
         if n_phys >= 1 {
             let phys: i32 = parse_next(&mut it, "physicalTag")?;
             out.insert((dim, tag), phys);

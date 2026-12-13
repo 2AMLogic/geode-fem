@@ -116,6 +116,7 @@ fn ams_rejects_floating_pec_conductors() {
         name: name.to_string(),
         tag: 1,
         triangles: tris,
+        lines: Vec::new(),
     };
     // Outer wall on the cube's boundary; a two-group interior island
     // (`m1` + `via` share the edge 8–9).

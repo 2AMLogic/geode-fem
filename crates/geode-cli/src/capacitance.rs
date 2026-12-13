@@ -17,16 +17,22 @@
 //! scalar `ε`, so it is `null` for every terminal of an anisotropic spec.
 //!
 //! Units: the library integrates in mesh units with `ε₀` in F/m, so its
-//! capacitances are in `F/m × mesh unit`; multiplying by
+//! capacitances are in `F/m × mesh unit` for both 3-D tetrahedral meshes
+//! (`dV ~ L³`, `|∇λ|² ~ L⁻²`) and 2-D axisymmetric `(r, z)` meridian triangle
+//! meshes (`2π r dr dz ~ L³`, `|∇λ|² ~ L⁻²`); multiplying by
 //! `mesh.length_unit_m` gives farads.
 
 use std::collections::HashSet;
 use std::path::Path;
 use std::time::Instant;
 
+use geode_core::analytic::waveguide::TriMesh;
 use geode_core::assembly::electrostatic::{
     ConductorSurface, Electrode, assemble_electrostatic, assemble_electrostatic_tensor,
     extract_capacitance,
+};
+use geode_core::assembly::electrostatic_2d::{
+    assemble_electrostatic_axisymmetric, extract_capacitance_2d,
 };
 use geode_core::mesh::TetMesh;
 
@@ -55,10 +61,16 @@ pub fn run(
         .expect("capacitance spec has a resolved capacitance section");
     // `problem::load` rejected Im(ε_r) ≠ 0 and Re(ε_r) ≤ 0 (every axis).
     let eps_r: Vec<f64> = p.eps.iter().map(|e| e.re).collect();
-    let eps_diag: Option<Vec<[f64; 3]>> = p.is_anisotropic().then(|| p.real_diagonal_materials().0);
 
     let t0 = Instant::now();
-    let solved = solve(&p.tagged.mesh, &eps_r, eps_diag.as_deref(), target)?;
+    let solved = match &p.tagged_tri {
+        Some(tri) => solve_axisymmetric(&tri.mesh, &eps_r, target)?,
+        None => {
+            let eps_diag: Option<Vec<[f64; 3]>> =
+                p.is_anisotropic().then(|| p.real_diagonal_materials().0);
+            solve(&p.tagged.mesh, &eps_r, eps_diag.as_deref(), target)?
+        }
+    };
     let wall_time_s = t0.elapsed().as_secs_f64();
 
     let scale = p.length_unit_m();
@@ -182,6 +194,33 @@ pub fn solve(
         }
     }
     Ok(c)
+}
+
+/// The library capacitance matrix (mesh-unit scaled, i.e. `F/m × mesh unit`)
+/// for an axisymmetric `(r, z)` meridian triangle mesh (`2π r dr dz`).
+/// Multiplying by `mesh.length_unit_m` yields total capacitance in farads.
+pub fn solve_axisymmetric(
+    mesh: &TriMesh,
+    eps_r: &[f64],
+    target: &CapacitanceTarget,
+) -> Result<geode_core::assembly::electrostatic::CapacitanceMatrix, CliError> {
+    let electrodes: Vec<Electrode> = target
+        .terminals
+        .iter()
+        .map(|t| Electrode {
+            name: t.surface.name.clone(),
+            nodes: t.nodes.clone(),
+            voltage: 0.0,
+        })
+        .collect();
+    let rho = vec![0.0_f64; mesh.n_tris()];
+    let sys =
+        assemble_electrostatic_axisymmetric(mesh, eps_r, &rho, &electrodes, &target.ground_nodes)?;
+    Ok(extract_capacitance_2d(
+        &sys,
+        &electrodes,
+        &target.ground_nodes,
+    )?)
 }
 
 /// Faces (sorted node triples) owned by exactly one tet, as a lookup set

@@ -35,7 +35,10 @@ use geode_core::mesh::patch::box_upml_tensors;
 use geode_core::mesh::periodic::{
     PeriodicMap, PeriodicMatchOptions, PeriodicPair, PeriodicTransform,
 };
-use geode_core::mesh::{TaggedTetMesh, pec_interior_mask_from_triangles, read_tagged_tet_mesh};
+use geode_core::mesh::{
+    TaggedTetMesh, TaggedTriMesh, pec_interior_mask_from_triangles, read_tagged_tet_mesh,
+    tagged_tri::read_axisymmetric_tri_mesh,
+};
 use sha2::{Digest, Sha256};
 
 use crate::dispersion::DispersionModel;
@@ -43,8 +46,8 @@ use crate::error::CliError;
 use crate::spec::{
     Analysis, BlochPathSpec, BlochPointSpec, BlochSpec, DEFAULT_N_TERMINATION_EVANESCENT,
     DEFAULT_SENSITIVITY_MIN_REL_GAP, FrequencyUnit, ImpedanceDefinition, LumpedPortSpec,
-    ProblemSpec, RoughnessSpec, SPEC_SCHEMA_VERSION, SensitivityParameterKind, ShapeMotion,
-    SolverSpec, WavePortSpec,
+    MeshGeometry, ProblemSpec, RoughnessSpec, SPEC_SCHEMA_VERSION, SensitivityParameterKind,
+    ShapeMotion, SolverSpec, WavePortSpec,
 };
 
 /// How a volume region's permittivity was chosen.
@@ -75,15 +78,19 @@ pub struct DispersiveRegion {
     pub spec: crate::spec::DispersionSpec,
 }
 
-/// One volume region after resolution.
+/// One volume (3-D) or meridian surface (2-D axisymmetric) region after
+/// resolution.
 #[derive(Debug, Clone)]
 pub struct Region {
     /// Physical-group name (or `"<untagged>"` for tag 0).
     pub name: String,
     /// Numeric physical tag.
     pub tag: i32,
-    /// Tets in the region.
+    /// Tets in the region (`0` for 2-D triangle regions).
     pub n_tets: usize,
+    /// Triangles in the region (`Some` for 2-D triangle regions, `None` for
+    /// 3-D tet regions).
+    pub n_triangles: Option<usize>,
     /// Applied complex relative permittivity (for a dispersive region,
     /// the model at its reference frequency `f_ref_hz`; for an
     /// anisotropic region the isotropic mean `tr(ε)/3` — the tensor is
@@ -102,15 +109,35 @@ pub struct Region {
     pub sigma_s_m: f64,
 }
 
-/// A resolved surface group (PEC).
+/// A resolved boundary group: tagged triangles (dim 2 in 3-D) or tagged line
+/// elements (dim 1 in 2-D axisymmetric).
 #[derive(Debug, Clone)]
 pub struct Surface {
     /// Physical-group name.
     pub name: String,
     /// Numeric physical tag.
     pub tag: i32,
-    /// Tagged triangles.
+    /// Tagged triangles (populated for 3-D meshes).
     pub triangles: Vec<[u32; 3]>,
+    /// Tagged boundary line elements (populated for 2-D axisymmetric meshes).
+    pub lines: Vec<[u32; 2]>,
+}
+
+impl Surface {
+    /// Sorted, deduplicated node indices belonging to this boundary (from its
+    /// triangles in 3-D or its line elements in 2-D axisymmetric).
+    pub fn distinct_nodes(&self) -> Vec<u32> {
+        let mut nodes: Vec<u32> = self
+            .triangles
+            .iter()
+            .flatten()
+            .chain(self.lines.iter().flatten())
+            .copied()
+            .collect();
+        nodes.sort_unstable();
+        nodes.dedup();
+        nodes
+    }
 }
 
 /// One resolved periodic master/slave pair (Epic #837 Phase 4a).
@@ -788,8 +815,11 @@ pub struct Problem {
     pub mesh_path: PathBuf,
     /// Hex SHA-256 of the mesh file bytes.
     pub mesh_sha256: String,
-    /// Tagged mesh.
+    /// Tagged 3-D tetrahedral mesh (empty when `tagged_tri` is `Some`).
     pub tagged: TaggedTetMesh,
+    /// Tagged 2-D axisymmetric `(r, z)` meridian triangle mesh (`Some` when
+    /// `spec.mesh.geometry == MeshGeometry::Axisymmetric`, `None` for 3-D).
+    pub tagged_tri: Option<TaggedTriMesh>,
     /// Global edge table (`mesh.edges()`).
     pub edges: Vec<[u32; 2]>,
     /// Per-edge PEC interior mask (`true` = kept DOF). For an inductance
@@ -924,6 +954,19 @@ impl Problem {
     /// Metres per mesh length unit.
     pub fn length_unit_m(&self) -> f64 {
         self.spec.mesh.length_unit_m
+    }
+
+    /// `true` when this problem uses a 2-D axisymmetric `(r, z)` meridian
+    /// triangle mesh (`mesh.geometry = "axisymmetric"`).
+    pub fn is_axisymmetric(&self) -> bool {
+        self.tagged_tri.is_some()
+    }
+
+    /// Node count of the active mesh (3-D tet mesh or 2-D triangle mesh).
+    pub fn n_mesh_nodes(&self) -> usize {
+        self.tagged_tri
+            .as_ref()
+            .map_or_else(|| self.tagged.mesh.n_nodes(), |t| t.mesh.n_nodes())
     }
 
     /// Whether the frequency-domain Nédélec operator of this problem is
@@ -1381,6 +1424,13 @@ pub fn load_parsed(
     validate_adaptive_mesh(&spec, analysis)?;
 
     // ---- scalar validation (before touching the mesh) ----------------
+    if spec.mesh.geometry == MeshGeometry::Axisymmetric && analysis != Analysis::Capacitance {
+        return Err(invalid(format!(
+            "mesh.geometry = \"axisymmetric\" is currently supported only for `capacitance` specs \
+             (got a `{}` spec)",
+            analysis.name()
+        )));
+    }
     let lu = spec.mesh.length_unit_m;
     if !(lu.is_finite() && lu > 0.0) {
         return Err(invalid(format!(
@@ -1448,6 +1498,9 @@ pub fn load_parsed(
         err,
     })?;
     let mesh_sha256 = hex(&Sha256::digest(&bytes));
+    if spec.mesh.geometry == MeshGeometry::Axisymmetric {
+        return load_axisymmetric_problem(spec, analysis, mesh_path, mesh_sha256, &bytes);
+    }
     let mut tagged = read_tagged_tet_mesh(&bytes).map_err(|err| CliError::Mesh {
         path: mesh_path.clone(),
         err,
@@ -1502,6 +1555,7 @@ pub fn load_parsed(
             name: name.to_string(),
             tag,
             triangles,
+            lines: Vec::new(),
         })
     };
 
@@ -1713,6 +1767,7 @@ pub fn load_parsed(
         mesh_path,
         mesh_sha256,
         tagged,
+        tagged_tri: None,
         edges,
         pec_mask,
         pec_mask_p1,
@@ -1748,6 +1803,215 @@ pub fn load_parsed(
         periodic,
         bloch,
         floquet,
+    })
+}
+
+/// Resolve an axisymmetric (`mesh.geometry = "axisymmetric"`) spec against a
+/// tagged 2-D `(r, z)` meridian triangle mesh: dim-2 triangle regions carry
+/// materials and dim-1 boundary curves carry terminals / ground electrodes.
+///
+/// Designed to be shared across axisymmetric scalar analyses (`capacitance`,
+/// and later `conduction` / `eqs`).
+fn load_axisymmetric_problem(
+    spec: ProblemSpec,
+    analysis: Analysis,
+    mesh_path: PathBuf,
+    mesh_sha256: String,
+    bytes: &[u8],
+) -> Result<Problem, CliError> {
+    let tagged_tri = read_axisymmetric_tri_mesh(bytes).map_err(|err| CliError::Mesh {
+        path: mesh_path.clone(),
+        err,
+    })?;
+
+    // Resolve every named physical group (dim 2 = material regions,
+    // dim 1 = boundary curves), collecting all misses in one error.
+    let mut missing: Vec<String> = Vec::new();
+    let mut resolve = |dim: i32, name: &str, role: &str| -> Option<i32> {
+        let tag = tagged_tri.physical_group_tag(dim, name);
+        if tag.is_none() {
+            missing.push(format!("`{name}` (dim {dim}, {role})"));
+        }
+        tag
+    };
+    let material_tags: Vec<Option<i32>> = spec
+        .materials
+        .iter()
+        .map(|m| resolve(2, &m.physical_group, "material"))
+        .collect();
+    let (cap_terminal_tags, cap_ground_tags): (Vec<Option<i32>>, Vec<Option<i32>>) =
+        match &spec.capacitance {
+            Some(c) => (
+                c.terminals
+                    .iter()
+                    .map(|n| resolve(1, n, "capacitance terminal"))
+                    .collect(),
+                c.ground
+                    .iter()
+                    .map(|n| resolve(1, n, "capacitance ground"))
+                    .collect(),
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
+    if !missing.is_empty() {
+        let available = tagged_tri
+            .physical_groups
+            .iter()
+            .map(|((dim, _), name)| format!("`{name}` (dim {dim})"))
+            .collect();
+        return Err(CliError::UnresolvedGroups { missing, available });
+    }
+    let resolved = |tags: Vec<Option<i32>>| -> Vec<i32> {
+        tags.into_iter()
+            .map(|t| t.expect("every unresolved group was collected into `missing` above"))
+            .collect()
+    };
+    let material_tags = resolved(material_tags);
+    let cap_terminal_tags = resolved(cap_terminal_tags);
+    let cap_ground_tags = resolved(cap_ground_tags);
+
+    // Resolve per-triangle materials (dim-2 physical groups; unlisted default to vacuum).
+    let mut eps_by_tag: BTreeMap<i32, c64> = BTreeMap::new();
+    let mut sigma_by_tag: BTreeMap<i32, f64> = BTreeMap::new();
+    for (m, &tag) in spec.materials.iter().zip(&material_tags) {
+        if let Some(s) = m.conductivity_s_m.filter(|&s| s > 0.0) {
+            sigma_by_tag.insert(tag, s);
+        }
+        let eps = c64::new(m.eps_r[0], m.eps_r[1]);
+        if eps_by_tag.insert(tag, eps).is_some() {
+            return Err(invalid(format!(
+                "material for `{}` listed more than once",
+                m.physical_group
+            )));
+        }
+    }
+    let vacuum = c64::new(1.0, 0.0);
+    let eps: Vec<c64> = tagged_tri
+        .tri_physical_tags
+        .iter()
+        .map(|t| eps_by_tag.get(t).copied().unwrap_or(vacuum))
+        .collect();
+    let mu_r = vec![1.0; tagged_tri.mesh.n_tris()];
+
+    let mut counts: BTreeMap<i32, usize> = BTreeMap::new();
+    for &t in &tagged_tri.tri_physical_tags {
+        *counts.entry(t).or_default() += 1;
+    }
+    let regions: Vec<Region> = counts
+        .into_iter()
+        .map(|(tag, n_tris)| {
+            let name = tagged_tri
+                .physical_groups
+                .get(&(2, tag))
+                .cloned()
+                .unwrap_or_else(|| "<untagged>".to_string());
+            let (eps_r, source) = match eps_by_tag.get(&tag) {
+                Some(&e) => (e, MaterialSource::Spec),
+                None => (vacuum, MaterialSource::DefaultVacuum),
+            };
+            Region {
+                name,
+                tag,
+                n_tets: 0,
+                n_triangles: Some(n_tris),
+                eps_r,
+                mu_r: 1.0,
+                source,
+                eps_r_diag: None,
+                mu_r_diag: None,
+                sigma_s_m: sigma_by_tag.get(&tag).copied().unwrap_or(0.0),
+            }
+        })
+        .collect();
+
+    // Resolve dim-1 boundary curves, checking every line belongs to a triangle edge.
+    let boundary = |name: &str, tag: i32, role: &str| -> Result<Surface, CliError> {
+        let lines = tagged_tri.lines_with_tag(tag);
+        if lines.is_empty() {
+            return Err(invalid(format!(
+                "{role} boundary `{name}` has no tagged line elements in the mesh"
+            )));
+        }
+        let dangling = tagged_tri.dangling_lines(&lines);
+        if dangling > 0 {
+            return Err(invalid(format!(
+                "{role} boundary `{name}`: {dangling} of its {} line element(s) are not an edge \
+                 of any triangle (a boundary dangling outside the meshed region)",
+                lines.len()
+            )));
+        }
+        if lines.iter().any(|line| {
+            line.iter()
+                .all(|&node| tagged_tri.mesh.nodes[node as usize][0] == 0.0)
+        }) {
+            return Err(invalid(format!(
+                "{role} boundary `{name}` contains a line on the symmetry axis with zero revolved area"
+            )));
+        }
+        Ok(Surface {
+            name: name.to_string(),
+            tag,
+            triangles: Vec::new(),
+            lines,
+        })
+    };
+
+    let capacitance = match &spec.capacitance {
+        Some(c) => Some(resolve_capacitance(
+            c,
+            &cap_terminal_tags,
+            &cap_ground_tags,
+            &boundary,
+        )?),
+        None => None,
+    };
+
+    let edges = tagged_tri.mesh.edges();
+    let resolved_solver = spec.solver;
+
+    Ok(Problem {
+        spec,
+        resolved_solver,
+        preconditioner_fallback: None,
+        mesh_path,
+        mesh_sha256,
+        tagged: TaggedTetMesh::default(),
+        tagged_tri: Some(tagged_tri),
+        edges,
+        pec_mask: Vec::new(),
+        pec_mask_p1: Vec::new(),
+        element_order: ElementOrder::P1,
+        hcurl_space: None,
+        eps,
+        sigma_tet: Vec::new(),
+        dispersion: Vec::new(),
+        mu_r,
+        eps_diag: Vec::new(),
+        mu_diag: Vec::new(),
+        regions,
+        pec: Vec::new(),
+        leontovich: Vec::new(),
+        silver_muller: Vec::new(),
+        upml: Vec::new(),
+        upml_of_tet: Vec::new(),
+        ports: Vec::new(),
+        wave_ports: Vec::new(),
+        frequencies: Vec::new(),
+        analysis,
+        eigen: None,
+        extract: None,
+        capacitance,
+        inductance: None,
+        conduction: None,
+        eqs: None,
+        thermal: None,
+        self_heating: None,
+        sensitivity: None,
+        adaptive_eta: None,
+        adaptive_port_h0: Vec::new(),
+        periodic: None,
+        bloch: None,
+        floquet: None,
     })
 }
 

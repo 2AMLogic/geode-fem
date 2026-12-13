@@ -1609,15 +1609,53 @@ pub fn default_fd_tolerance() -> f64 {
 /// Default [`SensitivitySpec::min_rel_gap`].
 pub const DEFAULT_SENSITIVITY_MIN_REL_GAP: f64 = 1e-2;
 
+/// Coordinate geometry of the input mesh (additive in v1, issue #1975).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, JsonSchema)]
+pub enum MeshGeometry {
+    /// 3-D tetrahedral mesh (`(x, y, z)` coordinates, dim-3 material regions,
+    /// dim-2 boundary surfaces; default).
+    #[default]
+    #[serde(rename = "3d")]
+    ThreeD,
+    /// 2-D axisymmetric meridian triangle mesh (`(r, z)` planar coordinates
+    /// revolved around `r = 0` with volume element `2π r dr dz`, dim-2
+    /// material regions, dim-1 boundary curves).
+    #[serde(rename = "axisymmetric")]
+    Axisymmetric,
+}
+
+impl MeshGeometry {
+    /// `true` for the default 3-D geometry, so it is omitted when serializing
+    /// default specs.
+    pub fn is_default(&self) -> bool {
+        *self == Self::ThreeD
+    }
+
+    /// Lower-case spelling used in reports and diagnostics (`"3d"` or
+    /// `"axisymmetric"`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ThreeD => "3d",
+            Self::Axisymmetric => "axisymmetric",
+        }
+    }
+}
+
 /// Mesh file reference.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MeshSpec {
-    /// Path to a Gmsh MSH 4.1 ASCII tetrahedral mesh. Relative paths are
+    /// Path to a Gmsh MSH 4.1 ASCII mesh (tetrahedral for `"3d"`, planar
+    /// triangular meridian mesh for `"axisymmetric"`). Relative paths are
     /// resolved against the directory containing the spec file.
     pub path: PathBuf,
     /// Metres per mesh length unit (e.g. `1e-6` for a micron mesh).
     pub length_unit_m: f64,
+    /// Coordinate geometry of the mesh (default `"3d"`). `"axisymmetric"`
+    /// interprets planar `(x, y)` coordinates as `(r, z)` with `r >= 0` and
+    /// integrates with `2π r dr dz`.
+    #[serde(default, skip_serializing_if = "MeshGeometry::is_default")]
+    pub geometry: MeshGeometry,
 }
 
 /// Material of one volume physical group: complex permittivity and
@@ -2462,6 +2500,17 @@ mod tests {
         assert!(serde_json::from_str::<SolverSpec>(r#"{"mode":"direct","tol":1}"#).is_err());
         assert!(
             serde_json::from_str::<MeshSpec>(r#"{"path":"a","length_unit_m":1,"x":1}"#).is_err()
+        );
+        let m_def: MeshSpec = serde_json::from_str(r#"{"path":"a","length_unit_m":1}"#).unwrap();
+        assert_eq!(m_def.geometry, MeshGeometry::ThreeD);
+        assert!(!serde_json::to_string(&m_def).unwrap().contains("geometry"));
+        let m_axi: MeshSpec =
+            serde_json::from_str(r#"{"path":"a","length_unit_m":1,"geometry":"axisymmetric"}"#)
+                .unwrap();
+        assert_eq!(m_axi.geometry, MeshGeometry::Axisymmetric);
+        assert!(
+            serde_json::from_str::<MeshSpec>(r#"{"path":"a","length_unit_m":1,"geometry":"2d"}"#)
+                .is_err()
         );
     }
 

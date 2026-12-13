@@ -100,6 +100,13 @@ pub(super) fn validate_sensitivity(spec: &ProblemSpec, analysis: Analysis) -> Re
             }
         }
         Analysis::Capacitance => {
+            if spec.mesh.geometry == MeshGeometry::Axisymmetric {
+                return Err(invalid(
+                    "`sensitivity` is not supported with mesh.geometry = \"axisymmetric\" in \
+                     schema v1: the library's capacitance adjoint (capacitance_adjoint_gradient_p2) \
+                     is 3-D tetrahedral P2 only",
+                ));
+            }
             let n = spec.capacitance.as_ref().map_or(0, |c| c.terminals.len());
             if n != 1 {
                 return Err(invalid(format!(
