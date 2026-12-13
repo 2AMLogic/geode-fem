@@ -1095,12 +1095,21 @@ fn box_eigenmodes(
     b: f64,
     n_modes: usize,
 ) -> (HcurlSpace, f64, Vec<(f64, Vec<c64>)>) {
+    let tm11 = ((PI / a).powi(2) + (PI / b).powi(2)).sqrt();
+    box_eigenmodes_at_shift(mesh, order, tm11, n_modes)
+}
+
+fn box_eigenmodes_at_shift(
+    mesh: &TetMesh,
+    order: ElementOrder,
+    k_ref: f64,
+    n_modes: usize,
+) -> (HcurlSpace, f64, Vec<(f64, Vec<c64>)>) {
     let space = HcurlSpace::build(mesh, order);
     let walls = mesh.boundary_faces();
     let mask = space.pec_interior_mask(mesh, &[&walls]).expect("mask");
     let eps = vec![1.0; mesh.n_tets()];
-    let tm11 = ((PI / a).powi(2) + (PI / b).powi(2)).sqrt();
-    let sigma = (0.45 * tm11).powi(2);
+    let sigma = (0.45 * k_ref).powi(2);
     let mut n_modes = n_modes;
     let modes = loop {
         let mut settings = PecCavitySettings::new(sigma, n_modes);
@@ -1148,7 +1157,18 @@ fn box_mode_window(
     n_modes: usize,
     reach: f64,
 ) -> BoxWindow {
-    let (space, sigma, modes) = box_eigenmodes(mesh, order, a, b, n_modes);
+    let tm11 = ((PI / a).powi(2) + (PI / b).powi(2)).sqrt();
+    box_mode_window_at_shift(mesh, order, tm11, n_modes, reach)
+}
+
+fn box_mode_window_at_shift(
+    mesh: &TetMesh,
+    order: ElementOrder,
+    k_ref: f64,
+    n_modes: usize,
+    reach: f64,
+) -> BoxWindow {
+    let (space, sigma, modes) = box_eigenmodes_at_shift(mesh, order, k_ref, n_modes);
     let pts = [
         [0.25, 0.25, 0.25, 0.25],
         [0.55, 0.15, 0.15, 0.15],
@@ -1240,13 +1260,23 @@ fn box_tm_like_modes(
     b: f64,
     reach: f64,
 ) -> (Option<BoxMode>, Option<BoxMode>, usize) {
-    let w = box_mode_window(mesh, order, a, b, REFERENCE_WINDOWS[0], reach);
+    let tm11 = ((PI / a).powi(2) + (PI / b).powi(2)).sqrt();
+    box_tm_like_modes_at_shift(mesh, order, tm11, reach)
+}
+
+fn box_tm_like_modes_at_shift(
+    mesh: &TetMesh,
+    order: ElementOrder,
+    k_ref: f64,
+    reach: f64,
+) -> (Option<BoxMode>, Option<BoxMode>, usize) {
+    let w = box_mode_window_at_shift(mesh, order, k_ref, REFERENCE_WINDOWS[0], reach);
     let sampled = w.tm_like_by(ShareClassifier::Sampled);
     if let Some(m) = w.tm_like() {
         return (Some(m), sampled, REFERENCE_WINDOWS[0]);
     }
     for n in &REFERENCE_WINDOWS[1..] {
-        let w = box_mode_window(mesh, order, a, b, *n, reach);
+        let w = box_mode_window_at_shift(mesh, order, k_ref, *n, reach);
         if let Some(m) = w.tm_like() {
             return (Some(m), sampled, *n);
         }
@@ -1352,11 +1382,22 @@ impl GuardRow {
 /// all rows at once so that one run reports every breach (issue #1041). The
 /// margin-law checks still assert per row.
 fn measure_p2_row(label: &str, mesh: &TetMesh, a: f64, b: f64) -> GuardRow {
+    let tm11 = ((PI / a).powi(2) + (PI / b).powi(2)).sqrt();
+    measure_p2_row_with_shift(label, mesh, Some(tm11))
+}
+
+fn measure_p2_row_nonrect(label: &str, mesh: &TetMesh) -> GuardRow {
+    measure_p2_row_with_shift(label, mesh, None)
+}
+
+fn measure_p2_row_with_shift(label: &str, mesh: &TetMesh, tm11: Option<f64>) -> GuardRow {
     let est = guard_estimate_at(mesh, ElementOrder::P2);
     assert_eq!(est.element_order, ElementOrder::P2);
     assert_eq!(est.face_order, ElementOrder::P2);
     let reach = tm_guard_axial_reach(est.k_c(), 0.0);
-    let (tm, tm_sampled, ref_window) = box_tm_like_modes(mesh, ElementOrder::P2, a, b, reach);
+    let k_ref = tm11.unwrap_or_else(|| est.k_c());
+    let (tm, tm_sampled, ref_window) =
+        box_tm_like_modes_at_shift(mesh, ElementOrder::P2, k_ref, reach);
     let tm = tm.unwrap_or_else(|| panic!("{label}: no TM-like p=2 mode"));
     let k3d = tm.k;
     let kh = est.axial_kh();
@@ -1367,9 +1408,9 @@ fn measure_p2_row(label: &str, mesh: &TetMesh, a: f64, b: f64) -> GuardRow {
     // Tagging the P1 estimate for a p=2 solve does not move the guard.
     let tagged = p1.with_element_order(ElementOrder::P2);
     assert_eq!(tagged.guard_k_c().to_bits(), p1_guard.to_bits());
-    let tm11 = ((PI / a).powi(2) + (PI / b).powi(2)).sqrt();
+    let analytic = tm11.map_or_else(String::new, |t| format!(", TM11 {t:.4}"));
     eprintln!(
-        "{label}: k_c·h_n {kh:.3}, face P2 est {:.4} (P1 est {:.4}, TM11 {tm11:.4}), 3-D p=2 \
+        "{label}: k_c·h_n {kh:.3}, face P2 est {:.4} (P1 est {:.4}{analytic}), 3-D p=2 \
          TM {k3d:.4} (exact share {:.3}, sampled {:.3}, window {ref_window}; by the sampled \
          share {}) (undershoot {:+.3} %, ÷(k_c·h_n)² {:.4}); p=2 guard {guard:.4} (margin \
          {:.2} %, {:.2} pt left), p=1 guard {p1_guard:.4}",
@@ -2018,6 +2059,73 @@ fn gmsh_guide_box(
     Some(tagged.mesh)
 }
 
+/// `reference/gmsh/guide_cyl.geo` meshed at radius `r` and length `d` with
+/// size `lc` at the port and `lc1` at the far end; `None` when `gmsh` is
+/// not on `PATH`.
+fn gmsh_guide_cyl(dir: &std::path::Path, r: f64, d: f64, lc: f64, lc1: f64) -> Option<TetMesh> {
+    let geo = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../reference/gmsh/guide_cyl.geo"
+    );
+    let out = dir.join(format!("cyl_r{r}_{d}_{lc}_{lc1}.msh"));
+    let status = std::process::Command::new("gmsh")
+        .arg(geo)
+        .args(["-3", "-format", "msh41", "-v", "0"])
+        .args(["-setnumber", "r", &r.to_string()])
+        .args(["-setnumber", "d", &d.to_string()])
+        .args(["-setnumber", "lc", &lc.to_string()])
+        .args(["-setnumber", "lc1", &lc1.to_string()])
+        .arg("-o")
+        .arg(&out)
+        .status()
+        .ok()?;
+    assert!(status.success(), "gmsh failed on {out:?}");
+    let tagged =
+        geode_core::mesh::read_tagged_tet_mesh(&std::fs::read(&out).unwrap()).expect("msh");
+    let _ = std::fs::remove_file(&out);
+    Some(tagged.mesh)
+}
+
+/// `reference/gmsh/guide_ridge.geo` meshed at `a × b × d` with centered
+/// ridge `rw × rh`, size `lc` at the port and `lc1` at the far end; `None`
+/// when `gmsh` is not on `PATH`.
+#[allow(clippy::too_many_arguments)]
+fn gmsh_guide_ridge(
+    dir: &std::path::Path,
+    a: f64,
+    b: f64,
+    rw: f64,
+    rh: f64,
+    d: f64,
+    lc: f64,
+    lc1: f64,
+) -> Option<TetMesh> {
+    let geo = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../reference/gmsh/guide_ridge.geo"
+    );
+    let out = dir.join(format!("ridge_{a}x{b}_{rw}x{rh}_{d}_{lc}_{lc1}.msh"));
+    let status = std::process::Command::new("gmsh")
+        .arg(geo)
+        .args(["-3", "-format", "msh41", "-v", "0"])
+        .args(["-setnumber", "a", &a.to_string()])
+        .args(["-setnumber", "b", &b.to_string()])
+        .args(["-setnumber", "rw", &rw.to_string()])
+        .args(["-setnumber", "rh", &rh.to_string()])
+        .args(["-setnumber", "d", &d.to_string()])
+        .args(["-setnumber", "lc", &lc.to_string()])
+        .args(["-setnumber", "lc1", &lc1.to_string()])
+        .arg("-o")
+        .arg(&out)
+        .status()
+        .ok()?;
+    assert!(status.success(), "gmsh failed on {out:?}");
+    let tagged =
+        geode_core::mesh::read_tagged_tet_mesh(&std::fs::read(&out).unwrap()).expect("msh");
+    let _ = std::fs::remove_file(&out);
+    Some(tagged.mesh)
+}
+
 /// The p=2 **validation** of the TM guard (issues #884, #895, #905). The
 /// guard's law is not fitted to this table: it is the order-independent
 /// `max(δ₀, C_h·(k_c·h_n)²)` of `tm_guard_margin`, whose second-order form
@@ -2032,11 +2140,14 @@ fn gmsh_guide_box(
 /// `d = b`, over one layer (up to `k_c·h_n` = 7.06) and over two, four and
 /// eight (where the margin is at or near its base); stepped layers; and,
 /// when `gmsh` is on `PATH`, the Gmsh guides of
-/// `reference/gmsh/guide_box.geo`: the point samples of #884 / #895, a scan
+/// `reference/gmsh/guide_box.geo` (the point samples of #884 / #895, a scan
 /// of the box depth `d` = 0.9 … 4.4 in steps of 0.05 on six coarse guides
 /// (issue #905), and a scan in steps of 0.01 across the depths where that
 /// issue found the withdrawn p=2 law above the cutoff (`1.5 × 1` at
-/// `d` ≈ 3.2, `3 × 1` at `d` ≈ 4.05): 489 scan rows.
+/// `d` ≈ 3.2, `3 × 1` at `d` ≈ 4.05): 489 scan rows), plus representative
+/// circular (`reference/gmsh/guide_cyl.geo`) and single-ridge
+/// (`reference/gmsh/guide_ridge.geo`) guides over uniform and graded `lc`
+/// (issue #891).
 ///
 /// Where the axial term sets the margin, the worst `undershoot ÷ (k_c·h_n)²`
 /// must be below `C_h` on the rows that do not breach; at the base margin
@@ -2092,7 +2203,7 @@ fn gmsh_guide_box(
 /// pinned, not skipped: a new breach, or a fixed one, fails the test with
 /// the diff.
 #[test]
-#[ignore = "heavy: 288 p=2 box rows, 815 with gmsh, each with the #955 section solves and the guide-section diagnostic (491 and 547 s in two release runs, structured-only, on a loaded linux host, serial, the eigensolves capped at 2 threads); cargo test --release --test wave_port_p2 -- --ignored tm_guard_p2_measurement_table --nocapture"]
+#[ignore = "heavy: 288 p=2 box rows, 826 with gmsh, each with the #955 section solves and the guide-section diagnostic (491 and 547 s in two release runs, structured-only, on a loaded linux host, serial, the eigensolves capped at 2 threads); cargo test --release --test wave_port_p2 -- --ignored tm_guard_p2_measurement_table --nocapture"]
 fn tm_guard_p2_measurement_table() {
     use geode_core::driven::ports::TM_GUARD_AXIAL_COEFF;
     let mut table = GuardTable {
@@ -2293,8 +2404,16 @@ fn tm_guard_p2_measurement_table() {
     }
     let structured_rows = table.rows;
 
-    // Gmsh rows: (a, b, d, lc, lc1).
-    let mut gmsh: Vec<(f64, f64, f64, f64, f64)> = vec![
+    #[derive(Clone, Copy, PartialEq)]
+    enum GmshCase {
+        Box(f64, f64, f64, f64, f64),
+        Cyl(f64, f64, f64, f64),
+        Ridge(f64, f64, f64, f64, f64, f64, f64),
+    }
+
+    // Gmsh rows: rectangular boxes plus circular and single-ridge guides
+    // (issue #891).
+    let mut gmsh: Vec<GmshCase> = [
         (2.0, 1.0, 0.5, 0.25, 0.25),
         (2.0, 1.0, 0.5, 0.4, 0.4),
         (2.0, 1.0, 0.75, 0.5, 0.5),
@@ -2337,12 +2456,37 @@ fn tm_guard_p2_measurement_table() {
         (4.0, 1.0, 1.0, 0.9, 0.9),
         (4.0, 1.0, 2.0, 0.9, 0.9),
         (2.3, 1.0, 0.999, 0.9, 0.9),
-    ];
+    ]
+    .into_iter()
+    .map(|(a, b, d, lc, lc1)| GmshCase::Box(a, b, d, lc, lc1))
+    .collect();
+    // Non-rectangular guides (issue #891): circular (`guide_cyl.geo`) and
+    // single-ridge (`guide_ridge.geo`), uniform and axially graded.
+    for (r, d, lc, lc1) in [
+        (1.0, 1.0, 0.25, 0.25),
+        (1.0, 1.0, 0.5, 0.5),
+        (1.0, 1.0, 0.8, 0.8),
+        (1.0, 1.0, 1.2, 1.2),
+        (1.0, 1.0, 0.25, 0.8),
+    ] {
+        gmsh.push(GmshCase::Cyl(r, d, lc, lc1));
+    }
+    for (a, b, rw, rh, d, lc, lc1) in [
+        (2.0, 1.0, 0.6, 0.4, 1.0, 0.3, 0.3),
+        (2.0, 1.0, 0.6, 0.4, 1.0, 0.5, 0.5),
+        (2.0, 1.0, 0.6, 0.4, 1.0, 0.8, 0.8),
+        (2.0, 1.0, 0.6, 0.4, 1.0, 0.3, 0.8),
+        (2.0, 1.0, 0.4, 0.6, 1.0, 0.4, 0.4),
+        (2.0, 1.0, 0.4, 0.6, 1.0, 0.8, 0.8),
+    ] {
+        gmsh.push(GmshCase::Ridge(a, b, rw, rh, d, lc, lc1));
+    }
     let point_samples = gmsh.len();
     // The scans below contain the other point samples of #884 / #895
     // (`2 × 1`, `1.5 × 1`, `2.3 × 1` and `3 × 1` at `d` = 1, 2, 2.9, 3 and
     // 3.1); a row already listed is not measured twice.
     let mut add = |row: (f64, f64, f64, f64, f64)| {
+        let row = GmshCase::Box(row.0, row.1, row.2, row.3, row.4);
         if !gmsh.contains(&row) {
             gmsh.push(row);
         }
@@ -2390,14 +2534,37 @@ fn tm_guard_p2_measurement_table() {
                     let mut out = Vec::new();
                     loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(&(a, b, d, lc, lc1)) = gmsh.get(i) else {
+                        let Some(&case) = gmsh.get(i) else {
                             break;
                         };
-                        let Some(mesh) = gmsh_guide_box(&dir, a, b, d, lc, lc1) else {
-                            break;
+                        let (label, mesh, r) = match case {
+                            GmshCase::Box(a, b, d, lc, lc1) => {
+                                let Some(mesh) = gmsh_guide_box(&dir, a, b, d, lc, lc1) else {
+                                    break;
+                                };
+                                let label = format!("gmsh {a}×{b}×{d}, lc {lc} → {lc1}");
+                                let r = measure_p2_row(&label, &mesh, a, b);
+                                (label, mesh, r)
+                            }
+                            GmshCase::Cyl(rad, d, lc, lc1) => {
+                                let Some(mesh) = gmsh_guide_cyl(&dir, rad, d, lc, lc1) else {
+                                    break;
+                                };
+                                let label = format!("gmsh cyl r={rad}×{d}, lc {lc} → {lc1}");
+                                let r = measure_p2_row_nonrect(&label, &mesh);
+                                (label, mesh, r)
+                            }
+                            GmshCase::Ridge(a, b, rw, rh, d, lc, lc1) => {
+                                let Some(mesh) = gmsh_guide_ridge(&dir, a, b, rw, rh, d, lc, lc1)
+                                else {
+                                    break;
+                                };
+                                let label =
+                                    format!("gmsh ridge {a}×{b} ({rw}×{rh})×{d}, lc {lc} → {lc1}");
+                                let r = measure_p2_row_nonrect(&label, &mesh);
+                                (label, mesh, r)
+                            }
                         };
-                        let label = format!("gmsh {a}×{b}×{d}, lc {lc} → {lc1}");
-                        let r = measure_p2_row(&label, &mesh, a, b);
                         out.push((i, label, r, computed_guards(&mesh)));
                     }
                     out
@@ -2574,8 +2741,8 @@ fn tm_guard_p2_measurement_table() {
     // one, the reproduction's value bit for bit, and the estimate below
     // the reference on every computed row. Structured rows only (CI): 270
     // computed and 18 depth-sensitive, every computed estimate above the
-    // interim guard on the 50 band rows. With Gmsh 4.15.2 the committed
-    // table has 718 and 97.
+    // interim guard on the 50 band rows. The full Gmsh 4.15.2 table
+    // has 723 computed and 103 depth-sensitive rows.
     let d = &t.section;
     assert!(d.mismatches.is_empty(), "{:?}", d.mismatches);
     assert!(d.computed.misses.is_empty(), "{:?}", d.computed.misses);
@@ -2601,7 +2768,8 @@ fn tm_guard_p2_measurement_table() {
         assert_eq!(d.computed.band, [50, 50, 0, 0], "{:?}", d.computed.band);
     } else {
         // A computed estimate is never at or below the interim guard on
-        // the band rows: those are the reproduction's 110 rows above it on Gmsh 4.15.2 release.
+        // the band rows: those are the reproduction's 112 rows above it
+        // on the Gmsh 4.15.2 release.
         assert_eq!(d.computed.band[1], t.opt1.band[1]);
         assert_eq!(d.computed.band[2..], [0, 0], "{:?}", d.computed.band);
     }
@@ -2667,7 +2835,7 @@ fn tm_guard_p2_measurement_table() {
              tm_guard_p2_measurement_table --nocapture",
             "Issue #955 option 3: the share-free TM cutoff k_TM,h^2 = min |curl u|^2 / |u.n|^2 \
              over the discretely divergence-free p=2 fields of the PEC-closed guide section \
-             (depths reach and 2/3 reach), per row of tm_guard_p2_measurement_table (815 \
+             (depths reach and 2/3 reach), per row of tm_guard_p2_measurement_table (826 \
              rows with gmsh), against the interim law and option 1 (reproduced). Classifier \
              (issue #1041): ref_k is the box's lowest p=2 mode with exact (volume-integrated) \
              E_z share >= 0.4; ref_k_sampled_classifier is the lowest with five-point sampled \
