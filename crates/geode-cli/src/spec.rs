@@ -1068,17 +1068,30 @@ pub enum WaveformSpec {
     },
 }
 
-/// The `pulse` shape at `t` (s), zero outside the pulse; right-continuous
-/// at both edges.
-fn pulse_value(t: f64, delay: f64, rise: f64, width: f64, fall: f64, v: f64) -> f64 {
+/// The `pulse` shape at `t` (s), with an inclusive flat top. A grid sample
+/// within `edge_tolerance` of an instantaneous edge uses its value at the edge.
+fn pulse_value(
+    t: f64,
+    delay: f64,
+    rise: f64,
+    width: f64,
+    fall: f64,
+    v: f64,
+    edge_tolerance: f64,
+) -> f64 {
     let u = t - delay;
-    if u < 0.0 {
-        0.0
-    } else if u < rise {
+    let flat_end = rise + width;
+    let rise_tolerance = if rise == 0.0 { edge_tolerance } else { 0.0 };
+    let fall_tolerance = if fall == 0.0 { edge_tolerance } else { 0.0 };
+    if u < -rise_tolerance {
+        return 0.0;
+    }
+    let u = u.max(0.0);
+    if u < rise {
         v * u / rise
-    } else if u <= rise + width {
+    } else if u - flat_end <= fall_tolerance {
         v
-    } else if u < rise + width + fall {
+    } else if u < flat_end + fall {
         v * (1.0 - (u - rise - width) / fall)
     } else {
         0.0
@@ -1102,7 +1115,7 @@ impl WaveformSpec {
                 width,
                 fall,
                 v,
-            } => pulse_value(t, *delay, *rise, *width, *fall, *v),
+            } => pulse_value(t, *delay, *rise, *width, *fall, *v, 0.0),
             WaveformSpec::PulseTrain {
                 period,
                 delay,
@@ -1115,20 +1128,28 @@ impl WaveformSpec {
                 // just below k * period still samples the start of the cycle.
                 let steps = period / dt;
                 let n = steps.round();
-                let phase =
+                let (phase, scale) =
                     if n >= 1.0 && n.is_finite() && (steps - n).abs() <= 2.0 * f64::EPSILON * n {
-                        (t / dt).round().rem_euclid(n) * dt
+                        let phase = (t / dt).round().rem_euclid(n) * dt;
+                        (phase, phase)
                     } else {
-                        let phase = t.rem_euclid(*period);
-                        // Even an off-grid period can land on a later time level.
-                        let roundoff = 2.0 * f64::EPSILON * t;
-                        if roundoff < 0.5 * period.min(dt) && period - phase <= roundoff {
-                            0.0
-                        } else {
-                            phase
-                        }
+                        (t.rem_euclid(*period), t)
                     };
-                pulse_value(phase, *delay, *rise, *width, *fall, *v)
+                // Account for rounding in the phase and edge arithmetic.
+                // Keep the tolerance below half a sample and half a period.
+                let roundoff = 4.0 * f64::EPSILON * scale;
+                let edge_tolerance = if roundoff < 0.5 * period.min(dt) {
+                    roundoff
+                } else {
+                    0.0
+                };
+                // A fractional period can land on a later time level.
+                let (phase, edge_tolerance) = if phase.min(period - phase) <= edge_tolerance {
+                    (0.0, 0.0)
+                } else {
+                    (phase, edge_tolerance)
+                };
+                pulse_value(phase, *delay, *rise, *width, *fall, *v, edge_tolerance)
             }
             WaveformSpec::Pl { points } => {
                 let first = points[0];

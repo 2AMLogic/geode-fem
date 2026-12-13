@@ -1422,6 +1422,72 @@ fn pulse_train_waveform_alone_keeps_the_single_run() {
 }
 
 #[test]
+fn delayed_pulse_train_keeps_grid_aligned_edges_inclusive() {
+    let dir = Scratch::new("geode-", "eqs-train-delayed");
+    let mesh = dir.join("coax.msh");
+    std::fs::write(
+        &mesh,
+        msh::coaxial_meridian_msh(AX_A, AX_B, AX_C, AX_LEN, 2, 2, 2),
+    )
+    .unwrap();
+    let solve = |name: &str, period: f64, delay: f64, width: f64, transient: Value| {
+        let p = Pulse {
+            delay,
+            rise: 0.0,
+            width,
+            fall: 0.0,
+            v: V0,
+        };
+        let spec = ax_spec(
+            &mesh,
+            UNIT_M,
+            "eqs",
+            json!({
+                "terminals": [
+                    {"name": "outer", "waveform": p.waveform(period)},
+                    {"name": "inner", "waveform": {"kind": "step", "t0": 0.0, "v": 0.0}},
+                ],
+                "transient": transient,
+            }),
+        );
+        run(&dir, "eqs", name, &spec).expect("solve")
+    };
+    let check_edge = |steps: &[Value], k: usize, expected: [f64; 3]| {
+        for (i, v) in (k - 1..=k + 1).zip(expected) {
+            assert_eq!(steps[i]["v"][0], v, "edge at sample {k}, sample {i}");
+        }
+    };
+
+    let single = solve(
+        "single",
+        0.125,
+        0.025,
+        0.04,
+        json!({"dt": 0.01, "t_end": 1.0}),
+    );
+    let steps = single["transient"]["steps"].as_array().unwrap();
+    for (rise, fall) in [(15, 19), (40, 44)] {
+        check_edge(steps, rise, [0.0, V0, V0]);
+        check_edge(steps, fall, [V0, V0, 0.0]);
+    }
+
+    let periodic = solve(
+        "periodic",
+        0.1,
+        0.02,
+        0.03,
+        json!({
+            "dt": 0.01,
+            "pulse_train": {"samples": ["shield"], "tol_v": 0.0, "max_cycles": 2},
+        }),
+    );
+    let steps = periodic["transient"]["steps"].as_array().unwrap();
+    assert_eq!(steps[0]["t_s"], 0.1);
+    check_edge(steps, 2, [0.0, V0, V0]);
+    check_edge(steps, 5, [V0, V0, 0.0]);
+}
+
+#[test]
 fn pulse_train_specs_are_rejected_at_check_time() {
     let dir = Scratch::new("geode-", "eqs-train-bad");
     let mesh = dir.join("coax.msh");
