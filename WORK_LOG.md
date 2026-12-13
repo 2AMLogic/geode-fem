@@ -5,6 +5,13 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ## Entries
 
+### 2026-12-13
+
+- **PR #1981**: feat: add axisymmetric meridian assembly for capacitance
+- **PR #1980**: test(ports): add circular and single-ridge rows to p=2 TM guard table
+- **Issue #1975** (closed): Axisymmetric meridian assembly for electrostatic capacitance
+- **Issue #891** (closed): [#884 follow-up] p=2 TM guard: CLI surfacing of p2_resolution_warning (Phase 5a), non-rectangular rows/scope, note formatting
+
 ### 2026-12-10
 
 - **PR #1923**: feat: add the p=2 lossy hybrid port-face pencil and its slab golden
