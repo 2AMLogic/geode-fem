@@ -71,10 +71,13 @@ fn validate_waveform(terminal: &str, w: &WaveformSpec) -> Result<(), CliError> {
 pub(super) fn validate_eqs(spec: &ProblemSpec) -> Result<(), CliError> {
     let e = spec.eqs.as_ref().expect("eqs spec has an eqs section");
     if e.terminals.is_empty() {
-        return Err(invalid(
-            "eqs.terminals must name at least one driven terminal surface (a dimension-2 \
-             physical group)",
-        ));
+        let boundary = match spec.mesh.geometry {
+            MeshGeometry::ThreeD => "surface (a dimension-2 physical group)",
+            MeshGeometry::Axisymmetric => "curve (a dimension-1 physical group)",
+        };
+        return Err(invalid(format!(
+            "eqs.terminals must name at least one driven terminal {boundary}"
+        )));
     }
     let mut seen: Vec<&str> = Vec::new();
     for n in e
@@ -177,6 +180,13 @@ pub(super) fn validate_eqs(spec: &ProblemSpec) -> Result<(), CliError> {
             if f.is_empty() {
                 return Err(invalid("eqs.frequencies must list at least one frequency"));
             }
+            if spec.mesh.geometry == MeshGeometry::Axisymmetric {
+                return Err(invalid(
+                    "mesh.geometry = \"axisymmetric\" supports only `eqs.transient`: the \
+                     small-signal admittance (`eqs.frequencies`) is a 3-D tetrahedral path — \
+                     give `transient` instead, or mesh in 3-D",
+                ));
+            }
             if let Some(x) = f.iter().find(|x| !(x.is_finite() && **x >= 0.0)) {
                 return Err(invalid(format!(
                     "eqs.frequencies must be finite and >= 0 Hz (got {x})"
@@ -263,8 +273,9 @@ pub(super) fn validate_eqs(spec: &ProblemSpec) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Bind the EQS terminals / floating conductors to their tagged triangles
-/// and node sets and build the per-tet material arrays. Conductors that
+/// Bind the EQS terminals / floating conductors to their tagged boundary
+/// elements (dim-2 triangles in 3-D, dim-1 lines in 2-D axisymmetric) and
+/// node sets and build the per-element material arrays. Conductors that
 /// share a mesh node are electrically shorted and rejected.
 pub(super) fn resolve_eqs(
     e: &EqsSpec,
@@ -277,9 +288,7 @@ pub(super) fn resolve_eqs(
 ) -> Result<EqsTarget, CliError> {
     let conductor = |name: &str, tag: i32, role: &str| -> Result<Conductor, CliError> {
         let surface = surface(name, tag, role)?;
-        let mut nodes: Vec<u32> = surface.triangles.iter().flatten().copied().collect();
-        nodes.sort_unstable();
-        nodes.dedup();
+        let nodes = surface.distinct_nodes();
         Ok(Conductor { surface, nodes })
     };
     let terminals = e

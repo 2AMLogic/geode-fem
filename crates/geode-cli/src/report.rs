@@ -870,10 +870,9 @@ pub struct CheckReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub periodic: Option<PeriodicSummary>,
     /// Up-front memory / cost estimate for the solve (additive in v1;
-    /// order-of-magnitude only — see [`ResourceEstimate`]). `null` for a
-    /// capacitance spec: the estimate is calibrated on the complex / real
-    /// Nédélec H(curl) pencil and has no measured basis for the scalar
-    /// electrostatic system (whose size is in `capacitance`).
+    /// order-of-magnitude only — see [`ResourceEstimate`]). `null` for capacitance
+    /// and axisymmetric EQS. The estimate is calibrated on a tetrahedral
+    /// Nédélec H(curl) system.
     pub resources: Option<ResourceEstimate>,
     /// Warnings of the hybrid wave ports' face solves (issue #807;
     /// additive in v1; present only when there are any) — the same ones a
@@ -1219,7 +1218,9 @@ pub struct EqsSettingsSummary {
     pub floating: Vec<ConductorSummary>,
     /// `"transient"` or `"admittance"`.
     pub mode: &'static str,
-    /// Always `"p1_tet"`.
+    /// `"p1_tet"` for 3-D tetrahedral meshes or `"p1_tri_axisymmetric"` for
+    /// 2-D axisymmetric `(r, z)` meridian triangle meshes (transient only,
+    /// issue #1977).
     pub element: &'static str,
     /// Scalar DOFs before elimination (= mesh nodes).
     pub n_dof: usize,
@@ -1242,7 +1243,9 @@ pub struct EqsStepReport {
     /// Total current (A) into each floating conductor (zero up to round-off
     /// for `t > 0`).
     pub floating_current_a: Vec<f64>,
-    /// Volume-averaged `E` (V/m) per region (`regions` order).
+    /// Volume-averaged `E` (V/m) per region (`regions` order): Cartesian
+    /// components on a 3-D mesh, cylindrical `[E_r, 0, E_z]` on an
+    /// axisymmetric meridian mesh (revolved-volume mean).
     pub region_e_v_m: Vec<[f64; 3]>,
     /// `|sum of all terminal and floating currents| / max|I|` for `t > 0`;
     /// `null` at `t = 0`.

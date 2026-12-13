@@ -614,7 +614,8 @@ pub struct SelfHeatingTarget {
 pub struct EqsRegionTarget {
     /// Material physical-group name.
     pub name: String,
-    /// Tet indices.
+    /// Element indices: tets in 3-D, triangles on an axisymmetric meridian
+    /// mesh.
     pub tets: Vec<usize>,
 }
 
@@ -643,13 +644,14 @@ pub struct EqsTarget {
     pub floating: Vec<Conductor>,
     /// Drive waveform per terminal (`Some` in transient mode).
     pub waveforms: Vec<Option<crate::spec::WaveformSpec>>,
-    /// Per-tet absolute permittivity (F/m; vacuum in unlisted regions).
+    /// Per-element (tet, or axisymmetric meridian triangle) absolute
+    /// permittivity (F/m; vacuum in unlisted regions).
     pub eps_f_m: Vec<f64>,
-    /// Per-tet conductivity (S/m); `0` in unlisted regions.
+    /// Per-element conductivity (S/m); `0` in unlisted regions.
     pub sigma_s_m: Vec<f64>,
     /// `materials[]` volume groups, for the per-region field report.
     pub regions: Vec<EqsRegionTarget>,
-    /// Transient or admittance.
+    /// Transient or admittance (admittance: 3-D meshes only, issue #1977).
     pub mode: EqsMode,
 }
 
@@ -1346,7 +1348,13 @@ struct MaterialTables {
 /// Both the conduction and the EQS phase assemble from this; a spec
 /// describes one analysis, so only ever one of them calls it.
 fn sigma_si_per_tet(tet_physical_tags: &[i32], sigma_by_tag: &BTreeMap<i32, f64>) -> Vec<f64> {
-    tet_physical_tags
+    sigma_si_per_tag(tet_physical_tags, sigma_by_tag)
+}
+
+/// Per-element SI conductivity (S/m) from the element's physical tag: the
+/// listed value, `0` for an unlisted (insulating) region.
+fn sigma_si_per_tag(element_tags: &[i32], sigma_by_tag: &BTreeMap<i32, f64>) -> Vec<f64> {
+    element_tags
         .iter()
         .map(|t| sigma_by_tag.get(t).copied().unwrap_or(0.0))
         .collect()
@@ -1424,12 +1432,14 @@ pub fn load_parsed(
     validate_adaptive_mesh(&spec, analysis)?;
 
     // ---- scalar validation (before touching the mesh) ----------------
-    if spec.mesh.geometry == MeshGeometry::Axisymmetric
-        && !matches!(analysis, Analysis::Capacitance | Analysis::Conduction)
-    {
+    let axisymmetric_ok = matches!(
+        analysis,
+        Analysis::Capacitance | Analysis::Conduction | Analysis::Eqs
+    );
+    if spec.mesh.geometry == MeshGeometry::Axisymmetric && !axisymmetric_ok {
         return Err(invalid(format!(
-            "mesh.geometry = \"axisymmetric\" is currently supported only for `capacitance` and `conduction` specs \
-             (got a `{}` spec)",
+            "mesh.geometry = \"axisymmetric\" is currently supported only for `capacitance`, \
+             `conduction` and transient `eqs` specs (got a `{}` spec)",
             analysis.name()
         )));
     }
@@ -1813,7 +1823,7 @@ pub fn load_parsed(
 /// materials and dim-1 boundary curves carry terminals / ground electrodes.
 ///
 /// Designed to be shared across axisymmetric scalar analyses (`capacitance`,
-/// `conduction`).
+/// `conduction` and transient `eqs`).
 fn load_axisymmetric_problem(
     spec: ProblemSpec,
     analysis: Analysis,
@@ -1855,6 +1865,20 @@ fn load_axisymmetric_problem(
             ),
             None => (Vec::new(), Vec::new()),
         };
+    let (eqs_terminal_tags, eqs_floating_tags): (Vec<Option<i32>>, Vec<Option<i32>>) =
+        match &spec.eqs {
+            Some(e) => (
+                e.terminals
+                    .iter()
+                    .map(|t| resolve(1, &t.name, "eqs terminal"))
+                    .collect(),
+                e.floating
+                    .iter()
+                    .map(|n| resolve(1, n, "eqs floating conductor"))
+                    .collect(),
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
     let conduction_tags = spec
         .conduction
         .iter()
@@ -1877,6 +1901,8 @@ fn load_axisymmetric_problem(
     let material_tags = resolved(material_tags);
     let cap_terminal_tags = resolved(cap_terminal_tags);
     let cap_ground_tags = resolved(cap_ground_tags);
+    let eqs_terminal_tags = resolved(eqs_terminal_tags);
+    let eqs_floating_tags = resolved(eqs_floating_tags);
 
     // Resolve per-triangle materials (dim-2 physical groups; unlisted default to vacuum).
     let mut eps_by_tag: BTreeMap<i32, c64> = BTreeMap::new();
@@ -1974,6 +2000,41 @@ fn load_axisymmetric_problem(
         None => None,
     };
 
+    // ---- eqs terminals / floating conductors ---------------------------
+    let eqs = match &spec.eqs {
+        Some(e) => {
+            let eps_f_m: Vec<f64> = eps
+                .iter()
+                .map(|x| x.re * geode_core::assembly::electrostatic::EPS_0)
+                .collect();
+            let sigma = sigma_si_per_tag(&tagged_tri.tri_physical_tags, &sigma_by_tag);
+            let regions: Vec<EqsRegionTarget> = spec
+                .materials
+                .iter()
+                .zip(&material_tags)
+                .map(|(m, &tag)| EqsRegionTarget {
+                    name: m.physical_group.clone(),
+                    tets: tagged_tri
+                        .tri_physical_tags
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, t)| (*t == tag).then_some(i))
+                        .collect(),
+                })
+                .collect();
+            Some(resolve_eqs(
+                e,
+                &eqs_terminal_tags,
+                &eqs_floating_tags,
+                eps_f_m,
+                sigma,
+                regions,
+                &boundary,
+            )?)
+        }
+        None => None,
+    };
+
     let conduction = match &spec.conduction {
         Some(c) => {
             let sigma = tagged_tri
@@ -1990,6 +2051,7 @@ fn load_axisymmetric_problem(
         }
         None => None,
     };
+
     let edges = tagged_tri.mesh.edges();
     let resolved_solver = spec.solver;
 
@@ -2027,7 +2089,7 @@ fn load_axisymmetric_problem(
         capacitance,
         inductance: None,
         conduction,
-        eqs: None,
+        eqs,
         thermal: None,
         self_heating: None,
         sensitivity: None,

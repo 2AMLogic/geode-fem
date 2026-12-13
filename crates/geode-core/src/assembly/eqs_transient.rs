@@ -1,5 +1,6 @@
 //! Electro-quasi-static (EQS) transient and small-signal solves on a
-//! tetrahedral mesh (issue #1478).
+//! tetrahedral mesh (issue #1478), and a transient on a 2-D axisymmetric
+//! `(r, z)` meridian triangle mesh (issue #1977).
 //!
 //! Solves `∇·(σ∇φ + ∂ₜ(ε∇φ)) = 0` for structures that carry both a
 //! permittivity `ε` (F/m) and a small conductivity `σ` (S/m), on the same
@@ -44,10 +45,32 @@
 //! [`eqs_admittance`] solves `(K + jωC) φ = 0` per frequency (as a real
 //! `2n × 2n` block system) and returns the terminal admittance
 //! `Y = G + jωC`, the complex-permittivity form `ε − jσ/ω`.
+//!
+//! # Axisymmetric meridian meshes
+//!
+//! With the `tensor` feature, `assemble_eqs_axisymmetric` is the `(r, z)`
+//! sibling of [`assemble_eqs`] on a `TriMesh` for bodies of revolution.
+//! Both the permittivity and conductance operators use the `2π r dr dz` weighting of
+//! `tri_p1_local_2d` under `Geometry2d::Axisymmetric`, so
+//! `C φ̇ + K φ = 0` is the same semi-discrete system and
+//! `EqsSystem::run_axisymmetric` steps it with the same θ-method.
+//! Materials are per triangle, terminals and floating conductors are node
+//! sets of the meridian mesh, and a region's `E = −∇φ` is averaged over its
+//! revolved volume and reported in cylindrical components `[E_r, 0, E_z]`.
+//! With coordinates in metres the operators are in F and S and the currents
+//! in A; in a mesh unit of `u` metres every capacitance, conductance and
+//! current carries one factor of `u`, exactly as in 3-D. The small-signal
+//! admittance ([`eqs_admittance`]) stays on the 3-D tetrahedral path.
 
 use faer::sparse::{SparseColMat, Triplet};
 
+#[cfg(feature = "tensor")]
+use crate::analytic::waveguide::TriMesh;
 use crate::assembly::electrostatic::{ElectrostaticError, coords_of, tet_bary_grads, tet_p1_local};
+#[cfg(feature = "tensor")]
+use crate::assembly::electrostatic_2d::{
+    Geometry2d, tri_coords_2d, tri_p1_local_2d, validate_mesh_2d,
+};
 use crate::mesh::TetMesh;
 use crate::sparse_ops::{lu_solve as sparse_lu_solve, spmv};
 
@@ -73,12 +96,13 @@ pub struct EqsFloating {
     pub nodes: Vec<u32>,
 }
 
-/// A named set of tets over which the mean field is reported.
+/// A named set of elements over which the mean field is reported.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EqsRegion {
     /// Region name.
     pub name: String,
-    /// Tet indices; non-empty.
+    /// Element indices: tets of a 3-D mesh, triangles of an axisymmetric
+    /// meridian mesh. Non-empty.
     pub tets: Vec<usize>,
 }
 
@@ -117,7 +141,9 @@ pub struct EqsStep {
     /// Total (conduction + displacement) current into each floating
     /// conductor (A); zero up to solver round-off for `t > 0`.
     pub floating_current: Vec<f64>,
-    /// Volume-averaged `E = −∇φ` (V/m) per requested region.
+    /// Volume-averaged `E = −∇φ` (V/m) per requested region: Cartesian
+    /// components on a 3-D mesh, cylindrical `[E_r, 0, E_z]` on an
+    /// axisymmetric one.
     pub region_e: Vec<[f64; 3]>,
     /// `|Σ_terminals I + Σ_floating I| / max|I|` for `t > 0`; `None` at
     /// `t = 0`.
@@ -139,11 +165,60 @@ pub struct EqsHistory {
     pub phi_final: Vec<f64>,
 }
 
+/// The element kind an [`Ops`] was assembled on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EqsGeometry {
+    /// 3-D tetrahedra.
+    Tet,
+    /// Axisymmetric `(r, z)` meridian triangles.
+    #[cfg(feature = "tensor")]
+    Axisymmetric,
+}
+
+impl EqsGeometry {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Tet => "3-D tetrahedral",
+            #[cfg(feature = "tensor")]
+            Self::Axisymmetric => "axisymmetric meridian",
+        }
+    }
+}
+
+/// The mesh an [`EqsSystem`] is stepped on.
+enum EqsMesh<'a> {
+    /// The 3-D tetrahedral mesh.
+    Tet(&'a TetMesh),
+    /// The axisymmetric `(r, z)` meridian triangle mesh.
+    #[cfg(feature = "tensor")]
+    Tri(&'a TriMesh),
+}
+
+impl EqsMesh<'_> {
+    fn geometry(&self) -> EqsGeometry {
+        match self {
+            Self::Tet(_) => EqsGeometry::Tet,
+            #[cfg(feature = "tensor")]
+            Self::Tri(_) => EqsGeometry::Axisymmetric,
+        }
+    }
+
+    fn size(&self) -> (usize, usize) {
+        match self {
+            Self::Tet(m) => (m.n_nodes(), m.n_tets()),
+            #[cfg(feature = "tensor")]
+            Self::Tri(m) => (m.n_nodes(), m.n_tris()),
+        }
+    }
+}
+
 /// Shared assembled operators.
 #[derive(Debug)]
 struct Ops {
     n_nodes: usize,
-    n_tets: usize,
+    /// Tet or triangle count, whichever the operators were assembled on.
+    n_elems: usize,
+    geometry: EqsGeometry,
     term_names: Vec<String>,
     term_nodes: Vec<Vec<u32>>,
     float_names: Vec<String>,
@@ -196,6 +271,86 @@ fn check_finite(x: &[f64], what: &str) -> Result<(), ElectrostaticError> {
     Ok(())
 }
 
+/// Per-element material check: one finite value `>= 0` per element.
+fn check_materials(
+    what: &str,
+    eps: &[f64],
+    sigma: &[f64],
+    n_elems: usize,
+) -> Result<(), ElectrostaticError> {
+    for (name, v) in [("eps", eps), ("sigma", sigma)] {
+        if v.len() != n_elems {
+            return Err(shape(format!(
+                "{name} length {} != {what} count {n_elems}",
+                v.len()
+            )));
+        }
+        if let Some(x) = v.iter().find(|x| !x.is_finite() || **x < 0.0) {
+            return Err(shape(format!("{name} must be finite and >= 0, got {x}")));
+        }
+    }
+    Ok(())
+}
+
+/// Which conductor (`0..terminals` driven, then floating) owns each node
+/// (`None` for a free node). A node owned by two conductors is an error.
+fn conductor_owner(
+    n_nodes: usize,
+    terminals: &[EqsTerminal],
+    floating: &[EqsFloating],
+) -> Result<Vec<Option<usize>>, ElectrostaticError> {
+    if terminals.is_empty() {
+        return Err(shape("no driven terminals".into()));
+    }
+    let mut owner: Vec<Option<usize>> = vec![None; n_nodes];
+    let sets = terminals
+        .iter()
+        .map(|t| (&t.name, &t.nodes))
+        .chain(floating.iter().map(|f| (&f.name, &f.nodes)));
+    for (gi, (name, nodes)) in sets.enumerate() {
+        if nodes.is_empty() {
+            return Err(ElectrostaticError::EmptyElectrode(name.clone()));
+        }
+        for &n in nodes {
+            let n = n as usize;
+            if n >= n_nodes {
+                return Err(shape(format!("{name}: node {n} >= node count {n_nodes}")));
+            }
+            if owner[n].is_some_and(|o| o != gi) {
+                return Err(shape(format!(
+                    "node {n} belongs to more than one conductor ({name})"
+                )));
+            }
+            owner[n] = Some(gi);
+        }
+    }
+    Ok(owner)
+}
+
+/// Add one element's `eps · K` and `sigma · K` to the permittivity and
+/// conductance triplets; a zero material contributes nothing.
+fn scatter_element(
+    eps_t: f64,
+    sigma_t: f64,
+    nodes: &[u32],
+    k_local: &[impl AsRef<[f64]>],
+    tc: &mut Vec<Triplet<usize, usize, f64>>,
+    tk: &mut Vec<Triplet<usize, usize, f64>>,
+) {
+    for p in 0..nodes.len() {
+        let kp = k_local[p].as_ref();
+        for q in 0..nodes.len() {
+            let (i, j) = (nodes[p] as usize, nodes[q] as usize);
+            if eps_t != 0.0 {
+                tc.push(Triplet::new(i, j, eps_t * kp[q]));
+            }
+            if sigma_t != 0.0 {
+                tk.push(Triplet::new(i, j, sigma_t * kp[q]));
+            }
+        }
+    }
+}
+
 impl Ops {
     fn build(
         mesh: &TetMesh,
@@ -206,60 +361,68 @@ impl Ops {
     ) -> Result<Self, ElectrostaticError> {
         let n_nodes = mesh.n_nodes();
         let n_tets = mesh.n_tets();
-        for (name, v) in [("eps", eps), ("sigma", sigma)] {
-            if v.len() != n_tets {
-                return Err(shape(format!(
-                    "{name} length {} != tet count {n_tets}",
-                    v.len()
-                )));
-            }
-            if let Some(x) = v.iter().find(|x| !x.is_finite() || **x < 0.0) {
-                return Err(shape(format!("{name} must be finite and >= 0, got {x}")));
-            }
-        }
-        if terminals.is_empty() {
-            return Err(shape("no driven terminals".into()));
-        }
-        // 0..terminals = driven, then floating.
-        let mut owner: Vec<Option<usize>> = vec![None; n_nodes];
-        let sets = terminals
-            .iter()
-            .map(|t| (&t.name, &t.nodes))
-            .chain(floating.iter().map(|f| (&f.name, &f.nodes)));
-        for (gi, (name, nodes)) in sets.enumerate() {
-            if nodes.is_empty() {
-                return Err(ElectrostaticError::EmptyElectrode(name.clone()));
-            }
-            for &n in nodes {
-                let n = n as usize;
-                if n >= n_nodes {
-                    return Err(shape(format!("{name}: node {n} >= node count {n_nodes}")));
-                }
-                if owner[n].is_some_and(|o| o != gi) {
-                    return Err(shape(format!(
-                        "node {n} belongs to more than one conductor ({name})"
-                    )));
-                }
-                owner[n] = Some(gi);
-            }
-        }
-
+        check_materials("tet", eps, sigma, n_tets)?;
+        let owner = conductor_owner(n_nodes, terminals, floating)?;
         let mut tc: Vec<Triplet<usize, usize, f64>> = Vec::with_capacity(n_tets * 16);
         let mut tk: Vec<Triplet<usize, usize, f64>> = Vec::with_capacity(n_tets * 16);
         for (t, tet) in mesh.tets.iter().enumerate() {
             let (kl, _m, _v) = tet_p1_local(&coords_of(mesh, tet));
-            for p in 0..4 {
-                for q in 0..4 {
-                    let (i, j) = (tet[p] as usize, tet[q] as usize);
-                    if eps[t] != 0.0 {
-                        tc.push(Triplet::new(i, j, eps[t] * kl[p][q]));
-                    }
-                    if sigma[t] != 0.0 {
-                        tk.push(Triplet::new(i, j, sigma[t] * kl[p][q]));
-                    }
-                }
-            }
+            scatter_element(eps[t], sigma[t], tet, &kl, &mut tc, &mut tk);
         }
+        Self::finish(
+            EqsGeometry::Tet,
+            (n_nodes, n_tets),
+            tc,
+            tk,
+            &owner,
+            terminals,
+            floating,
+        )
+    }
+
+    /// [`Ops::build`] on an axisymmetric `(r, z)` meridian triangle mesh.
+    #[cfg(feature = "tensor")]
+    fn build_axisymmetric(
+        mesh: &TriMesh,
+        eps: &[f64],
+        sigma: &[f64],
+        terminals: &[EqsTerminal],
+        floating: &[EqsFloating],
+    ) -> Result<Self, ElectrostaticError> {
+        validate_mesh_2d(mesh, Geometry2d::Axisymmetric)?;
+        let n_nodes = mesh.n_nodes();
+        let n_tris = mesh.n_tris();
+        check_materials("triangle", eps, sigma, n_tris)?;
+        let owner = conductor_owner(n_nodes, terminals, floating)?;
+        let mut tc: Vec<Triplet<usize, usize, f64>> = Vec::with_capacity(n_tris * 9);
+        let mut tk: Vec<Triplet<usize, usize, f64>> = Vec::with_capacity(n_tris * 9);
+        for (t, tri) in mesh.tris.iter().enumerate() {
+            let local = tri_p1_local_2d(&tri_coords_2d(mesh, tri), Geometry2d::Axisymmetric)?;
+            scatter_element(eps[t], sigma[t], tri, &local.k_local, &mut tc, &mut tk);
+        }
+        Self::finish(
+            EqsGeometry::Axisymmetric,
+            (n_nodes, n_tris),
+            tc,
+            tk,
+            &owner,
+            terminals,
+            floating,
+        )
+    }
+
+    /// Assemble the full operators from the element triplets and number the
+    /// unknowns: one per floating conductor, then one per free node. `size`
+    /// is the mesh's (nodes, elements).
+    fn finish(
+        geometry: EqsGeometry,
+        (n_nodes, n_elems): (usize, usize),
+        tc: Vec<Triplet<usize, usize, f64>>,
+        tk: Vec<Triplet<usize, usize, f64>>,
+        owner: &[Option<usize>],
+        terminals: &[EqsTerminal],
+        floating: &[EqsFloating],
+    ) -> Result<Self, ElectrostaticError> {
         let c = Csc::try_new_from_triplets(n_nodes, n_nodes, &tc)
             .map_err(|e| ElectrostaticError::Assembly(format!("{e:?}")))?;
         let k = Csc::try_new_from_triplets(n_nodes, n_nodes, &tk)
@@ -281,7 +444,8 @@ impl Ops {
         }
         Ok(Self {
             n_nodes,
-            n_tets,
+            n_elems,
+            geometry,
             term_names: terminals.iter().map(|t| t.name.clone()).collect(),
             term_nodes: terminals.iter().map(|t| t.nodes.clone()).collect(),
             float_names: floating.iter().map(|f| f.name.clone()).collect(),
@@ -293,8 +457,16 @@ impl Ops {
         })
     }
 
-    fn check_mesh(&self, mesh: &TetMesh) -> Result<(), ElectrostaticError> {
-        if mesh.n_nodes() != self.n_nodes || mesh.n_tets() != self.n_tets {
+    fn check_mesh(&self, mesh: &EqsMesh<'_>) -> Result<(), ElectrostaticError> {
+        if mesh.geometry() != self.geometry {
+            return Err(shape(format!(
+                "a {} mesh was passed to an EQS system assembled on an {} mesh",
+                mesh.geometry().name(),
+                self.geometry.name()
+            )));
+        }
+        let (n_nodes, n_elems) = mesh.size();
+        if n_nodes != self.n_nodes || n_elems != self.n_elems {
             return Err(shape("mesh differs from the assembled system".into()));
         }
         Ok(())
@@ -367,7 +539,37 @@ pub struct EqsSystem {
     lu_c: Lu,
 }
 
-/// Assemble and factor the EQS transient problem.
+fn check_options(opts: &EqsOptions) -> Result<(), ElectrostaticError> {
+    if !(opts.dt.is_finite() && opts.dt > 0.0) {
+        return Err(shape(format!("dt must be finite and > 0, got {}", opts.dt)));
+    }
+    if !(0.5..=1.0).contains(&opts.theta) {
+        return Err(shape(format!(
+            "theta must be in [0.5, 1], got {}",
+            opts.theta
+        )));
+    }
+    Ok(())
+}
+
+/// Factor the θ-method operators `C/Δt + θK` and `C` of assembled `ops`.
+fn factor_transient(ops: Ops, opts: EqsOptions) -> Result<EqsSystem, ElectrostaticError> {
+    let inv = 1.0 / opts.dt;
+    let a_full = combine(&ops.c, inv, &ops.k, opts.theta)?;
+    let b_full = combine(&ops.c, inv, &ops.k, -(1.0 - opts.theta))?;
+    let lu_a = factor(&ops.reduce_matrix(&a_full)?)?;
+    let lu_c = factor(&ops.reduce_matrix(&ops.c)?)?;
+    Ok(EqsSystem {
+        ops,
+        opts,
+        a_full,
+        b_full,
+        lu_a,
+        lu_c,
+    })
+}
+
+/// Assemble and factor the EQS transient problem on a 3-D tetrahedral mesh.
 ///
 /// `eps` is the per-tet absolute permittivity (F/m) and `sigma` the per-tet
 /// conductivity (S/m); both finite and `≥ 0`. Material `ε` should be `> 0`
@@ -387,29 +589,37 @@ pub fn assemble_eqs(
     floating: &[EqsFloating],
     opts: EqsOptions,
 ) -> Result<EqsSystem, ElectrostaticError> {
-    if !(opts.dt.is_finite() && opts.dt > 0.0) {
-        return Err(shape(format!("dt must be finite and > 0, got {}", opts.dt)));
-    }
-    if !(0.5..=1.0).contains(&opts.theta) {
-        return Err(shape(format!(
-            "theta must be in [0.5, 1], got {}",
-            opts.theta
-        )));
-    }
+    check_options(&opts)?;
     let ops = Ops::build(mesh, eps, sigma, terminals, floating)?;
-    let inv = 1.0 / opts.dt;
-    let a_full = combine(&ops.c, inv, &ops.k, opts.theta)?;
-    let b_full = combine(&ops.c, inv, &ops.k, -(1.0 - opts.theta))?;
-    let lu_a = factor(&ops.reduce_matrix(&a_full)?)?;
-    let lu_c = factor(&ops.reduce_matrix(&ops.c)?)?;
-    Ok(EqsSystem {
-        ops,
-        opts,
-        a_full,
-        b_full,
-        lu_a,
-        lu_c,
-    })
+    factor_transient(ops, opts)
+}
+
+/// Assemble and factor the EQS transient problem on an axisymmetric
+/// `(r, z)` meridian triangle mesh.
+///
+/// The 3-D contract of [`assemble_eqs`] with `eps` and `sigma` per triangle
+/// and every integral weighted by `2π r dr dz`, so both the permittivity
+/// operator `C` and the conductance operator `K` are the revolved 3-D ones
+/// (F and S in metre coordinates). Step the result with
+/// [`EqsSystem::run_axisymmetric`].
+///
+/// # Errors
+///
+/// As [`assemble_eqs`], plus [`ElectrostaticError::ShapeMismatch`] from
+/// [`validate_mesh_2d`] for a node of negative radius, a non-finite
+/// coordinate or a degenerate triangle.
+#[cfg(feature = "tensor")]
+pub fn assemble_eqs_axisymmetric(
+    mesh: &TriMesh,
+    eps: &[f64],
+    sigma: &[f64],
+    terminals: &[EqsTerminal],
+    floating: &[EqsFloating],
+    opts: EqsOptions,
+) -> Result<EqsSystem, ElectrostaticError> {
+    check_options(&opts)?;
+    let ops = Ops::build_axisymmetric(mesh, eps, sigma, terminals, floating)?;
+    factor_transient(ops, opts)
 }
 
 impl EqsSystem {
@@ -446,7 +656,8 @@ impl EqsSystem {
         Ok(self.ops.expand(&u, &w))
     }
 
-    /// Advance `n_steps` steps of `Δt` under `waveform(t) -> V_i`.
+    /// Advance `n_steps` steps of `Δt` under `waveform(t) -> V_i` on the
+    /// 3-D tetrahedral mesh the system was assembled on.
     ///
     /// # Errors
     ///
@@ -460,11 +671,40 @@ impl EqsSystem {
         n_steps: usize,
         regions: &[EqsRegion],
     ) -> Result<EqsHistory, ElectrostaticError> {
-        self.ops.check_mesh(mesh)?;
+        self.step_through(EqsMesh::Tet(mesh), waveform, n_steps, regions)
+    }
+
+    /// [`EqsSystem::run`] on the axisymmetric `(r, z)` meridian triangle
+    /// mesh the system was assembled on: the same θ-method, with each
+    /// region's mean field over its revolved volume.
+    ///
+    /// # Errors
+    ///
+    /// As [`EqsSystem::run`], plus [`ElectrostaticError::ShapeMismatch`] for
+    /// a mesh of the other kind.
+    #[cfg(feature = "tensor")]
+    pub fn run_axisymmetric(
+        &self,
+        mesh: &TriMesh,
+        waveform: &dyn Fn(f64) -> Vec<f64>,
+        n_steps: usize,
+        regions: &[EqsRegion],
+    ) -> Result<EqsHistory, ElectrostaticError> {
+        self.step_through(EqsMesh::Tri(mesh), waveform, n_steps, regions)
+    }
+
+    fn step_through(
+        &self,
+        mesh: EqsMesh<'_>,
+        waveform: &dyn Fn(f64) -> Vec<f64>,
+        n_steps: usize,
+        regions: &[EqsRegion],
+    ) -> Result<EqsHistory, ElectrostaticError> {
+        self.ops.check_mesh(&mesh)?;
         for r in regions {
-            if r.tets.is_empty() || r.tets.iter().any(|&t| t >= self.ops.n_tets) {
+            if r.tets.is_empty() || r.tets.iter().any(|&t| t >= self.ops.n_elems) {
                 return Err(shape(format!(
-                    "region {}: empty or tet index out of range",
+                    "region {}: empty or element index out of range",
                     r.name
                 )));
             }
@@ -509,7 +749,7 @@ impl EqsSystem {
                 i_disp: vec![0.0; nt],
                 i_cond,
                 floating_current,
-                region_e: region_fields(mesh, &phi, regions),
+                region_e: region_fields(&mesh, &phi, regions)?,
                 charge_residual: None,
             });
         }
@@ -563,7 +803,7 @@ impl EqsSystem {
                 i_cond,
                 i_disp,
                 floating_current,
-                region_e: region_fields(mesh, &new, regions),
+                region_e: region_fields(&mesh, &new, regions)?,
                 charge_residual: Some((tot_terms + tot_float).abs() / scale),
             });
             phi = new;
@@ -578,8 +818,22 @@ impl EqsSystem {
     }
 }
 
-/// Volume-averaged `E = −∇φ` per region.
-fn region_fields(mesh: &TetMesh, phi: &[f64], regions: &[EqsRegion]) -> Vec<[f64; 3]> {
+/// Volume-averaged `E = −∇φ` per region, over the 3-D tets or the revolved
+/// meridian triangles of the region.
+fn region_fields(
+    mesh: &EqsMesh<'_>,
+    phi: &[f64],
+    regions: &[EqsRegion],
+) -> Result<Vec<[f64; 3]>, ElectrostaticError> {
+    match mesh {
+        EqsMesh::Tet(mesh) => Ok(tet_region_fields(mesh, phi, regions)),
+        #[cfg(feature = "tensor")]
+        EqsMesh::Tri(mesh) => tri_region_fields(mesh, phi, regions),
+    }
+}
+
+/// Volume-averaged `E = −∇φ` per region of a tet mesh (Cartesian).
+fn tet_region_fields(mesh: &TetMesh, phi: &[f64], regions: &[EqsRegion]) -> Vec<[f64; 3]> {
     regions
         .iter()
         .map(|r| {
@@ -598,6 +852,35 @@ fn region_fields(mesh: &TetMesh, phi: &[f64], regions: &[EqsRegion]) -> Vec<[f64
                 vol_sum += vol;
             }
             [acc[0] / vol_sum, acc[1] / vol_sum, acc[2] / vol_sum]
+        })
+        .collect()
+}
+
+/// Volume-averaged `E = −∇φ` per region of an axisymmetric meridian mesh,
+/// each triangle weighted by its revolved volume `2π r̄ |T|` and reported in
+/// cylindrical components `[E_r, 0, E_z]`.
+#[cfg(feature = "tensor")]
+fn tri_region_fields(
+    mesh: &TriMesh,
+    phi: &[f64],
+    regions: &[EqsRegion],
+) -> Result<Vec<[f64; 3]>, ElectrostaticError> {
+    regions
+        .iter()
+        .map(|r| {
+            let mut acc = [0.0_f64; 2];
+            let mut vol_sum = 0.0;
+            for &t in &r.tets {
+                let tri = &mesh.tris[t];
+                let local = tri_p1_local_2d(&tri_coords_2d(mesh, tri), Geometry2d::Axisymmetric)?;
+                for p in 0..3 {
+                    for d in 0..2 {
+                        acc[d] -= local.measure * phi[tri[p] as usize] * local.grads[p][d];
+                    }
+                }
+                vol_sum += local.measure;
+            }
+            Ok([acc[0] / vol_sum, 0.0, acc[1] / vol_sum])
         })
         .collect()
 }

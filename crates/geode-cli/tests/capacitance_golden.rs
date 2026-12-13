@@ -76,6 +76,8 @@ fn fixtures() -> PathBuf {
 
 #[path = "support/cli.rs"]
 mod cli_support;
+#[path = "support/msh.rs"]
+mod msh;
 #[path = "support/scratch.rs"]
 mod scratch_support;
 #[path = "support/static_spec.rs"]
@@ -554,133 +556,6 @@ fn mesh_level_conductor_errors() {
 
 // ---- axisymmetric meridian capacitance (issue #1975) ---------------------
 
-/// Serialize a tagged 2-D `(r, z)` meridian triangle mesh (dim-2 regions,
-/// dim-1 boundary curves) as Gmsh MSH 4.1 ASCII (`z_gmsh = 0`).
-fn write_meridian_msh(
-    nodes: &[[f64; 2]],
-    regions: &[(i32, &str, &[[u32; 3]])],
-    curves: &[(i32, &str, &[[u32; 2]])],
-) -> String {
-    use std::fmt::Write as _;
-    let mut s = String::from("$MeshFormat\n4.1 0 8\n$EndMeshFormat\n$PhysicalNames\n");
-    let _ = writeln!(s, "{}", curves.len() + regions.len());
-    for (tag, name, _) in curves {
-        let _ = writeln!(s, "1 {tag} \"{name}\"");
-    }
-    for (tag, name, _) in regions {
-        let _ = writeln!(s, "2 {tag} \"{name}\"");
-    }
-    s.push_str("$EndPhysicalNames\n");
-    let _ = writeln!(s, "$Entities\n0 {} {} 0", curves.len(), regions.len());
-    for (i, (tag, _, _)) in curves.iter().enumerate() {
-        let _ = writeln!(s, "{} 0 0 0 1 1 0 1 {tag} 0", i + 1);
-    }
-    for (i, (tag, _, _)) in regions.iter().enumerate() {
-        let _ = writeln!(s, "{} 0 0 0 1 1 0 1 {tag} 0", i + 1);
-    }
-    s.push_str("$EndEntities\n");
-    let n = nodes.len();
-    let _ = writeln!(s, "$Nodes\n1 {n} 1 {n}\n2 1 0 {n}");
-    for i in 1..=n {
-        let _ = writeln!(s, "{i}");
-    }
-    for p in nodes {
-        let _ = writeln!(s, "{:.17e} {:.17e} 0.0", p[0], p[1]);
-    }
-    let n_lines: usize = curves.iter().map(|(_, _, l)| l.len()).sum();
-    let n_tris: usize = regions.iter().map(|(_, _, t)| t.len()).sum();
-    let n_el = n_lines + n_tris;
-    let _ = writeln!(
-        s,
-        "$EndNodes\n$Elements\n{} {n_el} 1 {n_el}",
-        curves.len() + regions.len()
-    );
-    let mut id = 1;
-    for (i, (_, _, lines)) in curves.iter().enumerate() {
-        let _ = writeln!(s, "1 {} 1 {}", i + 1, lines.len());
-        for l in *lines {
-            let _ = writeln!(s, "{id} {} {}", l[0] + 1, l[1] + 1);
-            id += 1;
-        }
-    }
-    for (i, (_, _, tris)) in regions.iter().enumerate() {
-        let _ = writeln!(s, "2 {} 2 {}", i + 1, tris.len());
-        for t in *tris {
-            let _ = writeln!(s, "{id} {} {} {}", t[0] + 1, t[1] + 1, t[2] + 1);
-            id += 1;
-        }
-    }
-    s.push_str("$EndElements\n");
-    s
-}
-
-/// Structured meridian mesh of a two-shell coaxial annulus `[a, m] ∪ [m, b]`
-/// of axial length `len` (`z ∈ [0, len]`), with `nr_inner` + `nr_outer`
-/// radial divisions and `nz` axial divisions. Tagged regions:
-/// `dielectric_inner` (dim 2, tag 10), `dielectric_outer` (dim 2, tag 11).
-/// Tagged boundary lines: `inner` at `r = a` (tag 1), `shield` at `r = m`
-/// (tag 2), `outer` at `r = b` (tag 3), `bottom` at `z = 0` (tag 4).
-fn coaxial_meridian_msh(
-    a: f64,
-    m: f64,
-    b: f64,
-    len: f64,
-    nr_inner: usize,
-    nr_outer: usize,
-    nz: usize,
-) -> String {
-    let nr = nr_inner + nr_outer;
-    let mut rs = Vec::with_capacity(nr + 1);
-    for i in 0..=nr_inner {
-        rs.push(a + (m - a) * i as f64 / nr_inner as f64);
-    }
-    for i in 1..=nr_outer {
-        rs.push(m + (b - m) * i as f64 / nr_outer as f64);
-    }
-    let mut nodes = Vec::with_capacity((nr + 1) * (nz + 1));
-    for j in 0..=nz {
-        let z = len * j as f64 / nz as f64;
-        for &r in &rs {
-            nodes.push([r, z]);
-        }
-    }
-    let id = |i: usize, j: usize| (j * (nr + 1) + i) as u32;
-    let mut inner_tris = Vec::with_capacity(2 * nr_inner * nz);
-    let mut outer_tris = Vec::with_capacity(2 * nr_outer * nz);
-    for j in 0..nz {
-        for i in 0..nr {
-            let t0 = [id(i, j), id(i + 1, j), id(i + 1, j + 1)];
-            let t1 = [id(i, j), id(i + 1, j + 1), id(i, j + 1)];
-            if i < nr_inner {
-                inner_tris.push(t0);
-                inner_tris.push(t1);
-            } else {
-                outer_tris.push(t0);
-                outer_tris.push(t1);
-            }
-        }
-    }
-    let col_lines =
-        |col: usize| -> Vec<[u32; 2]> { (0..nz).map(|j| [id(col, j), id(col, j + 1)]).collect() };
-    let inner_lines = col_lines(0);
-    let shield_lines = col_lines(nr_inner);
-    let outer_lines = col_lines(nr);
-    let bottom_lines: Vec<[u32; 2]> = (0..nr).map(|i| [id(i, 0), id(i + 1, 0)]).collect();
-    write_meridian_msh(
-        &nodes,
-        &[
-            (10, "dielectric_inner", &inner_tris),
-            (11, "dielectric_outer", &outer_tris),
-        ],
-        &[
-            (1, "inner", &inner_lines),
-            (2, "shield", &shield_lines),
-            (3, "outer", &outer_lines),
-            (4, "bottom", &bottom_lines),
-        ],
-    )
-}
-
 #[test]
 fn axisymmetric_coax_matches_analytic_and_is_unit_invariant() {
     // Coaxial annulus: a = 1 mm, m = 1.6 mm, b = 2.5 mm, L = 1 mm, eps_r = 2.25.
@@ -699,7 +574,7 @@ fn axisymmetric_coax_matches_analytic_and_is_unit_invariant() {
         ("micrometres", 1e-6_f64, 1e3_f64),
     ] {
         let msh_path = dir.join(format!("coax_{tag}.msh"));
-        let msh = coaxial_meridian_msh(
+        let msh = msh::coaxial_meridian_msh(
             A * coord_scale,
             M * coord_scale,
             B * coord_scale,
@@ -774,7 +649,7 @@ fn axisymmetric_coax_matches_analytic_and_is_unit_invariant() {
 fn axisymmetric_triax_resolves_multi_region_materials_and_lines() {
     let dir = Scratch::new("geode-capacitance-", "axi-triax");
     let msh_path = dir.join("triax.msh");
-    let msh = coaxial_meridian_msh(A, M, B, LEN, 16, 16, 4);
+    let msh = msh::coaxial_meridian_msh(A, M, B, LEN, 16, 16, 4);
     std::fs::write(&msh_path, msh).unwrap();
 
     let spec_path = dir.join("triax.json");
@@ -852,7 +727,7 @@ fn axisymmetric_triax_resolves_multi_region_materials_and_lines() {
 #[test]
 fn axisymmetric_cli_rejects_multiple_physical_groups_in_either_order() {
     let dir = Scratch::new("geode-capacitance-", "axi-multi-tag");
-    let msh = write_meridian_msh(
+    let msh = msh::write_meridian_msh(
         &[
             [0.0, 0.0],
             [0.5, 0.0],
@@ -953,7 +828,7 @@ fn axisymmetric_cli_rejects_conductor_edges_on_the_symmetry_axis() {
         ),
         ("axis-only", &[[2, 4]][..], "bottom", "upper", "ground"),
     ] {
-        let msh = write_meridian_msh(
+        let msh = msh::write_meridian_msh(
             &[[0., 0.], [1., 0.], [0., 0.5], [1., 0.5], [0., 1.], [1., 1.]],
             &[(10, "vacuum", &[[0, 1, 3], [0, 3, 2], [2, 3, 5], [2, 5, 4]])],
             &[(1, "bottom", &[[0, 1]]), (2, "upper", edges)],
@@ -979,7 +854,11 @@ fn axisymmetric_cli_rejects_invalid_radii_and_unsupported_combinations() {
 
     // 1. Negative radius in meridian mesh is rejected.
     let neg_msh = dir.join("neg.msh");
-    std::fs::write(&neg_msh, coaxial_meridian_msh(-0.2, 0.5, 1.0, 1.0, 2, 2, 2)).unwrap();
+    std::fs::write(
+        &neg_msh,
+        msh::coaxial_meridian_msh(-0.2, 0.5, 1.0, 1.0, 2, 2, 2),
+    )
+    .unwrap();
     let neg_spec = serde_json::json!({
         "schema_version": 1,
         "mesh": {
@@ -995,7 +874,11 @@ fn axisymmetric_cli_rejects_invalid_radii_and_unsupported_combinations() {
 
     // 2. Shorted boundary lines (bottom touches both inner and outer).
     let ok_msh = dir.join("ok.msh");
-    std::fs::write(&ok_msh, coaxial_meridian_msh(1.0, 1.6, 2.5, 1.0, 4, 4, 2)).unwrap();
+    std::fs::write(
+        &ok_msh,
+        msh::coaxial_meridian_msh(1.0, 1.6, 2.5, 1.0, 4, 4, 2),
+    )
+    .unwrap();
     let shorted = serde_json::json!({
         "schema_version": 1,
         "mesh": {

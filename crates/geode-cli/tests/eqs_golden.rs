@@ -558,6 +558,339 @@ fn closed_lossless_pulse_has_zero_net_displacement_work() {
     }
 }
 
+// ---- axisymmetric two-shell coax (issue #1977) -----------------------------
+
+/// Coax radii `a < b < c` in mm: shell 1 = `[AX_A, AX_B]`
+/// (`dielectric_inner`, on the grounded `inner` electrode), shell 2 =
+/// `[AX_B, AX_C]` (`dielectric_outer`, on the driven `outer` electrode),
+/// both `AX_LEN` long with insulated ends. The junction `shield`
+/// (`r = AX_B`) stays unlisted: its nodes are free unknowns.
+const AX_A: f64 = 1.0;
+const AX_B: f64 = 1.6;
+const AX_C: f64 = 2.5;
+const AX_LEN: f64 = 1.0;
+/// Meridian resolution: 16 + 16 radial x 4 axial divisions (256 triangles).
+const AX_NR: usize = 16;
+const AX_NZ: usize = 4;
+/// Time step `dt = tau / AX_STEPS_PER_TAU` (backward Euler).
+const AX_STEPS_PER_TAU: usize = 500;
+/// Late sample time `t = AX_LATE_TAU · tau`.
+const AX_LATE_TAU: usize = 10;
+const AX_SIGMA: [f64; 2] = [1e-10, 3e-10];
+
+struct AxRc {
+    c: [f64; 2],
+    g: [f64; 2],
+}
+
+/// `C_j = 2 pi eps_j L / ln(r_out,j / r_in,j)` (F) and
+/// `G_j = 2 pi sigma_j L / ln(r_out,j / r_in,j)` (S) of the two shells.
+fn ax_rc() -> AxRc {
+    let k = std::f64::consts::TAU * AX_LEN * UNIT_M;
+    let (l1, l2) = ((AX_B / AX_A).ln(), (AX_C / AX_B).ln());
+    AxRc {
+        c: [EPS_R[0] * E0 * k / l1, EPS_R[1] * E0 * k / l2],
+        g: [AX_SIGMA[0] * k / l1, AX_SIGMA[1] * k / l2],
+    }
+}
+
+/// `(V_init, V_inf, tau)`: `V_init = V0 C2 / (C1 + C2)`,
+/// `V_inf = V0 G2 / (G1 + G2)`, `tau = (C1 + C2) / (G1 + G2)`.
+fn ax_dividers(r: &AxRc) -> (f64, f64, f64) {
+    (
+        V0 * r.c[1] / (r.c[0] + r.c[1]),
+        V0 * r.g[1] / (r.g[0] + r.g[1]),
+        (r.c[0] + r.c[1]) / (r.g[0] + r.g[1]),
+    )
+}
+
+/// Interface reference `V_inf + (V_init − V_inf) exp(−t / tau)`.
+fn ax_phi(r: &AxRc, t: f64) -> f64 {
+    let (v_init, v_inf, tau) = ax_dividers(r);
+    v_inf + (v_init - v_inf) * (-t / tau).exp()
+}
+
+fn ax_spec(mesh: &Path, unit_m: f64, section: &str, body: Value) -> Value {
+    let mut spec = json!({
+        "schema_version": 1,
+        "mesh": {
+            "path": mesh.to_str().unwrap(),
+            "length_unit_m": unit_m,
+            "geometry": "axisymmetric"
+        },
+        "materials": [
+            {"physical_group": "dielectric_inner", "eps_r": [EPS_R[0], 0.0],
+             "conductivity_s_m": AX_SIGMA[0]},
+            {"physical_group": "dielectric_outer", "eps_r": [EPS_R[1], 0.0],
+             "conductivity_s_m": AX_SIGMA[1]},
+        ],
+    });
+    spec[section] = body;
+    spec
+}
+
+/// Voltage step `V0` on the driven `outer` electrode, ground on `inner`.
+fn ax_step_terminals() -> Value {
+    json!([
+        {"name": "outer", "waveform": {"kind": "step", "t0": 0.0, "v": V0}},
+        {"name": "inner", "waveform": {"kind": "step", "t0": 0.0, "v": 0.0}},
+    ])
+}
+
+fn ax_transient(r: &AxRc) -> Value {
+    json!({"n_steps": AX_LATE_TAU * AX_STEPS_PER_TAU,
+           "t_end": AX_LATE_TAU as f64 * ax_dividers(r).2})
+}
+
+#[test]
+fn axisymmetric_two_shell_voltage_step_reports_amperes() {
+    // Mesh: a = 1 mm, b = 1.6 mm, c = 2.5 mm, L = 1 mm, 16 + 16 radial x 4
+    // axial divisions. Time step dt = tau / 500, backward Euler. Samples at
+    // the interface: t = 0+ (capacitive divider), t = tau and the late time
+    // t = 10 tau (DC limit), each read off the terminal currents of shell 2
+    // and its mean field. Metres, millimetres and micrometres must report the
+    // same amperes and V/m.
+    let dir = Scratch::new("geode-", "eqs-axi");
+    let r = ax_rc();
+    let (v_init, v_inf, tau) = ax_dividers(&r);
+    assert!(v_init < v_inf && (v_init - v_inf).abs() > 0.1 * V0);
+    let i_dc = V0 * r.g[0] * r.g[1] / (r.g[0] + r.g[1]);
+    let samples = [
+        (0usize, 0.0f64),
+        (AX_STEPS_PER_TAU, tau),
+        (AX_LATE_TAU * AX_STEPS_PER_TAU, AX_LATE_TAU as f64 * tau),
+    ];
+    let mut seen: Vec<(String, Vec<[f64; 4]>)> = Vec::new();
+    for (tag, unit_m, k) in [
+        ("metres", 1.0_f64, 1e-3_f64),
+        ("millimetres", UNIT_M, 1.0),
+        ("micrometres", 1e-6, 1e3),
+    ] {
+        let mesh = dir.join(format!("coax_{tag}.msh"));
+        std::fs::write(
+            &mesh,
+            msh::coaxial_meridian_msh(
+                AX_A * k,
+                AX_B * k,
+                AX_C * k,
+                AX_LEN * k,
+                AX_NR,
+                AX_NR,
+                AX_NZ,
+            ),
+        )
+        .unwrap();
+        let spec = ax_spec(
+            &mesh,
+            unit_m,
+            "eqs",
+            json!({
+                "terminals": ax_step_terminals(),
+                "transient": ax_transient(&r),
+            }),
+        );
+        let rep = run(&dir, "eqs", tag, &spec).expect("solve");
+        assert_eq!(rep["kind"], "eqs");
+        assert_eq!(rep["eqs"]["mode"], "transient");
+        assert_eq!(rep["eqs"]["element"], "p1_tri_axisymmetric");
+        assert_eq!(rep["eqs"]["n_dof"], (2 * AX_NR + 1) * (AX_NZ + 1));
+        assert_eq!(rep["eqs"]["terminals"][0]["n_lines"], AX_NZ);
+        assert_eq!(rep["eqs"]["terminals"][0]["n_triangles"], 0);
+        assert_eq!(rep["eqs"]["terminals"][0]["n_nodes"], AX_NZ + 1);
+        assert_eq!(rep["eqs"]["floating"], json!([]));
+        assert_eq!(rep["mesh"]["geometry"], "axisymmetric");
+        assert_eq!(rep["mesh"]["n_tets"], 0);
+        assert_eq!(rep["mesh"]["n_triangles"], 4 * AX_NR * AX_NZ);
+        assert_eq!(rep["transient"]["n_steps"], AX_LATE_TAU * AX_STEPS_PER_TAU);
+        assert_eq!(
+            rep["transient"]["regions"],
+            json!(["dielectric_inner", "dielectric_outer"])
+        );
+        assert!(rep.get("admittance").is_none());
+        let steps = rep["transient"]["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), AX_LATE_TAU * AX_STEPS_PER_TAU + 1);
+
+        let mut got = Vec::new();
+        for (k, t_want) in samples {
+            let st = &steps[k];
+            let t = st["t_s"].as_f64().unwrap();
+            assert!(
+                (t - t_want).abs() < 1e-9 * tau,
+                "{tag}: step {k} at t = {t}"
+            );
+            // Shell 2 sits between the interface (phi) and the driven
+            // electrode (V0): conduction G2 (V0 - phi), displacement
+            // -C2 dphi/dt, mean field Er = -2 (V0 - phi) / ((b + c) ln(c/b)).
+            let d_v = V0 - ax_phi(&r, t);
+            let ic = r.g[1] * d_v;
+            let id = if k == 0 {
+                0.0
+            } else {
+                r.c[1] * (v_init - v_inf) * (-t / tau).exp() / tau
+            };
+            let e_r = -2.0 * d_v / ((AX_B + AX_C) * (AX_C / AX_B).ln()) / UNIT_M;
+            let (m_c, m_d) = (
+                st["i_cond_a"][0].as_f64().unwrap(),
+                st["i_disp_a"][0].as_f64().unwrap(),
+            );
+            let e = f64s(&st["region_e_v_m"][1]);
+            let scale = r.g[0] * V0;
+            assert!(
+                (m_c - ic).abs() < 1e-3 * scale,
+                "{tag} t = {t}: {m_c} vs {ic}"
+            );
+            if k == 0 {
+                // The charging pulse at t = 0 is impulsive and not reported.
+                assert!(m_d == 0.0 && st["charge_residual"].is_null());
+            } else if k == AX_STEPS_PER_TAU {
+                assert!(
+                    (m_d - id).abs() < 3e-3 * id.abs(),
+                    "{tag} t = {t}: {m_d} vs {id}"
+                );
+                assert!(st["charge_residual"].as_f64().unwrap() < 1e-8);
+            } else {
+                // In the tail the current is e^-10 of its t = 0+ size and
+                // backward Euler's step derivative lags by t dt / (2 tau²).
+                let id_scale = r.c[1] * (v_inf - v_init) / tau;
+                assert!(
+                    (m_d - id).abs() < 3e-3 * id_scale && m_d.abs() < 1.02 * id.abs(),
+                    "{tag} t = {t}: {m_d} vs {id}"
+                );
+                assert!(st["charge_residual"].as_f64().unwrap() < 1e-8);
+            }
+            assert!(
+                (e[0] - e_r).abs() < 1e-3 * e_r.abs(),
+                "{tag} t = {t}: {e:?} vs {e_r}"
+            );
+            assert!(e[1] == 0.0 && e[2].abs() < 1e-3 * e_r.abs(), "{tag}: {e:?}");
+            got.push([t, m_c, m_d, e[0]]);
+        }
+        let last = &steps[AX_LATE_TAU * AX_STEPS_PER_TAU];
+        assert!(
+            (last["i_cond_a"][0].as_f64().unwrap() - i_dc).abs() < 1e-3 * i_dc,
+            "{tag}: {} vs {i_dc}",
+            last["i_cond_a"][0]
+        );
+        assert!(last["i_disp_a"][0].as_f64().unwrap().abs() < 1e-3 * i_dc);
+
+        // `geode check` resolves the same spec.
+        let check = run(&dir, "check", tag, &spec).expect("check");
+        assert_eq!(check["analysis"], "eqs");
+        assert_eq!(check["mesh"]["geometry"], "axisymmetric");
+        assert_eq!(check.get("resources"), Some(&Value::Null));
+        seen.push((tag.to_string(), got));
+    }
+    // The length unit rescales the revolved metric and the gradients
+    // together: identical currents (A) and fields (V/m) to round-off.
+    for (tag, got) in &seen[1..] {
+        for (a, b) in seen[0].1.iter().zip(got) {
+            assert!(
+                (a[1] - b[1]).abs() < 1e-9 * i_dc && (a[3] - b[3]).abs() < 1e-9 * a[3].abs(),
+                "{tag}: {b:?} vs {a:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn axisymmetric_eqs_rejects_admittance_and_bad_conductors() {
+    let dir = Scratch::new("geode-", "eqs-axi-bad");
+    // 1. The admittance stays on the 3-D path: rejected before the mesh is read.
+    let admittance = ax_spec(
+        Path::new("does-not-exist.msh"),
+        UNIT_M,
+        "eqs",
+        json!({"terminals": [{"name": "outer"}, {"name": "inner"}], "frequencies": [1.0]}),
+    );
+    for sub in ["eqs", "check"] {
+        let e = run(&dir, sub, "admittance", &admittance).expect_err(sub);
+        assert!(
+            e.contains("axisymmetric")
+                && e.contains("`eqs.transient`")
+                && e.contains("frequencies"),
+            "{sub}: {e}"
+        );
+    }
+    let empty = ax_spec(
+        Path::new("does-not-exist.msh"),
+        UNIT_M,
+        "eqs",
+        json!({"terminals": [], "transient": {"n_steps": 2, "t_end": 1.0}}),
+    );
+    for sub in ["eqs", "check"] {
+        let e = run(&dir, sub, "empty", &empty).expect_err(sub);
+        assert!(
+            e.contains("curve (a dimension-1 physical group)"),
+            "{sub}: {e}"
+        );
+    }
+    // 2. The other analyses are still 3-D only.
+    let inductance = ax_spec(
+        Path::new("does-not-exist.msh"),
+        UNIT_M,
+        "inductance",
+        json!({"paths": [{"name": "p", "conductor": "c", "source": "a", "sink": "b"}]}),
+    );
+    for sub in ["inductance", "check"] {
+        let e = run(&dir, sub, "inductance", &inductance).expect_err(sub);
+        assert!(
+            e.contains("axisymmetric") && e.contains("`capacitance`"),
+            "{sub}: {e}"
+        );
+    }
+    // 3. Unknown dim-1 group names report their dimension.
+    let mesh = dir.join("coax.msh");
+    std::fs::write(
+        &mesh,
+        msh::coaxial_meridian_msh(AX_A, AX_B, AX_C, AX_LEN, 2, 2, 2),
+    )
+    .unwrap();
+    let e = run(
+        &dir,
+        "eqs",
+        "missing",
+        &ax_spec(
+            &mesh,
+            UNIT_M,
+            "eqs",
+            json!({
+                "terminals": [
+                    {"name": "nope", "waveform": {"kind": "step", "t0": 0.0, "v": V0}},
+                    {"name": "inner", "waveform": {"kind": "step", "t0": 0.0, "v": 0.0}}
+                ],
+                "floating": ["also_missing"],
+                "transient": {"n_steps": 10, "t_end": 1e-3},
+            }),
+        ),
+    )
+    .expect_err("missing groups");
+    assert!(
+        e.contains("`nope` (dim 1, eqs terminal)")
+            && e.contains("`also_missing` (dim 1, eqs floating conductor)"),
+        "{e}"
+    );
+    // 4. Electrodes that share a mesh node are shorted.
+    let e = run(
+        &dir,
+        "eqs",
+        "shorted",
+        &ax_spec(
+            &mesh,
+            UNIT_M,
+            "eqs",
+            json!({
+                "terminals": [
+                    {"name": "outer", "waveform": {"kind": "step", "t0": 0.0, "v": V0}},
+                    {"name": "bottom", "waveform": {"kind": "step", "t0": 0.0, "v": 0.0}}
+                ],
+                "transient": {"n_steps": 10, "t_end": 1e-3},
+            }),
+        ),
+    )
+    .expect_err("shorted");
+    assert!(e.contains("shorted"), "{e}");
+}
+
 #[test]
 fn t_end_must_be_a_multiple_of_dt() {
     let dir = Scratch::new("geode-", "eqs-t-end");

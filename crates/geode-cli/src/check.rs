@@ -77,10 +77,10 @@ pub fn run(spec_path: &Path, provenance: Provenance) -> Result<CheckReport, CliE
         extract: extract_settings_summary(&p),
         capacitance: capacitance_settings_summary(&p),
         inductance: inductance_settings_summary(&p),
-        // The H(curl)-pencil calibration does not apply to the scalar
-        // electrostatic system: no fabricated estimate. (The inductance
-        // system is a real Nédélec curl-curl, like the anchor's pencil.)
-        resources: p.capacitance.is_none().then(|| resource_estimate(&p)),
+        // The tetrahedral H(curl) estimate has no calibration for capacitance
+        // or for EQS on a meridian mesh.
+        resources: (p.capacitance.is_none() && !(p.is_axisymmetric() && p.eqs.is_some()))
+            .then(|| resource_estimate(&p)),
         periodic,
         warnings,
         adaptive_mesh: p

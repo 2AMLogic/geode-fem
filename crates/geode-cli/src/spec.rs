@@ -1099,7 +1099,9 @@ impl WaveformSpec {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EqsTerminalSpec {
-    /// Dimension-2 physical-group name of the terminal surface.
+    /// Physical-group name of the terminal: a dimension-2 surface on a 3-D
+    /// mesh, or a dimension-1 boundary curve on an axisymmetric meridian
+    /// mesh (`mesh.geometry = "axisymmetric"`, issue #1977).
     pub name: String,
     /// Drive waveform; required with `transient`, forbidden with
     /// `frequencies` (the admittance uses a unit drive per terminal).
@@ -1136,20 +1138,26 @@ fn default_eqs_theta() -> f64 {
 /// `conductivity_s_m` from `materials[]` (every material needs
 /// `conductivity_s_m`; unlisted regions are vacuum, `sigma = 0`). Exactly
 /// one of `transient` (time-domain response to the terminal waveforms) and
-/// `frequencies` (small-signal admittance) must be given.
+/// `frequencies` (small-signal admittance) must be given. On an axisymmetric
+/// meridian mesh (`mesh.geometry = "axisymmetric"`, issue #1977) materials
+/// are dim-2 triangle regions, electrodes dim-1 boundary curves, and only
+/// `transient` is supported.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EqsSpec {
-    /// Driven terminals (dimension-2 physical groups), in report order.
+    /// Driven terminals (dimension-2 physical groups; dimension-1 boundary
+    /// curves on an axisymmetric meridian mesh), in report order.
     pub terminals: Vec<EqsTerminalSpec>,
-    /// Floating conductors (dimension-2 physical groups): equipotential,
+    /// Floating conductors (dimension-2 physical groups; dimension-1
+    /// boundary curves on an axisymmetric meridian mesh): equipotential,
     /// zero net current, initially uncharged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub floating: Vec<String>,
     /// Time-domain mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transient: Option<EqsTransientSpec>,
-    /// Frequency-domain mode: frequencies in Hz (finite, `>= 0`).
+    /// Frequency-domain mode: frequencies in Hz (finite, `>= 0`). 3-D
+    /// tetrahedral meshes only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frequencies: Option<Vec<f64>>,
 }

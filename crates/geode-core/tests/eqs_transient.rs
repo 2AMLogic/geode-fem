@@ -9,6 +9,10 @@
 //! divider), `φ∞ = V₀ G₁/(G₁+G₂)` (resistive divider) and
 //! `τ = (C₁+C₂)/(G₁+G₂)`. The admittance is
 //! `Y(ω) = [ (G₁+jωC₁)⁻¹ + (G₂+jωC₂)⁻¹ ]⁻¹`.
+//!
+//! The axisymmetric sibling (issue #1977) runs the same Maxwell–Wagner
+//! relaxation on two leaky coaxial shells, `C_j = 2π ε_j L / ln(r_out/j /
+//! r_in/j)` in series, on a tagged `(r, z)` meridian triangle mesh.
 #![allow(clippy::needless_range_loop)]
 
 use geode_core::assembly::conduction::{
@@ -414,4 +418,297 @@ fn error_paths() {
     assert!(assemble_eqs(&c.m, &c.eps, &c.sigma, &t, &overlap, o).is_err());
     let sys = assemble_eqs(&c.m, &c.eps, &c.sigma, &t, &[], o).unwrap();
     assert!(sys.run(&c.m, &|_| vec![1.0], 1, &[]).is_err());
+}
+
+#[cfg(feature = "tensor")]
+mod axisymmetric {
+    use super::{E0, EqsOptions, EqsRegion, EqsTerminal, V0, assemble_eqs, bar, case, step, terms};
+    use geode_core::analytic::waveguide::TriMesh;
+    use geode_core::assembly::eqs_transient::assemble_eqs_axisymmetric;
+
+    /// Radii and length of the two-shell coax, in metres: shell 1 fills
+    /// `a < r < b` and touches the grounded electrode at `r = a`, shell 2 fills
+    /// `b < r < c` and touches the driven electrode at `r = c`. Both ends
+    /// `z = 0, L` are insulated.
+    const A_M: f64 = 1.0e-3;
+    const B_M: f64 = 1.6e-3;
+    const C_M: f64 = 2.5e-3;
+    const LEN_M: f64 = 1.0e-3;
+    /// Meridian resolution: radial divisions per shell and axial divisions
+    /// (`2 · 2 · AXI_NR · AXI_NZ` P1 triangles).
+    const AXI_NR: usize = 16;
+    const AXI_NZ: usize = 4;
+    /// Time step `dt = τ / AXI_STEPS_PER_TAU` (backward Euler).
+    const AXI_STEPS_PER_TAU: usize = 500;
+    /// Late sample time `t = AXI_LATE_TAU · τ`.
+    const AXI_LATE_TAU: usize = 10;
+    /// Error bar of every sampled interface voltage, relative to `V0`.
+    const AXI_REL_TOL: f64 = 1e-3;
+
+    /// Structured `(r, z)` meridian mesh of the two-shell coax, radial lines
+    /// uniform within each shell and the junction `r = b` one shared node line.
+    fn coax_meridian() -> TriMesh {
+        let mut rs = Vec::with_capacity(2 * AXI_NR + 1);
+        for i in 0..AXI_NR {
+            rs.push(A_M + (B_M - A_M) * i as f64 / AXI_NR as f64);
+        }
+        rs.push(B_M);
+        for i in 1..=AXI_NR {
+            rs.push(B_M + (C_M - B_M) * i as f64 / AXI_NR as f64);
+        }
+        let mut nodes = Vec::with_capacity(rs.len() * (AXI_NZ + 1));
+        for j in 0..=AXI_NZ {
+            let z = LEN_M * j as f64 / AXI_NZ as f64;
+            for &r in &rs {
+                nodes.push([r, z]);
+            }
+        }
+        let id = |i: usize, j: usize| (j * rs.len() + i) as u32;
+        let mut tris = Vec::with_capacity(2 * (rs.len() - 1) * AXI_NZ);
+        for j in 0..AXI_NZ {
+            for i in 0..rs.len() - 1 {
+                tris.push([id(i, j), id(i + 1, j), id(i + 1, j + 1)]);
+                tris.push([id(i, j), id(i + 1, j + 1), id(i, j + 1)]);
+            }
+        }
+        TriMesh { nodes, tris }
+    }
+
+    struct Coax {
+        m: TriMesh,
+        eps: Vec<f64>,
+        sigma: Vec<f64>,
+        /// `C_j = 2π ε_j L / ln(r_out,j / r_in,j)` (F).
+        c: [f64; 2],
+        /// `G_j = 2π σ_j L / ln(r_out,j / r_in,j)` (S).
+        g: [f64; 2],
+    }
+
+    fn coax(s1: f64, s2: f64) -> Coax {
+        let m = coax_meridian();
+        let (e, s) = ([4.0 * E0, 2.0 * E0], [s1, s2]);
+        let r_mid = |t: usize| {
+            m.tris[t]
+                .iter()
+                .map(|&v| m.nodes[v as usize][0])
+                .sum::<f64>()
+                / 3.0
+        };
+        let eps = (0..m.n_tris())
+            .map(|t| e[usize::from(r_mid(t) > B_M)])
+            .collect();
+        let sigma = (0..m.n_tris())
+            .map(|t| s[usize::from(r_mid(t) > B_M)])
+            .collect();
+        let k = std::f64::consts::TAU * LEN_M;
+        let (l1, l2) = ((B_M / A_M).ln(), (C_M / B_M).ln());
+        Coax {
+            m,
+            eps,
+            sigma,
+            c: [e[0] * k / l1, e[1] * k / l2],
+            g: [s[0] * k / l1, s[1] * k / l2],
+        }
+    }
+
+    /// Nodes on the meridian line `r`.
+    fn nodes_at_r(m: &TriMesh, r: f64) -> Vec<u32> {
+        (0..m.n_nodes() as u32)
+            .filter(|&i| (m.nodes[i as usize][0] - r).abs() < 1e-12)
+            .collect()
+    }
+
+    /// Driven electrode at `r = c` and ground at `r = a`. The junction nodes at
+    /// `r = b` stay free unknowns: the voltage is applied at the electrodes only.
+    fn coax_terms(m: &TriMesh) -> Vec<EqsTerminal> {
+        vec![
+            EqsTerminal {
+                name: "drv".into(),
+                nodes: nodes_at_r(m, C_M),
+            },
+            EqsTerminal {
+                name: "gnd".into(),
+                nodes: nodes_at_r(m, A_M),
+            },
+        ]
+    }
+
+    /// Maxwell–Wagner reference of the coax under the step `V0`:
+    /// `(φ(t), V_init, V∞, τ)` with `V_init = V0 C₂/(C₁+C₂)`,
+    /// `V∞ = V0 G₂/(G₁+G₂)` and `τ = (C₁+C₂)/(G₁+G₂)`.
+    fn coax_reference(x: &Coax, t: f64) -> (f64, f64, f64, f64) {
+        let v_init = V0 * x.c[1] / (x.c[0] + x.c[1]);
+        let v_inf = V0 * x.g[1] / (x.g[0] + x.g[1]);
+        let tau = (x.c[0] + x.c[1]) / (x.g[0] + x.g[1]);
+        (
+            v_inf + (v_init - v_inf) * (-t / tau).exp(),
+            v_init,
+            v_inf,
+            tau,
+        )
+    }
+
+    #[test]
+    fn axisymmetric_two_shell_voltage_step_matches_maxwell_wagner() {
+        // Mesh: a = 1 mm, b = 1.6 mm, c = 2.5 mm, L = 1 mm, 16 + 16 radial x 4
+        // axial divisions. Time step dt = tau / 500, backward Euler. Samples at
+        // the junction r = b: t = 0+ (capacitive divider), t = tau and the late
+        // time t = 10 tau (near the DC limit).
+        let x = coax(1e-10, 3e-10);
+        let (t1, t2) = (x.c[0] / x.g[0], x.c[1] / x.g[1]);
+        assert!(
+            (t1 - t2).abs() > 0.5 * t1.max(t2),
+            "the shells need distinct dielectric relaxation times"
+        );
+        let (_, v_init, v_inf, tau) = coax_reference(&x, 0.0);
+        assert!(V0 != 0.0 && (v_init - v_inf).abs() > 0.1 * V0);
+        let dt = tau / AXI_STEPS_PER_TAU as f64;
+        let n_late = AXI_LATE_TAU * AXI_STEPS_PER_TAU;
+        let v_late = coax_reference(&x, dt * n_late as f64).0;
+        // Require the late reference to be within a tenth of the test tolerance of DC.
+        assert!((v_late - v_inf).abs() / v_inf.abs() < 0.1 * AXI_REL_TOL);
+
+        let sys = assemble_eqs_axisymmetric(
+            &x.m,
+            &x.eps,
+            &x.sigma,
+            &coax_terms(&x.m),
+            &[],
+            EqsOptions { dt, theta: 1.0 },
+        )
+        .unwrap();
+        let junction = nodes_at_r(&x.m, B_M);
+        assert_eq!(junction.len(), AXI_NZ + 1);
+        for n_steps in [0, AXI_STEPS_PER_TAU, n_late] {
+            let h = sys.run_axisymmetric(&x.m, &step, n_steps, &[]).unwrap();
+            let t = h.steps.last().unwrap().t;
+            let want = coax_reference(&x, t).0;
+            // Worst junction node: the uniform-diagonal mesh is not mirror
+            // symmetric in z, so the discrete solution carries an O(h²)
+            // z-variation on top of the radial Maxwell-Wagner relaxation.
+            let (worst, best) = junction
+                .iter()
+                .fold((f64::MIN, f64::MAX), |(worst, best), &k| {
+                    let phi = h.phi_final[k as usize];
+                    (worst.max(phi), best.min(phi))
+                });
+            let err = junction
+                .iter()
+                .map(|&k| (h.phi_final[k as usize] - want).abs() / want.abs())
+                .fold(0.0, f64::max);
+            println!(
+                "axisymmetric coax t = {t:e} s: phi_b in [{best}, {worst}] V vs {want} (rel err              {err:e})"
+            );
+            assert!(
+                err < AXI_REL_TOL,
+                "t = {t:e} s: phi_b in [{best}, {worst}] vs {want} (rel err {err:e})"
+            );
+        }
+    }
+
+    fn shell2(m: &TriMesh) -> Vec<usize> {
+        (0..m.n_tris())
+            .filter(|&t| {
+                m.tris[t]
+                    .iter()
+                    .map(|&v| m.nodes[v as usize][0])
+                    .sum::<f64>()
+                    / 3.0
+                    > B_M
+            })
+            .collect()
+    }
+
+    #[test]
+    fn axisymmetric_two_shell_terminal_currents_and_region_field() {
+        // The driven electrode sees shell 2: conduction G2 (V0 - phi_b) and
+        // displacement -C2 dphi_b/dt; the DC limit carries V0 / (1/G1 + 1/G2).
+        // Same mesh and time step as the voltage regression; the late sample is
+        // again t = 10 tau.
+        let x = coax(1e-10, 3e-10);
+        let (_, _, v_inf, tau) = coax_reference(&x, 0.0);
+        let n_late = AXI_LATE_TAU * AXI_STEPS_PER_TAU;
+        let sys = assemble_eqs_axisymmetric(
+            &x.m,
+            &x.eps,
+            &x.sigma,
+            &coax_terms(&x.m),
+            &[],
+            EqsOptions {
+                dt: tau / AXI_STEPS_PER_TAU as f64,
+                theta: 1.0,
+            },
+        )
+        .unwrap();
+        let h = sys.run_axisymmetric(&x.m, &step, n_late, &[]).unwrap();
+        let s = &h.steps[AXI_STEPS_PER_TAU];
+        let (phi, _, _, _) = coax_reference(&x, s.t);
+        let dphidt = -(phi - v_inf) / tau;
+        let (ic, id) = (x.g[1] * (V0 - phi), -x.c[1] * dphidt);
+        assert!(
+            (s.i_cond[0] - ic).abs() < AXI_REL_TOL * x.g[0] * V0,
+            "{} vs {ic}",
+            s.i_cond[0]
+        );
+        assert!(
+            (s.i_disp[0] - id).abs() / id.abs() < 3e-3,
+            "{} vs {id}",
+            s.i_disp[0]
+        );
+        let last = h.steps.last().unwrap();
+        let i_dc = V0 * x.g[0] * x.g[1] / (x.g[0] + x.g[1]);
+        assert!(
+            (last.i_cond[0] - i_dc).abs() < AXI_REL_TOL * i_dc,
+            "{} vs {i_dc}",
+            last.i_cond[0]
+        );
+        assert!(last.i_disp[0].abs() < AXI_REL_TOL * i_dc);
+        for st in &h.steps[1..] {
+            assert!(st.charge_residual.unwrap() < 1e-8);
+        }
+        // Revolved-volume mean of E over the driven shell, in cylindrical
+        // components [Er, 0, Ez]: phi rises from phi_b to V0, so the field is
+        // Er = -A / r and its mean -2 A / (b + c), A = (V0 - phi_b) / ln(c / b).
+        let regions = [EqsRegion {
+            name: "shell2".into(),
+            tets: shell2(&x.m),
+        }];
+        let h = sys.run_axisymmetric(&x.m, &step, n_late, &regions).unwrap();
+        let phi_b = h.phi_final[nodes_at_r(&x.m, B_M)[0] as usize];
+        let e_r = -2.0 * (V0 - phi_b) / ((B_M + C_M) * (C_M / B_M).ln());
+        let got = h.steps.last().unwrap().region_e[0];
+        println!("axisymmetric coax shell-2 mean E: {got:?} vs Er = {e_r}");
+        assert!((got[0] - e_r).abs() < 1e-3 * e_r.abs(), "{got:?} vs {e_r}");
+        // No axial field beyond the O(h²) z-asymmetry of the diagonal split.
+        assert!(got[1].abs() < 1e-9 * e_r.abs(), "{got:?}");
+        assert!(got[2].abs() < 1e-3 * e_r.abs(), "{got:?}");
+    }
+
+    #[test]
+    fn axisymmetric_error_paths() {
+        let x = coax(1e-10, 3e-10);
+        let t = coax_terms(&x.m);
+        let o = EqsOptions {
+            dt: 1.0,
+            theta: 1.0,
+        };
+        assert!(assemble_eqs_axisymmetric(&x.m, &x.eps[1..], &x.sigma, &t, &[], o).is_err());
+        assert!(assemble_eqs_axisymmetric(&x.m, &x.eps, &x.sigma, &[], &[], o).is_err());
+        // A negative radius is rejected before assembly.
+        let mut bad = coax_meridian();
+        bad.nodes[0][0] = -A_M;
+        assert!(assemble_eqs_axisymmetric(&bad, &x.eps, &x.sigma, &t, &[], o).is_err());
+        // Each runner refuses the other mesh kind, even at matching counts.
+        let tri_sys = assemble_eqs_axisymmetric(&x.m, &x.eps, &x.sigma, &t, &[], o).unwrap();
+        assert!(tri_sys.run(&bar(), &step, 1, &[]).is_err());
+        let c = case(1e-10, 3e-10);
+        let tet_sys = assemble_eqs(&c.m, &c.eps, &c.sigma, &terms(&c.m), &[], o).unwrap();
+        assert!(tet_sys.run_axisymmetric(&x.m, &step, 1, &[]).is_err());
+        // Region index out of range on the meridian mesh.
+        let oob = [EqsRegion {
+            name: "oob".into(),
+            tets: vec![x.m.n_tris()],
+        }];
+        assert!(tri_sys.run_axisymmetric(&x.m, &step, 1, &oob).is_err());
+    }
 }
