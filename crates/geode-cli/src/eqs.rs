@@ -8,17 +8,28 @@
 //! unknowns. Exactly one mode per spec: `transient` (θ-method response to
 //! the terminal waveforms) or `frequencies` (`Y = G + jωC`).
 //!
+//! With `mesh.geometry = "axisymmetric"` (issue #1977) a **transient** runs
+//! on the tagged 2-D `(r, z)` meridian triangle mesh instead:
+//! [`assemble_eqs_axisymmetric`] weighs both the permittivity and the
+//! conductance operator by `2π r dr dz`, shell materials come from the
+//! dim-2 triangle regions and electrode nodes from the dim-1 boundary
+//! curves. The admittance mode stays on the 3-D tetrahedral path (rejected
+//! at validation for an axisymmetric mesh).
+//!
 //! Units: the library integrates in mesh units with `ε` in F/m and `σ` in
 //! S/m, so `C` and `K` — hence every current, `G`, `C` and `Y` — carry one
-//! factor of the mesh length unit `L` (multiplied back in here). Time and
-//! `dt` are in seconds and need no scaling; potentials are in volts; the
-//! region-mean `E` scales by `1/L`.
+//! factor of the mesh length unit `L` (multiplied back in here); on the
+//! meridian mesh the same factor rescales the revolved metric `2π r dr dz`
+//! and the gradients `1/L` together. Time and `dt` are in seconds and need
+//! no scaling; potentials are in volts; the region-mean `E` scales by
+//! `1/L` (cylindrical `[E_r, 0, E_z]` components on a meridian mesh).
 
 use std::path::Path;
 use std::time::Instant;
 
 use geode_core::assembly::eqs_transient::{
-    EqsFloating, EqsOptions, EqsRegion, EqsTerminal, assemble_eqs, eqs_admittance,
+    EqsFloating, EqsOptions, EqsRegion, EqsTerminal, assemble_eqs, assemble_eqs_axisymmetric,
+    eqs_admittance,
 };
 
 use crate::check::{conductor_summaries, mesh_summary, region_summaries};
@@ -61,6 +72,11 @@ pub fn run(spec_path: &Path, provenance: Provenance) -> Result<EqsReport, CliErr
     let target = p.eqs.as_ref().expect("eqs spec has a resolved eqs section");
     let mesh = &p.tagged.mesh;
     let scale = p.length_unit_m();
+    let element = if p.is_axisymmetric() {
+        "p1_tri_axisymmetric"
+    } else {
+        "p1_tet"
+    };
 
     let terminals: Vec<EqsTerminal> = target
         .terminals
@@ -82,17 +98,10 @@ pub fn run(spec_path: &Path, provenance: Provenance) -> Result<EqsReport, CliErr
     let t0 = Instant::now();
     let (transient, admittance, method) = match &target.mode {
         EqsMode::Transient { dt, n_steps, theta } => {
-            let sys = assemble_eqs(
-                mesh,
-                &target.eps_f_m,
-                &target.sigma_s_m,
-                &terminals,
-                &floating,
-                EqsOptions {
-                    dt: *dt,
-                    theta: *theta,
-                },
-            )?;
+            let opts = EqsOptions {
+                dt: *dt,
+                theta: *theta,
+            };
             let waveforms: Vec<&crate::spec::WaveformSpec> = target
                 .waveforms
                 .iter()
@@ -108,7 +117,30 @@ pub fn run(spec_path: &Path, provenance: Provenance) -> Result<EqsReport, CliErr
                     tets: r.tets.clone(),
                 })
                 .collect();
-            let hist = sys.run(mesh, &drive, *n_steps, &regions)?;
+            let hist = match &p.tagged_tri {
+                None => {
+                    let sys = assemble_eqs(
+                        mesh,
+                        &target.eps_f_m,
+                        &target.sigma_s_m,
+                        &terminals,
+                        &floating,
+                        opts,
+                    )?;
+                    sys.run(mesh, &drive, *n_steps, &regions)?
+                }
+                Some(tri) => {
+                    let sys = assemble_eqs_axisymmetric(
+                        &tri.mesh,
+                        &target.eps_f_m,
+                        &target.sigma_s_m,
+                        &terminals,
+                        &floating,
+                        opts,
+                    )?;
+                    sys.run_axisymmetric(&tri.mesh, &drive, *n_steps, &regions)?
+                }
+            };
             let steps: Vec<EqsStepReport> = hist
                 .steps
                 .iter()
@@ -157,6 +189,13 @@ pub fn run(spec_path: &Path, provenance: Provenance) -> Result<EqsReport, CliErr
             (Some(report), None, "theta_method")
         }
         EqsMode::Frequencies(freqs) => {
+            if p.tagged_tri.is_some() {
+                return Err(CliError::InvalidSpec(
+                    "mesh.geometry = \"axisymmetric\" supports only `eqs.transient`: the \
+                     small-signal admittance (`eqs.frequencies`) is a 3-D tetrahedral path"
+                        .into(),
+                ));
+            }
             let mut out = Vec::with_capacity(freqs.len());
             for &f in freqs {
                 let omega = 2.0 * std::f64::consts::PI * f;
@@ -202,8 +241,8 @@ pub fn run(spec_path: &Path, provenance: Provenance) -> Result<EqsReport, CliErr
             } else {
                 "admittance"
             },
-            element: "p1_tet",
-            n_dof: mesh.n_nodes(),
+            element,
+            n_dof: p.n_mesh_nodes(),
         },
         terminals: target
             .terminals

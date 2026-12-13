@@ -2925,7 +2925,7 @@
       "description": "Echo of a resolved `eqs` spec section plus the size of the scalar system\n(additive in v1, issue #1494).",
       "properties": {
         "element": {
-          "description": "Always `\"p1_tet\"`.",
+          "description": "`\"p1_tet\"` for 3-D tetrahedral meshes or `\"p1_tri_axisymmetric\"` for\n2-D axisymmetric `(r, z)` meridian triangle meshes (transient only,\nissue #1977).",
           "type": "string"
         },
         "floating": {
@@ -2988,17 +2988,17 @@
     },
     "EqsSpec": {
       "additionalProperties": false,
-      "description": "Electro-quasi-static settings (`geode eqs`, issue #1494).\n\nSolves `div(sigma grad phi + d/dt(eps grad phi)) = 0`\n([`geode_core::assembly::eqs_transient`]) with per-region `eps_r` and\n`conductivity_s_m` from `materials[]` (every material needs\n`conductivity_s_m`; unlisted regions are vacuum, `sigma = 0`). Exactly\none of `transient` (time-domain response to the terminal waveforms) and\n`frequencies` (small-signal admittance) must be given.",
+      "description": "Electro-quasi-static settings (`geode eqs`, issue #1494).\n\nSolves `div(sigma grad phi + d/dt(eps grad phi)) = 0`\n([`geode_core::assembly::eqs_transient`]) with per-region `eps_r` and\n`conductivity_s_m` from `materials[]` (every material needs\n`conductivity_s_m`; unlisted regions are vacuum, `sigma = 0`). Exactly\none of `transient` (time-domain response to the terminal waveforms) and\n`frequencies` (small-signal admittance) must be given. On an axisymmetric\nmeridian mesh (`mesh.geometry = \"axisymmetric\"`, issue #1977) materials\nare dim-2 triangle regions, electrodes dim-1 boundary curves, and only\n`transient` is supported.",
       "properties": {
         "floating": {
-          "description": "Floating conductors (dimension-2 physical groups): equipotential,\nzero net current, initially uncharged.",
+          "description": "Floating conductors (dimension-2 physical groups; dimension-1\nboundary curves on an axisymmetric meridian mesh): equipotential,\nzero net current, initially uncharged.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "frequencies": {
-          "description": "Frequency-domain mode: frequencies in Hz (finite, `>= 0`).",
+          "description": "Frequency-domain mode: frequencies in Hz (finite, `>= 0`). 3-D\ntetrahedral meshes only.",
           "items": {
             "format": "double",
             "type": "number"
@@ -3009,7 +3009,7 @@
           ]
         },
         "terminals": {
-          "description": "Driven terminals (dimension-2 physical groups), in report order.",
+          "description": "Driven terminals (dimension-2 physical groups; dimension-1 boundary\ncurves on an axisymmetric meridian mesh), in report order.",
           "items": {
             "$ref": "#/$defs/EqsTerminalSpec"
           },
@@ -3076,7 +3076,7 @@
           "type": "array"
         },
         "region_e_v_m": {
-          "description": "Volume-averaged `E` (V/m) per region (`regions` order).",
+          "description": "Volume-averaged `E` (V/m) per region (`regions` order): Cartesian\ncomponents on a 3-D mesh, cylindrical `[E_r, 0, E_z]` on an\naxisymmetric meridian mesh (revolved-volume mean).",
           "items": {
             "items": {
               "format": "double",
@@ -3119,7 +3119,7 @@
       "description": "One driven terminal of an `eqs` spec.",
       "properties": {
         "name": {
-          "description": "Dimension-2 physical-group name of the terminal surface.",
+          "description": "Physical-group name of the terminal: a dimension-2 surface on a 3-D\nmesh, or a dimension-1 boundary curve on an axisymmetric meridian\nmesh (`mesh.geometry = \"axisymmetric\"`, issue #1977).",
           "type": "string"
         },
         "waveform": {
