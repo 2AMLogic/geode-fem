@@ -4,7 +4,7 @@ Roadmap generated from the current GitHub label state by the Loom Guide role.
 Everything between the markers below is regenerated; do not edit it by hand.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-13T04:31:10Z (snapshot; compare against live labels)_
+_Generated: 2026-12-13T09:01:21Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -46,6 +46,7 @@ Issues currently being built (`loom:building`).
 
 - **#1299**: mshio: error Display dumps unbounded hex of remaining input
 - **#1626**: Bring CHANGELOG [Unreleased] up to date with features merged since v0.9.0
+- **#1977**: Axisymmetric EQS voltage-step transient for two leaky coaxial shells
 
 ## PRs Awaiting Review
 
@@ -53,6 +54,7 @@ PRs waiting on Judge (`loom:review-requested`).
 
 - **#1313**: fix: cap hex dump in mshio parse error Display *(held)*
 - **#1648**: docs: cover every feature merged since v0.9.0 in CHANGELOG [Unreleased] *(held)*
+- **#1984**: feat: add axisymmetric EQS transient on meridian triangle meshes
 
 ## Approved (Awaiting Merge)
 
@@ -80,6 +82,7 @@ Issues carrying `loom:curated`.
 - **#1895**: Harness v3 grid audit false alarm on the optimized outline: the per-column Ey check ignores the neighbouring column's sheet (blocks all stepping) *(curated)* *(held)*
 - **#1908**: p=2 epic Phase 3b (child): hybrid wave ports in the driven path at p=2 — strip-line S-matrix golden and degenerate-cluster tracking (#817) *(curated)* *(held)*
 - **#1929**: capability: Palace at the vendored pin on a fleet host, blocks the #1581 cross-check *(curated)* *(held)*
+- **#1977**: Axisymmetric EQS voltage-step transient for two leaky coaxial shells *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -101,11 +104,11 @@ _None._
 | Very important | 0 |
 | Important | 6 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 2 |
+| In Progress (`loom:building`) | 3 |
 | Held, no other bucket | 13 |
-| PRs awaiting review | 2 |
+| PRs awaiting review | 3 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 16 |
+| Curated | 17 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 5 |
 <!-- guide:plan-body:end -->

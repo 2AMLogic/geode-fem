@@ -7,8 +7,10 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ### 2026-12-13
 
+- **PR #1983**: feat: solve DC conduction on axisymmetric meridian meshes
 - **PR #1981**: feat: add axisymmetric meridian assembly for capacitance
 - **PR #1980**: test(ports): add circular and single-ridge rows to p=2 TM guard table
+- **Issue #1976** (closed): Axisymmetric DC conduction and coaxial resistance
 - **Issue #1975** (closed): Axisymmetric meridian assembly for electrostatic capacitance
 - **Issue #891** (closed): [#884 follow-up] p=2 TM guard: CLI surfacing of p2_resolution_warning (Phase 5a), non-rectangular rows/scope, note formatting
 
