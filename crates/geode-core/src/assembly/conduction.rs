@@ -46,8 +46,10 @@
 use faer::Mat;
 use faer::sparse::{SparseColMat, Triplet};
 
+#[cfg(feature = "tensor")]
 use crate::analytic::waveguide::TriMesh;
 use crate::assembly::electrostatic::{ElectrostaticError, coords_of, tet_bary_grads, tet_p1_local};
+#[cfg(feature = "tensor")]
 use crate::assembly::electrostatic_2d::{
     Geometry2d, recover_e_field_2d, tri_coords_2d, tri_p1_local_2d, validate_mesh_2d,
 };
@@ -228,9 +230,12 @@ pub fn assemble_conduction(
 /// Assemble scalar DC conduction on an (r,z) meridian, integrating the full
 /// revolved volume. Conductivity is per triangle. SI outputs assume metres.
 ///
+/// Requires the `tensor` feature.
+///
 /// # Errors
 /// Rejects invalid meridian geometry and the same material and terminal
 /// errors as [`assemble_conduction`].
+#[cfg(feature = "tensor")]
 pub fn assemble_conduction_axisymmetric(
     mesh: &TriMesh,
     sigma: &[f64],

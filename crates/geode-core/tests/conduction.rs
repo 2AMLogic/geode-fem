@@ -405,6 +405,7 @@ fn error_paths() {
     assert!(sys.solve(&m, &[1.0]).is_err());
 }
 
+#[cfg(feature = "tensor")]
 #[test]
 fn meridian_annulus_resistance_and_current_balance() {
     use geode_core::analytic::waveguide::rect_tri_mesh;
