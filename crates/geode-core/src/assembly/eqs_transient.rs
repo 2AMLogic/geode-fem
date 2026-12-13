@@ -48,12 +48,12 @@
 //!
 //! # Axisymmetric meridian meshes
 //!
-//! [`assemble_eqs_axisymmetric`] is the `(r, z)` sibling of [`assemble_eqs`]
-//! on a [`TriMesh`], for bodies of revolution. The permittivity and the
-//! conductance operator both take the shared `2π r dr dz` weighting of
-//! [`tri_p1_local_2d`] under [`Geometry2d::Axisymmetric`], so
+//! With the `tensor` feature, `assemble_eqs_axisymmetric` is the `(r, z)`
+//! sibling of [`assemble_eqs`] on a `TriMesh` for bodies of revolution.
+//! Both the permittivity and conductance operators use the `2π r dr dz` weighting of
+//! `tri_p1_local_2d` under `Geometry2d::Axisymmetric`, so
 //! `C φ̇ + K φ = 0` is the same semi-discrete system and
-//! [`EqsSystem::run_axisymmetric`] steps it with the same θ-method.
+//! `EqsSystem::run_axisymmetric` steps it with the same θ-method.
 //! Materials are per triangle, terminals and floating conductors are node
 //! sets of the meridian mesh, and a region's `E = −∇φ` is averaged over its
 //! revolved volume and reported in cylindrical components `[E_r, 0, E_z]`.
@@ -64,8 +64,10 @@
 
 use faer::sparse::{SparseColMat, Triplet};
 
+#[cfg(feature = "tensor")]
 use crate::analytic::waveguide::TriMesh;
 use crate::assembly::electrostatic::{ElectrostaticError, coords_of, tet_bary_grads, tet_p1_local};
+#[cfg(feature = "tensor")]
 use crate::assembly::electrostatic_2d::{
     Geometry2d, tri_coords_2d, tri_p1_local_2d, validate_mesh_2d,
 };
@@ -169,6 +171,7 @@ enum EqsGeometry {
     /// 3-D tetrahedra.
     Tet,
     /// Axisymmetric `(r, z)` meridian triangles.
+    #[cfg(feature = "tensor")]
     Axisymmetric,
 }
 
@@ -176,6 +179,7 @@ impl EqsGeometry {
     fn name(self) -> &'static str {
         match self {
             Self::Tet => "3-D tetrahedral",
+            #[cfg(feature = "tensor")]
             Self::Axisymmetric => "axisymmetric meridian",
         }
     }
@@ -186,6 +190,7 @@ enum EqsMesh<'a> {
     /// The 3-D tetrahedral mesh.
     Tet(&'a TetMesh),
     /// The axisymmetric `(r, z)` meridian triangle mesh.
+    #[cfg(feature = "tensor")]
     Tri(&'a TriMesh),
 }
 
@@ -193,6 +198,7 @@ impl EqsMesh<'_> {
     fn geometry(&self) -> EqsGeometry {
         match self {
             Self::Tet(_) => EqsGeometry::Tet,
+            #[cfg(feature = "tensor")]
             Self::Tri(_) => EqsGeometry::Axisymmetric,
         }
     }
@@ -200,6 +206,7 @@ impl EqsMesh<'_> {
     fn size(&self) -> (usize, usize) {
         match self {
             Self::Tet(m) => (m.n_nodes(), m.n_tets()),
+            #[cfg(feature = "tensor")]
             Self::Tri(m) => (m.n_nodes(), m.n_tris()),
         }
     }
@@ -374,6 +381,7 @@ impl Ops {
     }
 
     /// [`Ops::build`] on an axisymmetric `(r, z)` meridian triangle mesh.
+    #[cfg(feature = "tensor")]
     fn build_axisymmetric(
         mesh: &TriMesh,
         eps: &[f64],
@@ -600,6 +608,7 @@ pub fn assemble_eqs(
 /// As [`assemble_eqs`], plus [`ElectrostaticError::ShapeMismatch`] from
 /// [`validate_mesh_2d`] for a node of negative radius, a non-finite
 /// coordinate or a degenerate triangle.
+#[cfg(feature = "tensor")]
 pub fn assemble_eqs_axisymmetric(
     mesh: &TriMesh,
     eps: &[f64],
@@ -673,6 +682,7 @@ impl EqsSystem {
     ///
     /// As [`EqsSystem::run`], plus [`ElectrostaticError::ShapeMismatch`] for
     /// a mesh of the other kind.
+    #[cfg(feature = "tensor")]
     pub fn run_axisymmetric(
         &self,
         mesh: &TriMesh,
@@ -817,6 +827,7 @@ fn region_fields(
 ) -> Result<Vec<[f64; 3]>, ElectrostaticError> {
     match mesh {
         EqsMesh::Tet(mesh) => Ok(tet_region_fields(mesh, phi, regions)),
+        #[cfg(feature = "tensor")]
         EqsMesh::Tri(mesh) => tri_region_fields(mesh, phi, regions),
     }
 }
@@ -848,6 +859,7 @@ fn tet_region_fields(mesh: &TetMesh, phi: &[f64], regions: &[EqsRegion]) -> Vec<
 /// Volume-averaged `E = −∇φ` per region of an axisymmetric meridian mesh,
 /// each triangle weighted by its revolved volume `2π r̄ |T|` and reported in
 /// cylindrical components `[E_r, 0, E_z]`.
+#[cfg(feature = "tensor")]
 fn tri_region_fields(
     mesh: &TriMesh,
     phi: &[f64],
