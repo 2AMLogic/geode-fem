@@ -2,9 +2,9 @@
 //! terminal surfaces (issue #1479).
 //!
 //! Wraps [`geode_core::assembly::conduction`]: each `conduction.terminals`
-//! physical group's tagged triangles become a Dirichlet node set (or, with
+//! physical group's tagged faces (3-D) or lines (meridian) form a Dirichlet node set (or, with
 //! `conduction.r_ext`, a node set held through a lumped resistance), the
-//! per-tet conductivity comes from `materials[].conductivity_s_m`
+//! per-element conductivity comes from `materials[].conductivity_s_m`
 //! (unlisted regions are insulating), and one unit-voltage solve per
 //! terminal gives `G` (`I_i = Σ_j G_ij V_j`).
 //!
@@ -21,7 +21,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use geode_core::assembly::conduction::{
-    ConductionOptions, ConductionTerminal, assemble_conduction,
+    ConductionOptions, ConductionTerminal, assemble_conduction, assemble_conduction_axisymmetric,
 };
 use geode_core::postproc::peak_field::{
     ConductionWindowPeak as CoreWindowPeak, conduction_window_peaks,
@@ -81,13 +81,19 @@ pub fn run(
         .collect();
 
     let t0 = Instant::now();
-    let sys = assemble_conduction(
-        mesh,
-        &target.sigma_s_m,
-        &terminals,
-        ConductionOptions::default(),
-    )?;
-    let (gm, sol) = sys.conductance_matrix_with_first_solution(mesh)?;
+    let opts = ConductionOptions::default();
+    let (gm, sol) = if let Some(tri) = &p.tagged_tri {
+        if window.is_some() || out.is_some() {
+            return Err(CliError::InvalidSpec(
+                "--window-edge-m and --outdir require a 3-D conduction mesh".into(),
+            ));
+        }
+        assemble_conduction_axisymmetric(&tri.mesh, &target.sigma_s_m, &terminals, opts)?
+            .conductance_matrix_with_first_solution(&tri.mesh)?
+    } else {
+        assemble_conduction(mesh, &target.sigma_s_m, &terminals, opts)?
+            .conductance_matrix_with_first_solution(mesh)?
+    };
     let wall_time_s = t0.elapsed().as_secs_f64();
 
     let mut v = vec![0.0; terminals.len()];
@@ -95,7 +101,7 @@ pub fn run(
 
     let g_siemens = scaled_matrix(&gm.g, scale, "conductance")?;
     let terminal_current_a: Vec<f64> = sol.terminal_current.iter().map(|i| i * scale).collect();
-    let n_nodes = mesh.n_nodes();
+    let n_nodes = p.n_mesh_nodes();
     let n_pinned: usize = target
         .terminals
         .iter()
@@ -107,7 +113,11 @@ pub fn run(
         terminals: conductor_summaries(&target.terminals),
         r_ext_ohm: target.r_ext.clone(),
         operating_point_v: v,
-        element: "p1_tet",
+        element: if p.is_axisymmetric() {
+            "p1_tri_axisymmetric"
+        } else {
+            "p1_tet"
+        },
         n_dof: n_nodes,
         n_free_dof: n_nodes - n_pinned,
         n_solves: terminals.len(),
@@ -209,6 +219,9 @@ pub fn run(
         regions: region_summaries(&p),
         conduction: settings,
         terminals: gm.names.clone(),
+        resistance_ohm: (terminals.len() == 2 && g_siemens[0][0] > 0.0)
+            .then(|| g_siemens[0][0].recip())
+            .filter(|r| r.is_finite()),
         g_siemens,
         max_rel_asymmetry: gm.max_rel_asymmetry(),
         max_rel_row_sum: gm.max_rel_row_sum(),
@@ -219,6 +232,8 @@ pub fn run(
         max_joule_density_w_m3: max_joule_w_m3,
         per_element_fields: if fields_file.is_some() {
             "exported: see `fields_file`"
+        } else if p.is_axisymmetric() {
+            "not_exported: axisymmetric meridian fields"
         } else {
             "not_exported: pass `--outdir DIR` to write the per-element fields"
         },

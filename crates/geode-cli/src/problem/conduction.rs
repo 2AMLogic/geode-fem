@@ -13,8 +13,7 @@ pub(super) fn validate_conduction(spec: &ProblemSpec) -> Result<(), CliError> {
         .expect("conduction spec has a conduction section");
     if c.terminals.is_empty() {
         return Err(invalid(
-            "conduction.terminals must name at least one terminal surface (a dimension-2 \
-             physical group)",
+            "conduction.terminals must name at least one terminal boundary physical group",
         ));
     }
     for (name, r) in &c.r_ext {
@@ -88,7 +87,7 @@ pub(super) fn validate_conduction(spec: &ProblemSpec) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Bind the conduction terminals to their tagged triangles and node sets.
+/// Bind the conduction terminals to their tagged boundary elements and node sets.
 /// Terminals that share a mesh node are electrically shorted and rejected.
 pub(super) fn resolve_conduction(
     c: &crate::spec::ConductionSpec,
@@ -99,9 +98,7 @@ pub(super) fn resolve_conduction(
     let mut terminals: Vec<Conductor> = Vec::with_capacity(c.terminals.len());
     for (n, &tag) in c.terminals.iter().zip(terminal_tags) {
         let surface = surface(n, tag, "conduction terminal")?;
-        let mut nodes: Vec<u32> = surface.triangles.iter().flatten().copied().collect();
-        nodes.sort_unstable();
-        nodes.dedup();
+        let nodes = surface.distinct_nodes();
         terminals.push(Conductor { surface, nodes });
     }
     for (i, t) in terminals.iter().enumerate() {

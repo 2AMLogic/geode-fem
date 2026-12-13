@@ -1279,6 +1279,14 @@
           },
           "type": "array"
         },
+        "resistance_ohm": {
+          "description": "Two-terminal resistance in ohms, including external series resistors, when finite.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "schema_version": {
           "const": 1,
           "description": "[`REPORT_SCHEMA_VERSION`].",
@@ -1370,7 +1378,7 @@
       "description": "Echo of a resolved `conduction` spec section plus the size of the\nscalar system (additive in v1, issue #1479).",
       "properties": {
         "element": {
-          "description": "Always `\"p1_tet\"`.",
+          "description": "Scalar P1 element, either `p1_tet` or `p1_tri_axisymmetric`.",
           "type": "string"
         },
         "n_dof": {
