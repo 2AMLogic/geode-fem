@@ -207,6 +207,43 @@ fn invalid_specs_are_rejected() {
 }
 
 #[test]
+fn meridian_conduction_rejects_invalid_contacts_and_anisotropy() {
+    let dir = Scratch::new("geode-", "conduction-invalid-meridian");
+    let path = dir.join("boundary.msh");
+    let mesh = include_str!("fixtures/conduction_annulus.msh");
+    let mut spec = json!({
+        "schema_version": 1,
+        "mesh": {"path": path, "geometry": "axisymmetric", "length_unit_m": UNIT_M},
+        "materials": [{"physical_group": "annulus", "conductivity_s_m": 2.0}],
+        "conduction": {"terminals": ["inner", "outer"]}
+    });
+    for (name, changed, expected) in [
+        (
+            "axis",
+            mesh.replace("\n1 0 0\n", "\n0 0 0\n")
+                .replace("\n1 3 0\n", "\n0 3 0\n"),
+            "zero revolved area",
+        ),
+        (
+            "mixed-tag",
+            mesh.replace("1 1 0 0 1 3 0 1 1 0", "1 1 0 0 1 3 0 2 1 2 0"),
+            "multiple physical groups",
+        ),
+    ] {
+        std::fs::write(&path, changed).unwrap();
+        let err = run(&dir, name, &spec).unwrap_err();
+        assert!(err.contains(expected), "{name}: {err}");
+    }
+    std::fs::write(&path, mesh).unwrap();
+    spec["materials"][0]["eps_r_diag"] = json!({"xx":[1,0], "yy":[2,0], "zz":[3,0]});
+    assert!(
+        run(&dir, "anisotropy", &spec)
+            .unwrap_err()
+            .contains("eps_r_diag")
+    );
+}
+
+#[test]
 fn full_wave_sections_are_rejected_pre_mesh() {
     let dir = Scratch::new("geode-", "conduction-static");
     let base = spec(Path::new("does-not-exist.msh"), json!({}));
@@ -314,4 +351,79 @@ fn field_export_writes_cell_data_consistent_with_report() {
         .sum();
     let g = r["g_siemens"][0][0].as_f64().unwrap();
     assert!(rel(vol, g) < 1e-6, "∫q dV {vol} vs V²G {g}");
+}
+
+#[test]
+fn meridian_coax_reports_revolved_current_and_resistance_in_si() {
+    let dir = Scratch::new("geode-", "conduction-coax");
+    let mesh = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/conduction_annulus.msh");
+    let mut spec = json!({
+        "schema_version": 1,
+        "mesh": {"path": mesh, "geometry": "axisymmetric", "length_unit_m": UNIT_M},
+        "materials": [{"physical_group": "annulus", "conductivity_s_m": 2.0}],
+        "conduction": {"terminals": ["inner", "outer"]}
+    });
+    // a=1, b=2, L=3 mm. Eight radial cells, one axial cell (16 triangles).
+    // The coarse radial P1 discretization agrees within 0.1%.
+    let analytic = 2.0_f64.ln() / (std::f64::consts::TAU * 2.0 * 3.0 * UNIT_M);
+    for series in [0.0, 10.0] {
+        if series > 0.0 {
+            spec["conduction"]["r_ext"] = json!({"inner": series});
+        }
+        let r = run(&dir, "coax", &spec).unwrap();
+        assert_eq!(r["conduction"]["element"], "p1_tri_axisymmetric");
+        assert_eq!(r["mesh"]["n_triangles"], 16);
+        assert_eq!(r["conduction"]["terminals"][0]["n_lines"], 1);
+        assert!(rel(r["resistance_ohm"].as_f64().unwrap(), analytic + series) < 1e-3);
+        let source = r["terminal_current_a"][0].as_f64().unwrap();
+        assert!(rel(source, 1.0 / (analytic + series)) < 1e-3);
+        assert!(rel(-r["terminal_current_a"][1].as_f64().unwrap(), source) < 1e-10);
+        assert!(rel(r["total_power_w"].as_f64().unwrap(), source) < 1e-10);
+    }
+    spec["conduction"]["terminals"][1] = json!("annulus");
+    assert!(
+        run(&dir, "wrong-dimension", &spec)
+            .unwrap_err()
+            .contains("dim 1")
+    );
+}
+
+#[test]
+fn meridian_open_circuit_omits_resistance_in_both_terminal_orders() {
+    let dir = Scratch::new("geode-", "conduction-open");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/conduction_annulus.msh");
+    let text = std::fs::read_to_string(&src).unwrap();
+    // Drop triangles 9 and 10 (one full radial strip) so the annulus is cut.
+    let cut = text
+        .replace("3 18 1 18\n", "3 16 1 18\n")
+        .replace("2 1 2 16\n", "2 1 2 14\n")
+        .replace("9 4 5 14\n10 4 14 13\n", "");
+    assert_ne!(cut, text);
+    let mesh = dir.join("cut.msh");
+    std::fs::write(&mesh, cut).unwrap();
+    for terminals in [["inner", "outer"], ["outer", "inner"]] {
+        let spec = json!({
+            "schema_version": 1,
+            "mesh": {"path": mesh, "geometry": "axisymmetric", "length_unit_m": UNIT_M},
+            "materials": [{"physical_group": "annulus", "conductivity_s_m": 2.0}],
+            "conduction": {"terminals": terminals}
+        });
+        let r = run(&dir, "cut", &spec).unwrap();
+        assert_eq!(r["mesh"]["n_triangles"], 14);
+        assert!(
+            r.get("resistance_ohm").is_none_or(|v| v.is_null()),
+            "{terminals:?}: {}",
+            r["resistance_ohm"]
+        );
+    }
+    // A connected but very resistive path keeps a finite resistance.
+    let spec = json!({
+        "schema_version": 1,
+        "mesh": {"path": src, "geometry": "axisymmetric", "length_unit_m": UNIT_M},
+        "materials": [{"physical_group": "annulus", "conductivity_s_m": 1e-12}],
+        "conduction": {"terminals": ["inner", "outer"]}
+    });
+    let r = run(&dir, "resistive", &spec).unwrap();
+    let analytic = 2.0_f64.ln() / (std::f64::consts::TAU * 1e-12 * 3.0 * UNIT_M);
+    assert!(rel(r["resistance_ohm"].as_f64().unwrap(), analytic) < 1e-3);
 }

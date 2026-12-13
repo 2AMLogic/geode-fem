@@ -404,3 +404,45 @@ fn error_paths() {
     let sys = assemble_conduction(&m, &vec![1.0; n], &ok, o).unwrap();
     assert!(sys.solve(&m, &[1.0]).is_err());
 }
+
+#[cfg(feature = "tensor")]
+#[test]
+fn meridian_annulus_resistance_and_current_balance() {
+    use geode_core::analytic::waveguide::rect_tri_mesh;
+    use geode_core::assembly::conduction::assemble_conduction_axisymmetric;
+    // 32 radial by 4 axial cells (256 triangles), unpinned ends insulated.
+    let (a, b, length, sigma) = (1.0_f64, 2.0_f64, 0.25, 3.0);
+    let mut mesh = rect_tri_mesh(32, 4, b - a, length);
+    for p in &mut mesh.nodes {
+        p[0] += a;
+    }
+    let boundary = |radius| {
+        mesh.nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p[0] == radius)
+            .map(|(i, _)| i as u32)
+            .collect()
+    };
+    let exact = (b / a).ln() / (std::f64::consts::TAU * sigma * length);
+    for series in [None, Some(0.2)] {
+        let terminals = [
+            term("inner", boundary(a), series),
+            term("outer", boundary(b), None),
+        ];
+        let sys = assemble_conduction_axisymmetric(
+            &mesh,
+            &vec![sigma; mesh.n_tris()],
+            &terminals,
+            Default::default(),
+        )
+        .unwrap();
+        let (g, sol) = sys.conductance_matrix_with_first_solution(&mesh).unwrap();
+        // Relative discretization tolerance 1e-4, including an optional series contact.
+        assert!(rel(1.0 / g.g[0][0], exact + series.unwrap_or(0.0)) < 1e-4);
+        let source = sol.terminal_current[0];
+        assert!(rel(source, g.g[0][0]) < 1e-10);
+        assert!(rel(-sol.terminal_current[1], source) < 1e-10);
+        assert!(sol.power_rel_mismatch < 1e-10);
+    }
+}

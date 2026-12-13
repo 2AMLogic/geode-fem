@@ -1,15 +1,14 @@
-//! Steady DC **current conduction** on a tetrahedral mesh (issue #1476).
+//! Steady DC **current conduction** on tetrahedral and axisymmetric meridian meshes.
 //!
-//! Solves `∇·(σ ∇φ) = 0` with a per-tet conductivity `σ` (S/m), Dirichlet
-//! terminals and insulating (natural, `σ ∂φ/∂n = 0`) boundaries on the same
-//! scalar P1 element kernel as [`crate::assembly::electrostatic`]
-//! ([`tet_p1_local`]), with `σ` in place of `ε₀ε_r`.
+//! Solves `∇·(σ ∇φ) = 0` with a per-element conductivity `σ` (S/m), Dirichlet
+//! terminals and insulating (natural, `σ ∂φ/∂n = 0`) boundaries. The scalar P1 stiffness uses
+//! the tetrahedral volume or the full revolved meridian volume `2π r dr dz`.
 //!
 //! # Outputs
 //!
 //! * [`ConductionSystem::conductance_matrix`] — the N×N terminal conductance
 //!   matrix `G` (S): N solves sharing one LU; symmetric; rows sum to zero.
-//! * [`ConductionSystem::solve`] — one operating point: potential, per-tet
+//! * [`ConductionSystem::solve`] — one operating point: potential, per-element
 //!   current density `J = σE`, Joule density `σ|∇φ|²`, terminal currents,
 //!   total dissipated power and its balance against `Σ V_i I_i`, and the
 //!   solver residual.
@@ -47,7 +46,13 @@
 use faer::Mat;
 use faer::sparse::{SparseColMat, Triplet};
 
+#[cfg(feature = "tensor")]
+use crate::analytic::waveguide::TriMesh;
 use crate::assembly::electrostatic::{ElectrostaticError, coords_of, tet_bary_grads, tet_p1_local};
+#[cfg(feature = "tensor")]
+use crate::assembly::electrostatic_2d::{
+    Geometry2d, recover_e_field_2d, tri_coords_2d, tri_p1_local_2d, validate_mesh_2d,
+};
 use crate::mesh::TetMesh;
 use crate::sparse_ops::{norm2, spmv};
 
@@ -57,7 +62,7 @@ use crate::sparse_ops::{norm2, spmv};
 pub struct ConductionTerminal {
     /// Terminal name (for the named accessors on [`ConductanceMatrix`]).
     pub name: String,
-    /// 0-based node indices (into `TetMesh.nodes`); must be non-empty and
+    /// 0-based node indices (into the mesh node array); must be non-empty and
     /// disjoint from every other terminal.
     pub nodes: Vec<u32>,
     /// Lumped series resistance (Ω, finite and `> 0`) to the applied voltage.
@@ -87,9 +92,11 @@ impl Default for ConductionOptions {
 
 /// An assembled, factored conduction problem.
 #[derive(Debug)]
-pub struct ConductionSystem {
+pub struct ConductionSystem<M = TetMesh> {
     n_nodes: usize,
-    n_tets: usize,
+    volumes: Vec<f64>,
+    field: FieldRecovery<M>,
+    dimensions: fn(&M) -> (usize, usize),
     names: Vec<String>,
     nodes: Vec<Vec<u32>>,
     /// Normalised `1/R` (conductance, in units of `σ_max·m`) per terminal.
@@ -159,9 +166,9 @@ pub struct ConductionSolution {
     /// Nodal potential (V), length `n_nodes`. An r_ext terminal's nodes carry
     /// its internal potential `u_i`.
     pub phi: Vec<f64>,
-    /// Current density `J = σE` (A/m²) per tet.
+    /// Current density `J = σE` (A/m²) per element. Meridian components are `[radial, axial, 0]`.
     pub j: Vec<[f64; 3]>,
-    /// Joule heat density `σ|∇φ|²` (W/m³) per tet.
+    /// Joule heat density `σ|∇φ|²` (W/m³) per element.
     pub joule_density: Vec<f64>,
     /// Current (A) entering the network at each terminal's external side.
     pub terminal_current: Vec<f64>,
@@ -198,11 +205,88 @@ pub fn assemble_conduction(
     terminals: &[ConductionTerminal],
     opts: ConductionOptions,
 ) -> Result<ConductionSystem, ElectrostaticError> {
-    let n_nodes = mesh.n_nodes();
-    let n_tets = mesh.n_tets();
-    if sigma.len() != n_tets {
+    assemble_elements(
+        mesh,
+        &mesh.tets,
+        sigma,
+        terminals,
+        opts,
+        ElementGeometry {
+            dimensions: |m| (m.n_nodes(), m.n_tets()),
+            stiffness: |m, tet| {
+                let (k, _, volume) = tet_p1_local(&coords_of(m, tet));
+                Ok((k, volume))
+            },
+            field: |m, phi| {
+                Ok(m.tets
+                    .iter()
+                    .map(|tet| grad_of(&coords_of(m, tet), tet, phi).map(|g| -g))
+                    .collect())
+            },
+        },
+    )
+}
+
+/// Assemble scalar DC conduction on an (r,z) meridian, integrating the full
+/// revolved volume. Conductivity is per triangle. SI outputs assume metres.
+///
+/// Requires the `tensor` feature.
+///
+/// # Errors
+/// Rejects invalid meridian geometry and the same material and terminal
+/// errors as [`assemble_conduction`].
+#[cfg(feature = "tensor")]
+pub fn assemble_conduction_axisymmetric(
+    mesh: &TriMesh,
+    sigma: &[f64],
+    terminals: &[ConductionTerminal],
+    opts: ConductionOptions,
+) -> Result<ConductionSystem<TriMesh>, ElectrostaticError> {
+    validate_mesh_2d(mesh, Geometry2d::Axisymmetric)?;
+    assemble_elements(
+        mesh,
+        &mesh.tris,
+        sigma,
+        terminals,
+        opts,
+        ElementGeometry {
+            dimensions: |m| (m.n_nodes(), m.n_tris()),
+            stiffness: |m, tri| {
+                let local = tri_p1_local_2d(&tri_coords_2d(m, tri), Geometry2d::Axisymmetric)?;
+                Ok((local.k_local, local.measure))
+            },
+            field: |m, phi| {
+                Ok(recover_e_field_2d(m, phi)?
+                    .into_iter()
+                    .map(|[r, z]| [r, z, 0.0])
+                    .collect())
+            },
+        },
+    )
+}
+
+type FieldRecovery<M> = fn(&M, &[f64]) -> Result<Vec<[f64; 3]>, ElectrostaticError>;
+type LocalStiffness<M, const N: usize> =
+    fn(&M, &[u32; N]) -> Result<([[f64; N]; N], f64), ElectrostaticError>;
+
+struct ElementGeometry<M, const N: usize> {
+    dimensions: fn(&M) -> (usize, usize),
+    stiffness: LocalStiffness<M, N>,
+    field: FieldRecovery<M>,
+}
+
+fn assemble_elements<M, const N: usize>(
+    mesh: &M,
+    elements: &[[u32; N]],
+    sigma: &[f64],
+    terminals: &[ConductionTerminal],
+    opts: ConductionOptions,
+    geometry: ElementGeometry<M, N>,
+) -> Result<ConductionSystem<M>, ElectrostaticError> {
+    let (n_nodes, n_elements) = (geometry.dimensions)(mesh);
+    if sigma.len() != n_elements {
         return Err(shape(format!(
-            "sigma length {} != tet count {n_tets}",
+            "sigma length {} != element count {n_elements}",
             sigma.len()
         )));
     }
@@ -250,20 +334,22 @@ pub fn assemble_conduction(
     }
 
     // Full normalised stiffness.
-    let mut trips: Vec<Triplet<usize, usize, f64>> = Vec::with_capacity(n_tets * 16);
+    let mut trips: Vec<Triplet<usize, usize, f64>> = Vec::with_capacity(n_elements * N * N);
     let mut active = vec![false; n_nodes];
-    for (t, tet) in mesh.tets.iter().enumerate() {
+    let mut volumes = Vec::with_capacity(n_elements);
+    for (t, element) in elements.iter().enumerate() {
+        let (k_local, volume) = (geometry.stiffness)(mesh, element)?;
+        volumes.push(volume);
         let s = sigma[t] / sigma_max;
         if s == 0.0 {
             continue;
         }
-        let (k_local, _m, _v) = tet_p1_local(&coords_of(mesh, tet));
-        for p in 0..4 {
-            active[tet[p] as usize] = true;
-            for q in 0..4 {
+        for p in 0..N {
+            active[element[p] as usize] = true;
+            for q in 0..N {
                 trips.push(Triplet::new(
-                    tet[p] as usize,
-                    tet[q] as usize,
+                    element[p] as usize,
+                    element[q] as usize,
                     s * k_local[p][q],
                 ));
             }
@@ -355,7 +441,9 @@ pub fn assemble_conduction(
 
     Ok(ConductionSystem {
         n_nodes,
-        n_tets,
+        volumes,
+        field: geometry.field,
+        dimensions: geometry.dimensions,
         names: terminals.iter().map(|t| t.name.clone()).collect(),
         nodes: terminals.iter().map(|t| t.nodes.clone()).collect(),
         g_hat,
@@ -372,7 +460,7 @@ pub fn assemble_conduction(
     })
 }
 
-impl ConductionSystem {
+impl<M> ConductionSystem<M> {
     /// Number of terminals.
     pub fn n_terminals(&self) -> usize {
         self.names.len()
@@ -476,35 +564,28 @@ impl ConductionSystem {
     /// [`ElectrostaticError::ShapeMismatch`] on a length mismatch or
     /// non-finite voltage; [`ElectrostaticError::NotConverged`] if the
     /// residual exceeds [`ConductionOptions::residual_tol`].
-    pub fn solve(
-        &self,
-        mesh: &TetMesh,
-        v: &[f64],
-    ) -> Result<ConductionSolution, ElectrostaticError> {
-        if mesh.n_nodes() != self.n_nodes || mesh.n_tets() != self.n_tets {
+    pub fn solve(&self, mesh: &M, v: &[f64]) -> Result<ConductionSolution, ElectrostaticError> {
+        if (self.dimensions)(mesh) != (self.n_nodes, self.volumes.len()) {
             return Err(shape("mesh differs from the assembled system".into()));
         }
         let (phi, residual) = self.potential(v)?;
-        Ok(self.solution_from_potential(mesh, v, phi, residual))
+        let field = (self.field)(mesh, &phi)?;
+        Ok(self.solution_from_potential(&field, v, phi, residual))
     }
 
     fn solution_from_potential(
         &self,
-        mesh: &TetMesh,
+        field: &[[f64; 3]],
         v: &[f64],
         phi: Vec<f64>,
         residual: f64,
     ) -> ConductionSolution {
-        let mut j = Vec::with_capacity(self.n_tets);
-        let mut joule = Vec::with_capacity(self.n_tets);
+        let mut j = Vec::with_capacity(field.len());
+        let mut joule = Vec::with_capacity(field.len());
         let mut power_volume = 0.0;
-        for (t, tet) in mesh.tets.iter().enumerate() {
-            let c = coords_of(mesh, tet);
-            let vol = tet_p1_local(&c).2;
-            let g = grad_of(&c, tet, &phi);
-            let s = self.sigma[t];
-            j.push([-s * g[0], -s * g[1], -s * g[2]]);
-            let q = s * (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+        for ((e, &s), vol) in field.iter().zip(&self.sigma).zip(&self.volumes) {
+            j.push(e.map(|v| s * v));
+            let q = s * (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
             joule.push(q);
             power_volume += q * vol;
         }
@@ -550,10 +631,7 @@ impl ConductionSystem {
     /// # Errors
     ///
     /// As [`solve`](Self::solve).
-    pub fn conductance_matrix(
-        &self,
-        mesh: &TetMesh,
-    ) -> Result<ConductanceMatrix, ElectrostaticError> {
+    pub fn conductance_matrix(&self, mesh: &M) -> Result<ConductanceMatrix, ElectrostaticError> {
         Ok(self.compute_conductance_matrix(mesh, false)?.0)
     }
 
@@ -565,7 +643,7 @@ impl ConductionSystem {
     /// As [`solve`](Self::solve).
     pub fn conductance_matrix_with_first_solution(
         &self,
-        mesh: &TetMesh,
+        mesh: &M,
     ) -> Result<(ConductanceMatrix, ConductionSolution), ElectrostaticError> {
         let (matrix, first) = self.compute_conductance_matrix(mesh, true)?;
         Ok((
@@ -576,14 +654,14 @@ impl ConductionSystem {
 
     fn compute_conductance_matrix(
         &self,
-        mesh: &TetMesh,
+        mesh: &M,
         include_first_solution: bool,
     ) -> Result<(ConductanceMatrix, Option<ConductionSolution>), ElectrostaticError> {
-        if mesh.n_nodes() != self.n_nodes || mesh.n_tets() != self.n_tets {
+        if (self.dimensions)(mesh) != (self.n_nodes, self.volumes.len()) {
             return Err(shape("mesh differs from the assembled system".into()));
         }
         let n = self.n_terminals();
-        let mut grads: Vec<Vec<[f64; 3]>> = Vec::with_capacity(n);
+        let mut fields: Vec<Vec<[f64; 3]>> = Vec::with_capacity(n);
         let mut dv: Vec<Vec<f64>> = Vec::with_capacity(n); // resistor drops
         let mut max_residual = 0.0_f64;
         let mut first = None;
@@ -592,12 +670,7 @@ impl ConductionSystem {
             v[i] = 1.0;
             let (phi, rel) = self.potential(&v)?;
             max_residual = max_residual.max(rel);
-            grads.push(
-                mesh.tets
-                    .iter()
-                    .map(|tet| grad_of(&coords_of(mesh, tet), tet, &phi))
-                    .collect(),
-            );
+            let field = (self.field)(mesh, &phi)?;
             dv.push(
                 (0..n)
                     .map(|k| {
@@ -610,21 +683,22 @@ impl ConductionSystem {
                     .collect(),
             );
             if i == 0 && include_first_solution {
-                first = Some(self.solution_from_potential(mesh, &v, phi, rel));
+                first = Some(self.solution_from_potential(&field, &v, phi, rel));
             }
+            fields.push(field);
         }
-        let wv: Vec<f64> = mesh
-            .tets
+        let wv: Vec<f64> = self
+            .volumes
             .iter()
-            .enumerate()
-            .map(|(t, tet)| self.sigma[t] * tet_p1_local(&coords_of(mesh, tet)).2)
+            .zip(&self.sigma)
+            .map(|(v, s)| v * s)
             .collect();
         let mut g = vec![vec![0.0_f64; n]; n];
         for i in 0..n {
             for j in i..n {
                 let mut s = 0.0;
                 for (t, w) in wv.iter().enumerate() {
-                    let (a, b) = (grads[i][t], grads[j][t]);
+                    let (a, b) = (fields[i][t], fields[j][t]);
                     s += w * (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]);
                 }
                 for (k, gk) in self.g_hat.iter().enumerate() {
