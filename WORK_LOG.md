@@ -7,6 +7,8 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ### 2026-12-13
 
+- **PR #1984**: feat: add axisymmetric EQS transient on meridian triangle meshes
+- **Issue #1977** (closed): Axisymmetric EQS voltage-step transient for two leaky coaxial shells
 - **PR #1983**: feat: solve DC conduction on axisymmetric meridian meshes
 - **PR #1981**: feat: add axisymmetric meridian assembly for capacitance
 - **PR #1980**: test(ports): add circular and single-ridge rows to p=2 TM guard table
