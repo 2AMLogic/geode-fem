@@ -4,7 +4,7 @@ Roadmap generated from the current GitHub label state by the Loom Guide role.
 Everything between the markers below is regenerated; do not edit it by hand.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-15T06:05:18Z (snapshot; compare against live labels)_
+_Generated: 2026-12-16T22:28:23Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -52,6 +52,7 @@ PRs waiting on Judge (`loom:review-requested`).
 
 - **#1313**: fix: cap hex dump in mshio parse error Display *(held)*
 - **#1648**: docs: cover every feature merged since v0.9.0 in CHANGELOG [Unreleased] *(held)*
+- **#1990**: Bump Repo Skills 0.27.8 -> 0.29.20
 
 ## Approved (Awaiting Merge)
 
@@ -102,7 +103,7 @@ _None._
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 1 |
 | Held, no other bucket | 12 |
-| PRs awaiting review | 2 |
+| PRs awaiting review | 3 |
 | Approved PRs awaiting merge | 0 |
 | Curated | 16 |
 | Architect / Hermit proposals | 0 |
