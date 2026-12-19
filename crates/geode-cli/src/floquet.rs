@@ -249,7 +249,7 @@ pub fn run(
                 Err(e) => return Err(map_err(e)),
             }
         }
-        if let Some(sw) = &prom_sweep {
+        if let Some(sw) = prom_sweep {
             let hz_of = |omega: f64| {
                 p.frequencies
                     .iter()
@@ -270,7 +270,7 @@ pub fn run(
                 n_interpolated: sw.points.len() - n_solved,
                 n_factorizations: sw.n_factorizations,
             });
-            solved.extend(sw.points.iter().map(|pt| pt.solution.clone()));
+            solved.extend(sw.points.into_iter().map(|pt| pt.solution));
         } else {
             for f in &p.frequencies {
                 solved.push(match case {
@@ -281,7 +281,8 @@ pub fn run(
                 });
             }
         }
-        let mut sols: Vec<(f64, FloquetSolution)> = Vec::with_capacity(p.frequencies.len());
+        let mut sols: Option<Vec<(f64, FloquetSolution)>> =
+            touchstone.map(|_| Vec::with_capacity(p.frequencies.len()));
         let mut points = Vec::with_capacity(p.frequencies.len());
         for (f, sol) in p.frequencies.iter().zip(solved) {
             if !sol.residual_rel.is_finite()
@@ -335,11 +336,14 @@ pub fn run(
                 n_propagating: sol.propagating.len(),
                 rows,
             });
-            sols.push((f.hz, sol));
+            if let Some(sols) = &mut sols {
+                sols.push((f.hz, sol));
+            }
             done += 1;
         }
         let touchstone_file = touchstone
-            .map(|base| write_angle_touchstone(base, &provenance, &case, &sols))
+            .zip(sols.as_deref())
+            .map(|(base, sols)| write_angle_touchstone(base, &provenance, &case, sols))
             .transpose()?;
         angles.push(FloquetAngleResult {
             theta_deg: theta,
