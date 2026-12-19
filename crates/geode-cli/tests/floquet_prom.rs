@@ -29,10 +29,12 @@ fn scratch(name: &str, msh_text: String) -> Scratch {
     dir
 }
 
-fn run_driven(dir: &Path, v: &Value) -> Value {
+fn run_driven(dir: &Path, v: &Value, extra: &[&str]) -> Value {
     let s = write_spec_str(dir, "s.json", v);
     let out_path = dir.join("report.json").display().to_string();
-    let out = geode(&["driven", &s, "-o", &out_path]);
+    let mut args = vec!["driven", &s, "-o", &out_path];
+    args.extend_from_slice(extra);
+    let out = geode(&args);
     assert!(
         out.status.success(),
         "{}",
@@ -70,8 +72,10 @@ fn fixed_kt_adaptive_sweep_uses_the_prom_and_matches_the_dense_sweep() {
     let mut adaptive = dense.clone();
     adaptive["sweep"] = json!({"adaptive": {"tolerance": 1e-6, "max_snapshots": 12}});
 
-    let rd = run_driven(&dir, &dense);
-    let ra = run_driven(&dir, &adaptive);
+    let ts = |stem: &str| dir.join(stem).display().to_string();
+    let (ts_dense, ts_adaptive) = (ts("dense.s2p"), ts("adaptive.s2p"));
+    let rd = run_driven(&dir, &dense, &["--touchstone", &ts_dense]);
+    let ra = run_driven(&dir, &adaptive, &["--touchstone", &ts_adaptive]);
     // Dense: no adaptive block. Adaptive: the PROM diagnostics, fewer
     // factorizations than frequencies, and no fallback warning.
     assert!(rd["solver"].get("adaptive").is_none());
@@ -105,6 +109,19 @@ fn fixed_kt_adaptive_sweep_uses_the_prom_and_matches_the_dense_sweep() {
         worst = worst.max(((x.3 - y.3).powi(2) + (x.4 - y.4).powi(2)).sqrt());
     }
     assert!(worst < 1e-5, "PROM vs dense through the CLI: {worst}");
+    for (r, stem) in [(&ra, "adaptive"), (&rd, "dense")] {
+        let f = r["floquet"]["angles"][0]["touchstone_file"]["path"]
+            .as_str()
+            .unwrap();
+        assert!(f.ends_with(&format!("{stem}_kt1.25_0_0.s4p")), "{f}");
+        let text = std::fs::read_to_string(f).unwrap();
+        assert!(text.contains("at fixed k_t = [1.25, 0.0, 0.0]"), "{f}");
+        for name in ["P1_0_0_TE", "P1_0_0_TM", "P2_0_0_TE", "P2_0_0_TM"] {
+            assert!(text.contains(&format!("= {name}")), "{name} in {f}");
+        }
+        assert!(text.contains("[Number of Ports] 4"));
+        assert!(text.contains("[Number of Frequencies] 11"));
+    }
 }
 
 #[test]
@@ -117,7 +134,7 @@ fn fixed_angle_adaptive_sweep_keeps_the_dense_bypass_warning() {
     let mut v = spec(json!({"incidence": {"theta_deg": 30.0}}));
     v["frequencies"] = json!({"unit": "hz", "values": [hz(2.0), hz(2.5)]});
     v["sweep"] = json!({"adaptive": {}});
-    let r = run_driven(&dir, &v);
+    let r = run_driven(&dir, &v, &[]);
     let msgs: Vec<&str> = r["warnings"]
         .as_array()
         .unwrap()
