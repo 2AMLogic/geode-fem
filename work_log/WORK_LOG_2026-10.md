@@ -2,6 +2,75 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-19
+
+- **PR #1209**: Capture: attest a closed motor study across documented reboots
+- **PR #1207**: Motor optimization: execute and audit frozen final refinements
+- **Issue #1203** (closed): Motor optimization: select and refine final representatives and target crossings
+
+### 2026-10-18
+
+- **PR #1206**: Add L0 motor baselines and durable main-study execution
+- **PR #1204**: Motor exp 2 amendment 7: geometry domain, method safeguards, mesh repair, 120-FE budget (#1201, #1197)
+- **PR #1200**: Motor exp 2 pilot: 36 runs, feasibility/budget only (#1198)
+- **PR #1196**: Motor exp 2: optimizer harness (SLSQP / COBYQA / calibrated RBF surrogate) with charged validation (#1195)
+- **PR #1194**: Motor exp 2 prerequisites: h93 validation mode, frozen spaces, acceptance evaluator, cost ledger, θ0 anchor (#1193)
+- **Issue #1202** (closed): Exp 2 amendment 8: paired L0 physical comparators and common-validation diagnostics
+- **Issue #1197** (closed): Exp 2 harness: bind the initial-set gate edge and aborted_request recording in tests (K2/K4 from #1196 review)
+- **Issue #1201** (closed): Exp 2 amendment 7: geometry-domain constraints, method safeguards, mesh repair, 120-FE budget (motor paper)
+- **Issue #1198** (closed): Experiment 2 pilot: 36 runs, feasibility/budget only (motor paper, #1185)
+- **Issue #1195** (closed): Experiment 2 optimizer harness: SLSQP / COBYQA / calibrated surrogate with charged validation (motor paper)
+- **Issue #1193** (closed): Motor exp 2 prerequisites: h93 validation mode, frozen 8 / 8+10 design spaces, acceptance evaluator and cost ledger
+
+### 2026-10-17
+
+- **PR #1190**: Shape adjoint: guard the Arkkio torque against bands that left their annulus (#1183)
+- **PR #1192**: Motor design loop: quality-triggered remesh-and-transfer (#1184)
+- **PR #1191**: Motor exp 3: ICEM reference IGA refinement under Octave resolves the cogging-amplitude gap
+- **PR #1182**: Motor exp 1: validate the optimization target (refinement, coupling, angle grid, withheld currents) at θ0 and Opt120
+- **PR #1180**: M4 prep: ICEM control-point design space (18 rotor + 37 stator) with gradients; Opt120 on a moved mesh
+- **PR #1178**: ICEM design gradients dJ/dθ for all 12 parameters: FD/Taylor validation at both designs (#1177)
+- **PR #1176**: ICEM design parametrization as fixed-topology node motion + optimized-design forward check (#1173)
+- **PR #1175**: M3b: discrete shape adjoint of nonlinear sector torque (mean and ripple) w.r.t. node coordinates
+- **PR #1172**: M2: harmonic-truncated rotor-stator coupling explains the ICEM load-ripple gap (#1170)
+- **PR #1169**: ICEM initial design forward torque reproduction: L0-L3 vs saved reference (#1168)
+- **PR #1167**: Orientation-independent P1 magnetization load; accept clockwise triangles (#1166)
+- **PR #1164**: [motor paper M2] ICEM initial geometry: NURBS export to tagged gmsh 60-degree sector mesh family
+- **Issue #1183** (closed): Shape adjoint: guard both-band Arkkio torque when rotor offsets change the inner gap band
+- **Issue #1184** (closed): Motor: quality-triggered remesh-and-transfer when moved meshes degrade (M4/M5 prerequisite)
+- **Issue #1189** (closed): Motor exp 3: reference IGA refinement to resolve the 12.9% cogging-amplitude gap (Octave + GeoPDEs)
+- **Issue #1181** (closed): Motor exp 1: validate the optimization target — angular/spatial/harmonic refinement at θ0 and Opt120, withheld currents
+- **Issue #1179** (closed): M4 prep: ICEM free-form control-point design space (18 rotor + 37 stator) with gradients; reproduce Opt120 on a moved mesh
+- **Issue #1177** (closed): M3c: ICEM design gradients dJ/dθ for all parameters — FD/Taylor validation at initial and perturbed designs
+- **Issue #1173** (closed): M3a: ICEM design parametrization as fixed-topology node motion + optimized-design forward check
+- **Issue #1174** (closed): M3b: discrete shape adjoint of nonlinear sector torque (mean and ripple) w.r.t. node coordinates
+- **Issue #1170** (closed): M2: harmonic-truncated rotor-stator coupling to explain the ICEM ripple gap
+- **Issue #1168** (closed): [motor paper M2] ICEM initial design forward reproduction: torque waveforms at 0/0.5/1 current vs saved reference, L0-L3 convergence
+- **Issue #1166** (closed): P1 assemble_magnetization_rhs uses signed area: clockwise triangles silently flip the PM load in the nonlinear path
+- **Issue #1162** (closed): [motor paper M2] ICEM reference motor initial geometry: NURBS export → tagged gmsh 60° sector mesh family
+
+### 2026-10-16
+
+- **PR #1165**: [motor paper M2] Antiperiodic sector constraints + conforming sliding band (#1161)
+- **PR #1163**: M27 table in TabulatedBhLaw: integration test + measured diff vs MATLAB pchip (#1160)
+- **PR #1159**: [motor paper M1] Nonlinear B-H scalar magnetostatics: consistent-tangent Newton, Brauer + monotone-table laws
+- **PR #1158**: Establish third-paper motor study and reproducible ICEM reference data
+- **PR #1156**: Paper: conformal-antenna v8, text revision against the v7 reviews
+- **PR #1155**: Draft transmon paper v18 against the v17 Opus and Fable reviews
+- **PR #1154**: Paper: conformal-antenna v7, tuned baselines, scaling and the design-C checks
+- **PR #1153**: Meep harness v2 and the corrected R2.5/R5 matched ladder (#1146)
+- **PR #1152**: Draft transmon paper v17 against the v16 Opus, Fable and Codex reviews
+- **PR #1150**: Antenna: tuned gradient-free baselines and solve-count scaling vs parameter count (#1147)
+- **PR #1151**: Transmon: grounded-box C_Σ bound (T6) and AMR on the final design (T7)
+- **PR #1149**: Antenna design C: port-free eigenmode, efficiency, p = 2 rim refinement and an FD-gradient control (#1148)
+- **Issue #1161** (closed): [motor paper M2] Antiperiodic sector constraints + conforming sliding-band rotation for 2-D nonlinear magnetostatics
+- **Issue #1160** (closed): [motor paper] M27 B-H table in TabulatedBhLaw: integration test + measured difference vs reference MATLAB pchip
+- **Issue #1157** (closed): [motor paper M1] Nonlinear B-H scalar magnetostatics: consistent-tangent Newton, Brauer + monotone-table laws, Ampère saturated-iron oracle
+- **Issue #1146** (closed): Meep: fix the harness metal/gap/port discretization and run a corrected R2.5/R5 matched ladder
+- **Issue #1147** (closed): Antenna: tuned gradient-free baselines (NEWUOA npt, CMA-ES sigma/full) and solve-count scaling vs parameter count
+- **Issue #1145** (closed): Transmon: grounded-box upper bound (T6) and adaptive refinement on the final geometry (T7)
+- **Issue #1148** (closed): Antenna: design C eigenmode/efficiency/p=2 refinement and a finite-difference-gradient control
+
 ### 2026-10-15
 
 - **PR #1144**: Diagnose the Meep/GEODE bent-patch disagreement (#1088)
