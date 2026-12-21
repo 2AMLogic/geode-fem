@@ -728,7 +728,8 @@ pub struct SensitivityParameter {
     pub region: usize,
     /// The parameter's value at which the gradient is taken (`Re ε_r`,
     /// `ε″ = −Im ε_r`, `tan δ`, `ν_r = 1/μ_r` or `μ_r` of the region; a
-    /// shape parameter's value in metres).
+    /// shape parameter's value in metres; `Re ε_aa` for one diagonal
+    /// component, see [`SensitivityParameter::axis`]).
     pub value: f64,
     /// Shape parameters (issue #883): the motion (`region` is then
     /// `usize::MAX` and `physical_group` the moving groups, comma-joined).
@@ -741,6 +742,27 @@ pub struct SensitivityParameter {
     /// group's `dispersion` model (`value` is its value in the model's own
     /// unit).
     pub dispersion: Option<DispersionParameterDef>,
+    /// One diagonal component `ε_aa` of an `eps_r_diag` group (issue #1259;
+    /// `0`, `1`, `2` for `xx`, `yy`, `zz`): a spec `kind = "eps_r"`
+    /// parameter on such a group resolves to three of these, in that
+    /// order, each the derivative with respect to `Re ε_aa`. `None` for
+    /// every other parameter (a scalar group's `eps_r` moves all three
+    /// components together).
+    pub axis: Option<usize>,
+}
+
+/// The `eps_r_diag` component names, indexed by
+/// [`SensitivityParameter::axis`].
+pub const DIAG_AXES: [&str; 3] = ["xx", "yy", "zz"];
+
+impl SensitivityParameter {
+    /// The report / library name of one diagonal component,
+    /// `<group>.eps_r_xx` / `_yy` / `_zz` (`None` unless
+    /// [`SensitivityParameter::axis`] is set).
+    pub fn axis_name(&self) -> Option<String> {
+        self.axis
+            .map(|a| format!("{}.eps_r_{}", self.physical_group, DIAG_AXES[a]))
+    }
 }
 
 /// A resolved `kind = "dispersion"` sensitivity parameter (issue #1259).
@@ -1062,6 +1084,23 @@ impl Problem {
                     .unwrap_or([self.mu_r[t]; 3])
             })
             .collect()
+    }
+
+    /// Per-tet diagonal `ε_r` for [`DrivenMaterials::DiagTensor`] — the
+    /// operator of an anisotropic spec with `ν = I` and no UPML, which is
+    /// what the N-port sensitivity differentiates (issue #1259): each
+    /// `eps_r_diag` tet's tensor, and `eps[t]` on all three axes elsewhere
+    /// (`eps` is the per-tet `ε_r` at the frequency, [`Problem::eps_at`]).
+    /// `None` when no material has `eps_r_diag` (the scalar operator).
+    ///
+    /// [`DrivenMaterials::DiagTensor`]: geode_core::driven::solve::DrivenMaterials::DiagTensor
+    pub fn eps_diagonal(&self, eps: &[c64]) -> Option<Vec<[c64; 3]>> {
+        (!self.eps_diag.is_empty()).then(|| {
+            eps.iter()
+                .enumerate()
+                .map(|(t, &e)| self.eps_diag.get(t).copied().flatten().unwrap_or([e; 3]))
+                .collect()
+        })
     }
 
     /// Whether the driven operator's materials depend on frequency —
@@ -1870,78 +1909,17 @@ fn load_axisymmetric_problem(
     })?;
 
     // Resolve every named physical group (dim 2 = material regions,
-    // dim 1 = boundary curves), collecting all misses in one error.
-    let mut missing: Vec<String> = Vec::new();
-    let mut resolve = |dim: i32, name: &str, role: &str| -> Option<i32> {
-        let tag = tagged_tri.physical_group_tag(dim, name);
-        if tag.is_none() {
-            missing.push(format!("`{name}` (dim {dim}, {role})"));
-        }
-        tag
-    };
-    let material_tags: Vec<Option<i32>> = spec
-        .materials
-        .iter()
-        .map(|m| resolve(2, &m.physical_group, "material"))
-        .collect();
-    let (cap_terminal_tags, cap_ground_tags): (Vec<Option<i32>>, Vec<Option<i32>>) =
-        match &spec.capacitance {
-            Some(c) => (
-                c.terminals
-                    .iter()
-                    .map(|n| resolve(1, n, "capacitance terminal"))
-                    .collect(),
-                c.ground
-                    .iter()
-                    .map(|n| resolve(1, n, "capacitance ground"))
-                    .collect(),
-            ),
-            None => (Vec::new(), Vec::new()),
-        };
-    let (eqs_terminal_tags, eqs_floating_tags, eqs_sample_tags) = match &spec.eqs {
-        Some(e) => (
-            e.terminals
-                .iter()
-                .map(|t| resolve(1, &t.name, "eqs terminal"))
-                .collect::<Vec<Option<i32>>>(),
-            e.floating
-                .iter()
-                .map(|n| resolve(1, n, "eqs floating conductor"))
-                .collect::<Vec<Option<i32>>>(),
-            e.transient
-                .iter()
-                .filter_map(|t| t.pulse_train.as_ref())
-                .flat_map(|p| &p.samples)
-                .map(|n| resolve(1, n, "eqs sample"))
-                .collect::<Vec<Option<i32>>>(),
-        ),
-        None => (Vec::new(), Vec::new(), Vec::new()),
-    };
-    let conduction_tags = spec
-        .conduction
-        .iter()
-        .flat_map(|c| &c.terminals)
-        .map(|name| resolve(1, name, "conduction terminal"))
-        .collect();
-    if !missing.is_empty() {
-        let available = tagged_tri
-            .physical_groups
-            .iter()
-            .map(|((dim, _), name)| format!("`{name}` (dim {dim})"))
-            .collect();
-        return Err(CliError::UnresolvedGroups { missing, available });
-    }
-    let resolved = |tags: Vec<Option<i32>>| -> Vec<i32> {
-        tags.into_iter()
-            .map(|t| t.expect("every unresolved group was collected into `missing` above"))
-            .collect()
-    };
-    let material_tags = resolved(material_tags);
-    let cap_terminal_tags = resolved(cap_terminal_tags);
-    let cap_ground_tags = resolved(cap_ground_tags);
-    let eqs_terminal_tags = resolved(eqs_terminal_tags);
-    let eqs_floating_tags = resolved(eqs_floating_tags);
-    let eqs_sample_tags = resolved(eqs_sample_tags);
+    // dim 1 = boundary curves) through the scalar traversal the 3-D loader
+    // shares, collecting all misses in one error.
+    let ScalarGroupTags {
+        material: material_tags,
+        capacitance_terminal: cap_terminal_tags,
+        capacitance_ground: cap_ground_tags,
+        conduction_terminal: conduction_tags,
+        eqs_terminal: eqs_terminal_tags,
+        eqs_floating: eqs_floating_tags,
+        eqs_sample: eqs_sample_tags,
+    } = resolve_axisymmetric_group_tags(&spec, &tagged_tri)?;
 
     // Resolve per-triangle materials (dim-2 physical groups; unlisted default to vacuum).
     let mut eps_by_tag: BTreeMap<i32, c64> = BTreeMap::new();
@@ -2082,12 +2060,7 @@ fn load_axisymmetric_problem(
                 .iter()
                 .map(|tag| sigma_by_tag.get(tag).copied().unwrap_or(0.0))
                 .collect();
-            Some(resolve_conduction(
-                c,
-                &resolved(conduction_tags),
-                sigma,
-                &boundary,
-            )?)
+            Some(resolve_conduction(c, &conduction_tags, sigma, &boundary)?)
         }
         None => None,
     };

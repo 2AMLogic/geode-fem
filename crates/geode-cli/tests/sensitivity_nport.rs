@@ -30,7 +30,7 @@ mod slab_guide;
 
 use msh::write_msh_volumes as write_msh;
 use scratch_support::{Scratch, ScratchFile};
-use slab_guide::{A, B_DIM, write_slab_guide};
+use slab_guide::{A, B_DIM, LEN, write_slab_guide};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -992,12 +992,14 @@ fn unsupported_n_port_combinations_are_rejected_naming_the_gap() {
             &["dispersion", "sensitivity", "wave_ports", "#1259"],
         ),
         (
-            "anisotropic",
+            // An `eps_r_diag` group takes `eps_r` only (issue #1259): the
+            // slab's `eps_r_imag` is the first kind refused.
+            "anisotropic-loss-kind",
             Box::new(|v| {
                 v["materials"] = json!([{"physical_group": "slab",
                         "eps_r_diag": {"xx": [2, 0], "yy": [2, 0], "zz": [3, 0]}}]);
             }),
-            &["anisotropic"],
+            &["`slab` (eps_r_imag)", "eps_r_diag", "slab.eps_r_xx"],
         ),
         (
             "entry-range",
@@ -1446,4 +1448,353 @@ fn dispersion_kind_on_a_constant_group_is_rejected() {
     });
     let msg = check_err(&spec);
     assert!(msg.contains("no `materials[].dispersion` model"), "{msg}");
+}
+
+// ---------------------------------------------------------------------------
+// Anisotropic diagonal `materials[].eps_r_diag` (Epic #841 Phase 2a, #1259)
+// ---------------------------------------------------------------------------
+
+/// The block's `eps_r_diag` `[xx, yy, zz]`: three unequal components, lossy
+/// on two axes.
+const BLOCK_DIAG: [[f64; 2]; 3] = [[2.0, -0.04], [2.6, 0.0], [3.4, -0.02]];
+
+fn diag_json(d: [[f64; 2]; 3]) -> Value {
+    json!({"xx": d[0], "yy": d[1], "zz": d[2]})
+}
+
+/// A slab-guide spec whose `slab` group is cut down to the corner block
+/// `x < A/2`, `y < B_DIM/2` of the middle third. A full-cross-section slab
+/// under the `ŷ`-polarized sheets carries `E_y` alone, so its `ε_xx` and
+/// `ε_zz` gradients would vanish and an FD check of them would pass
+/// whatever the code did; the block's side faces scatter the field into
+/// all three components.
+fn block_spec(name: &str, ports: Ports, edit: impl FnOnce(&mut Value)) -> ScratchFile {
+    slab_spec(name, ports, |v| {
+        let g = geode_core::driven::ports::extruded_rect_waveguide_mesh(8, 4, 6, A, B_DIM, LEN);
+        let (mut block, mut air) = (Vec::new(), Vec::new());
+        for t in &g.mesh.tets {
+            let c = |k: usize| t.iter().map(|&n| g.mesh.nodes[n as usize][k]).sum::<f64>() / 4.0;
+            if c(2) > 0.4 && c(2) < 0.8 && c(0) < A / 2.0 && c(1) < B_DIM / 2.0 {
+                block.push(*t);
+            } else {
+                air.push(*t);
+            }
+        }
+        let msh = write_msh(
+            &g.mesh.nodes,
+            &[(1, "guide", &air), (2, "slab", &block)],
+            &[
+                (11, "port_in", &g.port1_faces),
+                (12, "port_out", &g.port2_faces),
+                (13, "walls", &g.sidewall_faces),
+            ],
+        );
+        std::fs::write(v["mesh"]["path"].as_str().unwrap(), msh).unwrap();
+        edit(v);
+    })
+}
+
+/// The gradients of parameter `k`, in entry order.
+fn gradients_of(s: &Value, k: usize) -> Vec<f64> {
+    s["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["parameter"] == k)
+        .map(|e| f64_at(&e["gradient"]))
+        .collect()
+}
+
+/// One `kind = "eps_r"` parameter on an `eps_r_diag` group is three columns,
+/// `<group>.eps_r_xx` / `_yy` / `_zz` in that order, each `∂/∂Re ε_aa` at
+/// `Re ε_aa` (operator ruling on #1259) — checked twice: by the binary's
+/// own `--check-gradient` (the shipped forward with the one component
+/// moved), and here against the shipped forward of the spec with the named
+/// `eps_r_diag` component edited, which pins each column's name to the spec
+/// component it differentiates. A scalar group's `eps_r` in the same spec
+/// stays one FD-checked column.
+#[test]
+fn anisotropic_group_eps_r_is_three_fd_checked_component_columns() {
+    let materials =
+        |d: [[f64; 2]; 3]| json!([{"physical_group": "slab", "eps_r_diag": diag_json(d)}]);
+    let spec = block_spec("diag", Ports::Lumped, |v| {
+        v["materials"] = materials(BLOCK_DIAG);
+        v["sensitivity"]["parameters"] = json!([
+            {"kind": "eps_r", "physical_group": "slab"},
+            {"kind": "eps_r", "physical_group": "guide"}
+        ]);
+    });
+    let r = ok(
+        &geode(&["driven", spec.to_str().unwrap(), "--check-gradient"]),
+        "geode driven --check-gradient (anisotropic)",
+    );
+    let s = assert_fd_agreement(&r, "anisotropic lumped block guide");
+    let params = s["parameters"].as_array().unwrap();
+    assert_eq!(params.len(), 4, "three components + the guide: {params:?}");
+    for (a, axis) in ["xx", "yy", "zz"].into_iter().enumerate() {
+        assert_eq!(params[a]["physical_group"], "slab");
+        assert_eq!(params[a]["kind"], "eps_r");
+        assert_eq!(params[a]["name"], format!("slab.eps_r_{axis}"));
+        assert_eq!(f64_at(&params[a]["value"]), BLOCK_DIAG[a][0]);
+        assert_eq!(params[a]["unit"], "1");
+    }
+    assert_eq!(params[3]["physical_group"], "guide");
+    assert_eq!(params[3]["kind"], "eps_r");
+    assert!(
+        params[3].get("name").is_none(),
+        "a scalar group: {params:?}"
+    );
+    assert_eq!(f64_at(&params[3]["value"]), 1.0);
+    assert_eq!(s["entries"].as_array().unwrap().len(), 4 * 6 * 2);
+    // Every column is live, and the three components are three different
+    // columns (not one column reported three times).
+    let cols: Vec<Vec<f64>> = (0..4).map(|k| gradients_of(&s, k)).collect();
+    for (k, col) in cols.iter().enumerate() {
+        let max = col.iter().map(|g| g.abs()).fold(0.0, f64::max);
+        eprintln!("ANISOTROPIC | parameter {k} | max |gradient| = {max:.3e}");
+        assert!(max > 1e-3, "parameter {k} is dead: max |gradient| {max:e}");
+    }
+    for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+        let diff = cols[a]
+            .iter()
+            .zip(&cols[b])
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0, f64::max);
+        assert!(diff > 1e-3, "components {a} and {b} coincide: {diff:e}");
+    }
+
+    // Each named column against a central difference of the shipped forward
+    // with that `eps_r_diag` component of the *spec* moved: `real(S[0,0])`
+    // (observable 3) at both frequencies.
+    let forward = |name: &str, d: [[f64; 2]; 3]| -> Vec<f64> {
+        let spec = block_spec(name, Ports::Lumped, |v| {
+            v["materials"] = materials(d);
+            v.as_object_mut().unwrap().remove("sensitivity");
+        });
+        let r = ok(&geode(&["driven", spec.to_str().unwrap()]), name);
+        r["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| f64_at(&row["s"][0][0][0]))
+            .collect()
+    };
+    for (a, axis) in ["xx", "yy", "zz"].into_iter().enumerate() {
+        let h = 1e-4 * BLOCK_DIAG[a][0];
+        let moved = |sign: f64| {
+            let mut d = BLOCK_DIAG;
+            d[a][0] += sign * h;
+            forward(&format!("diag-fd-{axis}"), d)
+        };
+        let (plus, minus) = (moved(1.0), moved(-1.0));
+        for e in s["entries"].as_array().unwrap() {
+            if e["parameter"] != a || e["observable"] != 3 {
+                continue;
+            }
+            let fi = e["index"][0].as_u64().unwrap() as usize;
+            let (g, fd) = (f64_at(&e["gradient"]), (plus[fi] - minus[fi]) / (2.0 * h));
+            eprintln!(
+                "ANISOTROPIC | slab.eps_r_{axis} f{fi} | adjoint {g:.9e} vs spec FD {fd:.9e}"
+            );
+            assert!(
+                (g - fd).abs() <= 1e-5 * g.abs().max(1e-3),
+                "slab.eps_r_{axis} at frequency {fi}: adjoint {g:e} vs spec FD {fd:e}"
+            );
+        }
+    }
+}
+
+/// The same three columns between two TE₁₀ **wave** ports: the block is
+/// not a port fill (the isotropic guide fills both ports and is not a
+/// design region, so no port medium is bound to a design region), and the
+/// gradient still agrees with the shipped wave-port forward with the one
+/// component moved.
+#[test]
+fn anisotropic_block_between_wave_ports_check_gradient_agrees() {
+    let spec = block_spec("diag-wave", Ports::Wave, |v| {
+        v["materials"] = json!([{"physical_group": "slab", "eps_r_diag": diag_json(BLOCK_DIAG)}]);
+        v["sensitivity"]["parameters"] = json!([{"kind": "eps_r", "physical_group": "slab"}]);
+    });
+    let r = ok(
+        &geode(&["driven", spec.to_str().unwrap(), "--check-gradient"]),
+        "geode driven --check-gradient (anisotropic, wave ports)",
+    );
+    let s = assert_fd_agreement(&r, "anisotropic wave block guide");
+    let params = s["parameters"].as_array().unwrap();
+    assert_eq!(params.len(), 3, "{params:?}");
+    for (a, axis) in ["xx", "yy", "zz"].into_iter().enumerate() {
+        assert_eq!(params[a]["name"], format!("slab.eps_r_{axis}"));
+        assert_eq!(f64_at(&params[a]["value"]), BLOCK_DIAG[a][0]);
+        let max = gradients_of(&s, a)
+            .iter()
+            .map(|g| g.abs())
+            .fold(0.0, f64::max);
+        eprintln!("ANISOTROPIC WAVE | slab.eps_r_{axis} | max |gradient| = {max:.3e}");
+        assert!(max > 1e-3, "slab.eps_r_{axis} is dead: {max:e}");
+    }
+}
+
+/// A legacy-shaped spec — exactly one lumped port, an `eps_r` parameter,
+/// no `observables` / `frequencies` — takes the N-port path when a material
+/// has `eps_r_diag`: the one-port `|S11|²` adjoint differentiates the
+/// scalar operator and has no component columns.
+#[test]
+fn legacy_shaped_anisotropic_spec_takes_the_n_port_path() {
+    let spec = block_spec("diag-one-port", Ports::Lumped, |v| {
+        v["materials"] = json!([{"physical_group": "slab", "eps_r_diag": diag_json(BLOCK_DIAG)}]);
+        let sheet = v["ports"][0].clone();
+        v["ports"] = json!([sheet]);
+        v["sensitivity"] = json!({"parameters": [{"kind": "eps_r", "physical_group": "slab"}]});
+    });
+    let r = ok(
+        &geode(&["driven", spec.to_str().unwrap(), "--check-gradient"]),
+        "geode driven --check-gradient (anisotropic, one port)",
+    );
+    // `assert_fd_agreement` pins `observable = "driven_observables"` and
+    // `method = "adjoint_s_matrix"` (the legacy report is `s11_mag_sq`).
+    let s = assert_fd_agreement(&r, "anisotropic one-port block guide");
+    let names: Vec<&str> = s["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["slab.eps_r_xx", "slab.eps_r_yy", "slab.eps_r_zz"]);
+}
+
+/// Three equal components are the isotropic point: the three columns sum
+/// to the `eps_r` gradient of the same spec written with a scalar `eps_r`
+/// (`∂/∂ε = Σ_a ∂/∂ε_aa`), on two different forwards (tensor and scalar).
+#[test]
+fn three_equal_components_sum_to_the_scalar_eps_r_gradient() {
+    let run = |name: &str, material: Value| -> Value {
+        let spec = block_spec(name, Ports::Lumped, |v| {
+            v["materials"] = json!([material]);
+            v["sensitivity"]["parameters"] = json!([{"kind": "eps_r", "physical_group": "slab"}]);
+        });
+        ok(&geode(&["driven", spec.to_str().unwrap()]), name)["sensitivities"].clone()
+    };
+    let scalar = run(
+        "diag-scalar",
+        json!({"physical_group": "slab", "eps_r": SLAB_EPS}),
+    );
+    let diag = run(
+        "diag-equal",
+        json!({"physical_group": "slab", "eps_r_diag": diag_json([SLAB_EPS; 3])}),
+    );
+    assert_eq!(scalar["parameters"].as_array().unwrap().len(), 1);
+    assert_eq!(diag["parameters"].as_array().unwrap().len(), 3);
+    let want = gradients_of(&scalar, 0);
+    let cols: Vec<Vec<f64>> = (0..3).map(|a| gradients_of(&diag, a)).collect();
+    assert_eq!(want.len(), 6 * 2);
+    let mut worst = 0.0_f64;
+    for (i, &g) in want.iter().enumerate() {
+        let sum: f64 = cols.iter().map(|c| c[i]).sum();
+        let rel = (sum - g).abs() / g.abs().max(1e-3);
+        worst = worst.max(rel);
+        assert!(
+            rel <= 1e-9,
+            "entry {i}: Σ components {sum:e} vs eps_r {g:e}"
+        );
+    }
+    eprintln!("ANISOTROPIC | Σ(xx, yy, zz) vs scalar eps_r | worst rel {worst:.2e}");
+    assert!(
+        want.iter().any(|g| g.abs() > 1e-3),
+        "a dead gradient: {want:?}"
+    );
+}
+
+/// What the anisotropic path does not differentiate is `invalid_spec`
+/// naming the gap, before any solve: `mu_r_diag` (no core `μ` columns yet)
+/// and every material kind but `eps_r` on an `eps_r_diag` group.
+#[test]
+fn anisotropic_sensitivity_gaps_are_rejected_naming_the_gap() {
+    let diag = json!([{"physical_group": "slab", "eps_r_diag": diag_json(BLOCK_DIAG)}]);
+    let on_slab = |kind: &str| json!([{"kind": kind, "physical_group": "slab"}]);
+    let cases: Vec<(&str, Value, Value, &[&str])> = vec![
+        (
+            "mu-diag",
+            json!([{"physical_group": "slab", "mu_r_diag": {"xx": 1.0, "yy": 2.0, "zz": 3.0}}]),
+            json!([{"kind": "eps_r", "physical_group": "guide"}]),
+            &["`mu_r_diag`", "materials[slab]", "mu_xx", "#1259"],
+        ),
+        (
+            "tan-delta",
+            diag.clone(),
+            on_slab("tan_delta"),
+            &[
+                "`slab` (tan_delta)",
+                "eps_r_diag",
+                "`slab.eps_r_xx`, `slab.eps_r_yy`, `slab.eps_r_zz`",
+            ],
+        ),
+        (
+            "eps-r-imag",
+            diag.clone(),
+            on_slab("eps_r_imag"),
+            &["`slab` (eps_r_imag)", "eps_r_diag"],
+        ),
+        (
+            "sigma",
+            diag.clone(),
+            on_slab("sigma"),
+            &["`slab` (sigma)", "eps_r_diag"],
+        ),
+        (
+            "dispersion",
+            diag,
+            json!([{"kind": "dispersion", "physical_group": "slab",
+                    "model_parameter": "eps_inf"}]),
+            &["`slab` (dispersion)", "eps_r_diag"],
+        ),
+    ];
+    for (name, materials, params, needles) in cases {
+        let spec = block_spec(&format!("diag-reject-{name}"), Ports::Lumped, |v| {
+            v["materials"] = materials;
+            v["sensitivity"]["parameters"] = params;
+        });
+        let msg = check_err(&spec);
+        for n in needles {
+            assert!(msg.contains(n), "{name}: {msg}");
+        }
+        eprintln!("REJECT | {name} | {msg}");
+    }
+}
+
+/// The library's port-fill fences on an anisotropic forward surface as
+/// typed `invalid_spec` errors, not as a number: a wave port bound to a
+/// design region of an `eps_r_diag` spec (the bound port medium is a scalar
+/// `ε`), and a diagonal component of the region that fills a port.
+#[test]
+fn anisotropic_port_fill_fences_are_typed_invalid_spec_errors() {
+    // The guide fills both ports and is a design region; the block is
+    // anisotropic.
+    let bound = block_spec("diag-bound-port", Ports::Wave, |v| {
+        v["materials"] = json!([{"physical_group": "slab", "eps_r_diag": diag_json(BLOCK_DIAG)}]);
+        v["sensitivity"]["parameters"] = json!([
+            {"kind": "eps_r", "physical_group": "slab"},
+            {"kind": "eps_r", "physical_group": "guide"}
+        ]);
+    });
+    let msg = sensitivity_error_of(&geode(&["driven", bound.to_str().unwrap()]), "invalid_spec");
+    assert!(
+        msg.contains("bound wave port 0") && msg.contains("DiagTensor") && msg.contains("Phase 2a"),
+        "{msg}"
+    );
+    eprintln!("FENCE | {msg}");
+    // The port-filling guide itself is anisotropic (equal in-plane
+    // components, as a geometric port needs) and differentiated.
+    let fill = block_spec("diag-port-fill", Ports::Wave, |v| {
+        v["materials"] = json!([{"physical_group": "guide",
+            "eps_r_diag": diag_json([[1.2, 0.0], [1.2, 0.0], [1.5, 0.0]])}]);
+        v["sensitivity"]["parameters"] = json!([{"kind": "eps_r", "physical_group": "guide"}]);
+    });
+    let msg = sensitivity_error_of(&geode(&["driven", fill.to_str().unwrap()]), "invalid_spec");
+    assert!(
+        msg.contains("diagonal-component direction `guide.eps_r_xx`")
+            && msg.contains("wave port 0")
+            && msg.contains("Phase 2a"),
+        "{msg}"
+    );
+    eprintln!("FENCE | {msg}");
 }

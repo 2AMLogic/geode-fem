@@ -586,7 +586,8 @@ pub(super) fn check_hybrid_port_rim(
 /// `ε`, with a — scalar — `dispersion` model), and only for analyses with
 /// that constitutive term. Per-analysis value rules (`Re ε > 0` for
 /// eigen, real `ε` for capacitance) live with the analysis validators;
-/// `sensitivity` rejects anisotropic materials ([`validate_sensitivity`]).
+/// `sensitivity` takes `eps_r_diag` on a driven spec only and rejects
+/// `mu_r_diag` ([`validate_sensitivity`], issue #1259).
 pub(super) fn validate_diagonal_material(
     m: &crate::spec::MaterialSpec,
     analysis: Analysis,

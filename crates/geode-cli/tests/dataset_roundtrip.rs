@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use scratch_support::Scratch;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn manifest() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -319,6 +319,10 @@ fn driven_sample_matches_report() {
     assert_eq!(report["sensitivities"]["observable"], "s11_mag_sq");
     let (attrs, st) = read_store(&ds);
     assert_common("driven", &report, &attrs, &st);
+    assert_eq!(
+        st["params/bounds"].f64s(),
+        [f64::MIN_POSITIVE, f64::INFINITY].repeat(2)
+    );
 
     let rows = report["results"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
@@ -337,6 +341,68 @@ fn driven_sample_matches_report() {
         let row = st["grad/entry_sample"].u32s()[i] as usize;
         let want = s[2 * row].powi(2) + s[2 * row + 1].powi(2);
         assert!((v - want).abs() <= 1e-12 * want.max(1e-300), "entry {i}");
+    }
+}
+
+/// Zero and negative real diagonal components are valid driven parameters.
+#[test]
+fn driven_diagonal_permittivity_bounds_and_fd() {
+    let mut spec = json_file(&example("driven/adaptive_mesh_s_param.json"));
+    spec.as_object_mut().unwrap().remove("adaptive_mesh");
+    let mesh = example("driven").join(spec["mesh"]["path"].as_str().unwrap());
+    spec["mesh"]["path"] = mesh.canonicalize().unwrap().to_str().unwrap().into();
+    spec["frequencies"]["values"] = json!([2.5]);
+    spec["sensitivity"] = json!({
+        "parameters": [{"kind": "eps_r", "physical_group": "guide"}],
+        "observables": [{"quantity": "s", "entry": [0, 0], "form": "real"}],
+        "fd_check": {}
+    });
+
+    for yy in [0.0, -0.5, 1e-12, -1e-12, 1e-320] {
+        let tmp = Scratch::new("geode-dataset-", "diagonal");
+        spec["materials"] = json!([{
+            "physical_group": "guide",
+            "eps_r_diag": {"xx": [2.0, -0.04], "yy": [yy, -0.2], "zz": [3.4, -0.02]}
+        }]);
+        let spec_path = tmp.join("spec.json");
+        std::fs::write(&spec_path, serde_json::to_vec(&spec).unwrap()).unwrap();
+        let ds = tmp.join("sample");
+        let report = run_ok("driven", &spec_path, &ds, &tmp.join("r.json"));
+        let (attrs, st) = read_store(&ds);
+        let sens = &report["sensitivities"];
+        assert_eq!(attrs["parameters"], sens["parameters"]);
+        assert_eq!(sens["parameters"][1]["name"], "guide.eps_r_yy");
+        assert_eq!(st["params/values"].f64s(), [2.0, yy, 3.4]);
+        assert_eq!(st["params/bounds"].shape, [3, 2]);
+        assert_eq!(
+            st["params/bounds"].f64s(),
+            [f64::NEG_INFINITY, f64::INFINITY].repeat(3)
+        );
+        let entry = sens["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["parameter"] == 1)
+            .unwrap();
+        assert!(f(&entry["gradient"]).abs() > 1e-3);
+        // Perturb the input spec independently of the sensitivity implementation.
+        let mut forward = spec.clone();
+        forward.as_object_mut().unwrap().remove("sensitivity");
+        let h = 2e-4;
+        let [minus, plus] = [-h, h].map(|delta| {
+            forward["materials"][0]["eps_r_diag"]["yy"][0] = json!(yy + delta);
+            std::fs::write(&spec_path, serde_json::to_vec(&forward).unwrap()).unwrap();
+            let out = geode(&["driven", spec_path.to_str().unwrap()]);
+            let report = cli_support::ok(&out, "perturbed driven solve");
+            f(&report["results"][0]["s"][0][0][0])
+        });
+        let expected = (plus - minus) / (2.0 * h);
+        let reported = f(&entry["fd_gradient"]);
+        assert!(
+            (reported - expected).abs() < 1e-6 * expected.abs(),
+            "yy={yy}: reported FD {reported}, independent FD {expected}"
+        );
+        assert!(f(&entry["fd_rel_error"]) <= f(&sens["fd_check"]["tolerance"]));
     }
 }
 
