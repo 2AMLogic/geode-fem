@@ -364,13 +364,16 @@ pub struct WavePortSummary {
     pub medium: Option<WavePortMediumSummary>,
     /// Estimated lowest **TM** cutoff wavenumber of the empty
     /// cross-section (rad per mesh length unit; issue #808; additive in
-    /// v1): the port-face P1 value Richardson-extrapolated over two uniform
+    /// v1): the port-face value at the spec's element order (P1 at order 1,
+    /// P2 at order 2, issue #2007) Richardson-extrapolated over two uniform
     /// face refinements. Wave ports carry TE modes only, so every sweep
-    /// frequency must stay below [`Self::tm_limit_hz`] (`geode check` /
-    /// `driven` reject it otherwise). `null` when the face has no free
-    /// `E_z` node (no TM mode on the port mesh).
+    /// frequency should stay below [`Self::tm_limit_hz`] (`geode check` /
+    /// `driven` reject it otherwise at order 1; at order 2 it is a
+    /// `tm_guard` warning in `warnings[]`). `null` when the face has no
+    /// free `E_z` node (no TM mode on the port mesh).
     pub tm_k_c: Option<f64>,
-    /// The port-face P1 TM cutoff before extrapolation (issue #808;
+    /// The port-face TM cutoff before extrapolation, at the spec's element
+    /// order (P1 at order 1, P2 at order 2, issue #2007; issue #808;
     /// additive in v1): a Rayleigh-Ritz upper bound, **not** a safe limit.
     /// `null` with [`Self::tm_k_c`].
     pub tm_k_c_face: Option<f64>,
@@ -382,8 +385,9 @@ pub struct WavePortSummary {
     /// `≈ 0.0205·(tm_k_c·h_n)²` with `h_n` = [`Self::tm_axial_spacing`]
     /// (numerical dispersion along the guide; issue #824; measured on
     /// uniform, graded and stepped-layer guides, structured and Gmsh, up
-    /// to `tm_k_c·h_n` = 3.42). `null` with
-    /// [`Self::tm_k_c`].
+    /// to `tm_k_c·h_n` = 3.42). At `element_order = 2` the same law with
+    /// the P2 face value is the level above which the guard warns instead
+    /// (issue #2007). `null` with [`Self::tm_k_c`].
     pub tm_limit_hz: Option<f64>,
     /// Axial mesh spacing `h_n` of the guide feeding the port (mesh units;
     /// issue #824; additive in v1): the largest extent along the port
@@ -399,14 +403,19 @@ pub struct WavePortSummary {
     /// wavelength) and wider on a coarser axial mesh. `null` with
     /// [`Self::tm_k_c`].
     pub tm_margin: Option<f64>,
-    /// Coarse-axial-mesh warnings (issues #824, #845; additive in v1;
-    /// omitted when there is none), one per line: the top sweep frequency
-    /// spans more than `k·h_n ≈ 1.41` per axial cell in the guide near the
-    /// port, so the guard widened its margin; or a coarser section of the
-    /// guide beyond the guard's window can carry a TM mode below the top
-    /// sweep frequency whose evanescent leak reaches the port at more than
-    /// 1 %. The text says how far to refine the guide, and where (not only
-    /// at the face). Each line is also printed on stderr as `warning: …`.
+    /// The TE-only guard's notes (issues #824, #845; additive in v1; omitted
+    /// when there is none), one per line. At order 1, coarse-axial-mesh
+    /// warnings: the top sweep frequency spans more than `k·h_n ≈ 1.41` per
+    /// axial cell in the guide near the port, so the guard widened its
+    /// margin; or a coarser section of the guide beyond the guard's window
+    /// can carry a TM mode below the top sweep frequency whose evanescent
+    /// leak reaches the port at more than 1 %. The text says how far to
+    /// refine the guide, and where (not only at the face). At
+    /// `element_order = 2` (issue #2007) the guard is warn-only, and these
+    /// are its notes: a sweep frequency at or above [`Self::tm_limit_hz`],
+    /// and the library's p=2 resolution note. Each line is also printed on
+    /// stderr as `warning: …`; at order 2 each is also a `tm_guard` entry
+    /// of the report's `warnings[]`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tm_warning: Option<String>,
     /// Echo of `wave_ports[].reference_ohm` (issue #775; additive in v1;
@@ -694,7 +703,13 @@ pub struct WarningResult {
     /// `sensitivity.frequencies` named: the gradients solve full-order at
     /// every swept frequency) and `"sensitivity_forward_parity"` (N-port
     /// path: the ROM-vs-full-order delta reported as
-    /// `sensitivities.forward_parity`).
+    /// `sensitivities.forward_parity`). At `element_order = 2` on a
+    /// wave-port spec (issue #2007): `"tm_guard"` (the TE-only guard is
+    /// warn-only there: a sweep frequency at or above a geometric port's
+    /// TM limit, and the library's p=2 resolution note; `wave_port` is the
+    /// port) and, from `check`, `"hybrid_preview_p1"` (the hybrid
+    /// port-face preview is the order-1 face pencil; `wave_port` is the
+    /// hybrid port).
     pub kind: &'static str,
     /// Wave-port index (spec order), if the warning is about one port.
     pub wave_port: Option<usize>,

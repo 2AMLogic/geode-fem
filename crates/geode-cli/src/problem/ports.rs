@@ -10,6 +10,8 @@ pub(super) struct PortMaterials<'a> {
     pub(super) eps_diag: &'a [Option<[c64; 3]>],
     pub(super) mu_diag: &'a [Option<[f64; 3]>],
     pub(super) mu_r: &'a [f64],
+    /// Natural-unit σ per tet; empty when no region conducts.
+    pub(super) sigma_tet: &'a [f64],
     pub(super) dispersion: &'a [DispersiveRegion],
     pub(super) frequencies: &'a [Frequency],
     pub(super) upml: &'a [UpmlRegion],
@@ -546,12 +548,23 @@ impl PortMaterials<'_> {
     /// the regime of the measured misses rather than predicting one.
     /// The operator ruled for a warning, not a rejection: tightening the
     /// margin would block meshes that solve today.
+    ///
+    /// **Order 2 (issue #2007; the #905 / #958 ruling).** At
+    /// `element_order = 2` the guard and its notes are **warn-only**,
+    /// never an error: a sweep at or above the TM limit runs, and the note
+    /// in `warnings[]` says what carries the error and how to leave the
+    /// regime. The face value is then the P2 one
+    /// ([`PortFaceProjection::tm_cutoff_estimate_at_order`]), under the
+    /// same margin law (`tm_guard_margin`, issue #905), and the p=1 axial
+    /// notes give way to [`TmCutoffEstimate::p2_resolution_warning`]. The
+    /// rim rule above is unchanged.
     pub(super) fn check_te_port_guard(
         &self,
         surf: &Surface,
         projection: &PortFaceProjection,
         fill: &PortFill,
         conductor_edges: &std::collections::HashSet<[u32; 2]>,
+        order: ElementOrder,
     ) -> Result<(TmCutoffEstimate, Option<String>), CliError> {
         let name = &surf.name;
         let pointer = "wave ports carry TE modes only, solved with a PEC rim (TM / hybrid port \
@@ -625,12 +638,17 @@ impl PortMaterials<'_> {
                 node(open[0][1]),
             )));
         }
-        let face_est = projection.tm_cutoff_estimate(None).map_err(|e| {
-            invalid(format!(
-                "wave port `{name}`: the TM cutoff of its cross-section could not be \
-                 computed: {e}"
-            ))
-        })?;
+        // The face value at the solve's order: P1 at order 1 (bit for bit
+        // the pre-#884 estimate), the P2 Lagrange Laplacian at order 2.
+        let p2 = order == ElementOrder::P2;
+        let face_est = projection
+            .tm_cutoff_estimate_at_order(None, order)
+            .map_err(|e| {
+                invalid(format!(
+                    "wave port `{name}`: the TM cutoff of its cross-section could not be \
+                     computed: {e}"
+                ))
+            })?;
         let mu_t = transverse_and_normal(self.mu_diag_of(fill.tet), fill.normal_axis).0;
         let medium = PortMedium {
             eps_t: c64::new(1.0, 0.0),
@@ -682,6 +700,9 @@ impl PortMaterials<'_> {
             top: top.map(|(f, _, k)| (f.hz, k)),
             limit_scale_hz: top.map(|(f, _, k)| f.hz / k),
         };
+        // At order 2 the first offending frequency (in sweep order) is
+        // warned about and the sweep runs; at order 1 it is the rejection.
+        let mut tripped: Option<String> = None;
         for (f, eps_n, _) in rows {
             let limit_k0 = medium
                 .tm_cutoff_k0(eps_n, k_c)
@@ -699,6 +720,27 @@ impl PortMaterials<'_> {
                         eps_n.im
                     )
                 };
+                if p2 {
+                    tripped = Some(format!(
+                        "wave port `{name}`: the sweep frequency {:e} Hz (k0 = {:.6}) is at or \
+                         above the port's TM limit {limit_hz:e} Hz (k0 = {limit_k0:.6}{filled}): \
+                         {} % below its lowest TM cutoff, estimated at k_c^TM = {:.6} per mesh \
+                         unit (port-face value {:.6}, extrapolated over two face refinements; \
+                         the margin covers the 3-D model's TM cutoff, which sits below the \
+                         continuum on a coarse axial mesh{}). At element_order = 2 this is a \
+                         warning, not an error (the #905 / #958 ruling): a propagating TM mode \
+                         has no port termination, so the S-parameters at or above the limit \
+                         carry an unterminated-mode error — {}",
+                        f.hz,
+                        f.k0,
+                        percent(est.margin()),
+                        est.k_c(),
+                        est.k_face,
+                        axial.margin_note(),
+                        axial.rejection_remedy(limit_hz)
+                    ));
+                    break;
+                }
                 return Err(invalid(format!(
                     "wave port `{name}`: the sweep frequency {:e} Hz (k0 = {:.6}) is at or above \
                      the port's TM limit {limit_hz:e} Hz (k0 = {limit_k0:.6}{filled}): {} % \
@@ -717,14 +759,21 @@ impl PortMaterials<'_> {
                 )));
             }
         }
-        let warnings: Vec<String> = [
-            axial.warning(),
-            axial.far_warning(),
-            axial.long_guide_warning(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        let warnings: Vec<String> = if p2 {
+            tripped
+                .into_iter()
+                .chain(est.p2_resolution_warning())
+                .collect()
+        } else {
+            [
+                axial.warning(),
+                axial.far_warning(),
+                axial.long_guide_warning(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect()
+        };
         Ok((est, (!warnings.is_empty()).then(|| warnings.join("\n"))))
     }
 }
@@ -1100,6 +1149,12 @@ pub(super) fn resolve_wave_ports(
 /// different message for an overlapping condition: the Silver-Müller rim
 /// check first (its message is the specific one for that wall), then the
 /// hybrid routing, then the per-route rim guards.
+///
+/// `edges` / `pec_mask` are the volume's **edge** table and PEC mask (the
+/// order-1 mask at every element order, `Problem::pec_mask_p1`): the rim
+/// check and the hybrid faces' interior PEC are read per edge, and at
+/// order 2 `Problem::pec_mask` is the p=2 DOF mask (issue #2007). The TE
+/// guard's face value follows the spec's `element_order`.
 pub(super) fn route_wave_ports(
     spec: &ProblemSpec,
     wave_ports: &mut [WavePortDef],
@@ -1124,13 +1179,23 @@ pub(super) fn route_wave_ports(
         check_hybrid_port_rim(w, conductor_edges)?;
     }
     // TE-only wave ports (issue #808): the rim must be all conductor and
-    // no sweep frequency may reach the TM limit. Runs after the
-    // Silver-Müller rim check, whose message is more specific for that
-    // wall. Geometric (homogeneous TE) ports only: the hybrid ports routed
-    // above (#807) bypass this guard, and so its mesh-aware margin (#824).
+    // no sweep frequency may reach the TM limit (a warning at order 2).
+    // Runs after the Silver-Müller rim check, whose message is more
+    // specific for that wall. Geometric (homogeneous TE) ports only: the
+    // hybrid ports routed above (#807) bypass this guard, and so its
+    // mesh-aware margin (#824).
+    let order = match spec.element_order {
+        crate::spec::ElementOrderSpec::P1 => ElementOrder::P1,
+        crate::spec::ElementOrderSpec::P2 => ElementOrder::P2,
+    };
     for w in wave_ports.iter_mut().filter(|w| w.hybrid.is_none()) {
-        let (tm, warning) =
-            materials.check_te_port_guard(&w.surface, &w.projection, &w.fill, conductor_edges)?;
+        let (tm, warning) = materials.check_te_port_guard(
+            &w.surface,
+            &w.projection,
+            &w.fill,
+            conductor_edges,
+            order,
+        )?;
         w.tm = Some(tm);
         w.tm_warning = warning;
     }

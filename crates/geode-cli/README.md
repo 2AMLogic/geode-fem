@@ -575,7 +575,8 @@ when the feed section is lengthened, against 3.6e-3 below TM₁₁
 [adaptive](#adaptive-sweep-parallel-frequencies-and-progress-issue-708))
 with a sweep frequency at or above a wave port's **TM limit**. The
 message names the port, the limit and the first offending frequency in
-Hz.
+Hz. At `element_order = 2` the limit is warn-only instead (see
+[Element order](#element-order-element_order-issue-1265)).
 
 The limit sits at least 5 % below an estimate of the TM cutoff. The estimate
 starts from the lowest Dirichlet eigenvalue `k_c^TM` of the P1
@@ -2982,15 +2983,34 @@ mesh). Omitting it or writing `1` gives output identical to before. Any
 other value (`3`, `"2"`) is a `spec_parse` error naming the field.
 
 Order 2 runs for **`eigen`** specs (lossless and lossy, isotropic or
-diagonal-anisotropic) and **`driven`** specs with lumped ports, the direct
-solver and a dense sweep. Everything else is rejected with `invalid_spec`
-naming the feature, never solved at order 1: `extract`, `capacitance`,
-`inductance`, `wave_ports` (the wave-port sweep is not wired to the order-2
-CLI path; the library runs order-2 geometric and hybrid wave ports through
-its `*_spec_sweep_on_space` entry points), `sensitivity` (Phase 4),
+diagonal-anisotropic) and **`driven`** specs with lumped ports, geometric
+wave ports or hybrid wave ports (issue #2007), the direct solver and a
+dense sweep. A wave-port spec at order 2 runs the library's order-pluggable
+entry points (`solve_wave_port_spec_sweep_on_space` /
+`solve_mixed_port_spec_sweep_on_space`) on the order-2 space: geometric
+ports through the p=2 face modes, hybrid ports through the p=2 face pencil,
+so `wave_ports[].modes` (cutoffs), `results[].wave_channels[]` (`β`, line
+impedances, accuracy) and S are the order-2 ones. Everything else is
+rejected with `invalid_spec` naming the feature, never solved at order 1:
+`extract`, `capacitance`, `inductance`, `sensitivity` (Phase 4),
 `absorbing_regions`, dispersive materials, `solver.mode = "iterative"`
-(matrix-free / AMS), `sweep.adaptive` and `--outdir`. The single support
-table is `problem::p2_support` / `validate_element_order`.
+(matrix-free / AMS), `sweep.adaptive` and `--outdir`; and, with wave ports,
+a hybrid port face on a lossy, dispersive or conducting fill once the mesh
+is read (the order-2 lossy port pencil is issue #1905) and `--touchstone`
+(its channel classification runs on the order-1 face modes). The single
+support table is `problem::p2_support` / `validate_element_order`.
+
+**The TE-only TM guard is warn-only at order 2** (the #905 / #958 ruling). A
+sweep at or above a geometric port's TM limit — rejected at order 1 — runs,
+and every line of `wave_ports[].tm_warning` is also a `tm_guard` entry of
+`warnings[]` (`wave_port` set), in `check` and `driven`. The face value is
+the P2 one (`tm_k_c_face`), under the same margin law, and the library's p=2
+resolution note takes the place of the order-1 axial-mesh notes; the p=1
+axial notes stay what they were at order 1. The hybrid port-face preview of
+`geode check` is the order-1 face pencil at every order (the library has no
+order-2 preview): at order 2 one `hybrid_preview_p1` warning per hybrid port
+in `warnings[]` says so — `geode driven` solves the order-2 pencil, whose
+`β` differs from the preview's by the order-1 face error.
 
 The report's `mesh` block records `element_order` and `n_dofs` (global DOFs
 before PEC elimination); `n_interior` is the order-2 system size. At order 2

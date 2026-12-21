@@ -40,6 +40,9 @@ pub fn run(spec_path: &Path, provenance: Provenance) -> Result<CheckReport, CliE
     }
     let (wave_ports, hybrid_warnings) = wave_port_previews(&p)?;
     warnings.extend(hybrid_warnings);
+    // The order-2 TM guard is warn-only: its notes are report warnings
+    // (issue #2007; empty at order 1).
+    warnings.extend(p.tm_guard_warnings());
     Ok(CheckReport {
         provenance,
         kind: "check",
@@ -190,7 +193,10 @@ fn check_warnings(p: &Problem) -> Vec<crate::report::WarningResult> {
 /// modes, `ε_eff`, line impedances, tracking, accuracy and warnings —
 /// without the 3-D solve ([`crate::hybrid::face_sweep`]). Geometric ports
 /// stay `modes: null`: their face solves feed only the degeneracy warnings
-/// ([`check_warnings`], issue #959), not the summary.
+/// ([`check_warnings`], issue #959), not the summary. The preview is the
+/// order-1 face pencil at every element order (the library has no order-2
+/// preview); at `element_order = 2` one `hybrid_preview_p1` warning per
+/// hybrid port says so (issue #2007).
 fn wave_port_previews(
     p: &Problem,
 ) -> Result<(Vec<WavePortSummary>, Vec<crate::report::WarningResult>), CliError> {
@@ -209,7 +215,25 @@ fn wave_port_previews(
         }
         channel0 += w.a_inc.len();
     }
-    let warnings = crate::hybrid::warnings(p, &hybrid, &core);
+    let mut warnings = crate::hybrid::warnings(p, &hybrid, &core);
+    if p.hcurl_space.is_some() {
+        for &i in &hybrid {
+            let name = &p.wave_ports[i].surface.name;
+            let message = format!(
+                "wave port `{name}`: the `geode check` hybrid port-face preview is the order-1 \
+                 face pencil (the library has no order-2 preview); `geode driven` at \
+                 element_order = 2 solves the order-2 pencil, so the preview's β, ε_eff and \
+                 line impedances carry the order-1 face error"
+            );
+            eprintln!("warning: {message}");
+            warnings.push(crate::report::WarningResult {
+                kind: "hybrid_preview_p1",
+                wave_port: Some(i),
+                physical_group: Some(name.clone()),
+                message,
+            });
+        }
+    }
     Ok((summaries, warnings))
 }
 

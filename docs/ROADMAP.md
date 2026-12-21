@@ -29,7 +29,7 @@ Rules that every release follows:
 Merged on `main` since v0.9.0 (per the tracker and `CHANGELOG.md` `[Unreleased]`):
 
 - **#835 adaptive meshing: epic closed** (2026-12-09, acceptance verified on #1892). CLI `adaptive_mesh` (#1267), interior lumped-port sheets (#1340), the goal-oriented DWR code (#1266) and its CLI `goal = {"s_param": [i, j]}` (#1897), and port-face-driven refinement (#1884, #1898).
-- **#836 p=2:** sensitivities at p=2 (#1264), CLI `element_order` (#1265), and Phase 3b, hybrid ports at p=2 in the library: the face pencil, its lossy form, line impedances and the driven path (#1890, #1904–#1908). The order-2 CLI path does not wire wave ports (`crates/geode-cli/README.md` §Element order). Phase 5b is held on #1891; Phase 6 (curved geometry) is unfiled.
+- **#836 p=2:** sensitivities at p=2 (#1264), CLI `element_order` (#1265), and Phase 3b, hybrid ports at p=2 in the library: the face pencil, its lossy form, line impedances and the driven path (#1890, #1904–#1908). Wave-port specs run on the order-2 CLI path (#2007: the p=2 geometric and hybrid sweeps, a warn-only TM guard). Phase 5b is held on #1891; Phase 6 (curved geometry) is unfiled.
 - **#841 differentiable EDA:** wall physics and lossy-eigen `f`/`Q` gradients (#1260, #1329, #1330), `geode optimize` (#1261), dispersion-model sensitivities (#1259, partial), and gradients with `sweep.adaptive` by full-order bypass (#1627). The opt-in ROM gradient, P5b and P7 are unfiled.
 - **#837 periodic / Floquet: epic closed.** Since then the Floquet cell, its delta-gap feed, port sensitivities and an active-reflection golden run at p=2 (#1628, #1682–#1684).
 - **#1252 wide-scan element:** Phases 1–3 and Design A's parameterization, baseline, adjoint min-max run and CMA-ES comparison (#1535, #1536, #1578–#1580). Recorded in `benchmarks/tcda_design/`: the baseline worst case is −3.50 dB and the design reads −6.27 dB at p=1, passing the −4.50 dB kill floor; re-solved at p=2 the same outline reads −3.86 dB and misses the floor by 0.64 dB (`results_p2.toml`, #1581). The epic's −10 dB target was not reached at either order.
@@ -66,7 +66,6 @@ Unblocked once a named item above lands.
 Direction recorded in an epic, not yet filed or sequenced.
 
 - **#836 Phase 6, curved / isoparametric geometry.** Needed for the O(h⁴) eigenvalue rate on curved boundaries (epic success criterion 6).
-- **Wave ports on the order-2 CLI path.** The library runs geometric and hybrid wave ports at p=2; the CLI does not wire them. No issue yet.
 - **#841 opt-in ROM gradient, P5b and P7.** P5b (CLI coverage) follows its library phases one sub-item at a time; P7 is a showcase design through `geode optimize`, verified by an independent re-mesh and by Palace.
 - **#1251 Phases 3–7:** probe-pad de-embedding, the freeform transformer parameterization, the `geode optimize` run with DRC constraints, calibration gradients, `geode calibrate` and `geode driven --corners`.
 - **#1252 Phase 7, the paper.** Its Phase 4 kill criterion decides the framing: a design result, or a method and measurement note.

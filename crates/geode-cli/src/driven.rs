@@ -251,8 +251,19 @@ pub fn run(
     p.print_load_warnings();
     // Every port-face solve of the run, made once on first use and shared
     // by the Touchstone classification, the `z0` precheck, the degeneracy
-    // notes, the sweep and the sensitivity (issue #952).
+    // notes, the sweep and the sensitivity (issue #952). All p=1 face
+    // solves: the order-2 sweep builds its own port modes (issue #2007).
     let solves = PortSolves::new(&p);
+    if touchstone.is_some() && p.hcurl_space.is_some() && !p.wave_ports.is_empty() {
+        return Err(CliError::InvalidSpec(
+            "element_order = 2 is not supported with --touchstone on a wave-port spec: the \
+             file's channel classification (and a geometric wave port's renormalization) run \
+             on the order-1 port-face modes, whose cutoffs would be mixed into an order-2 \
+             file — use element_order = 1 for --touchstone, or the JSON report's modal \
+             results[].s"
+                .into(),
+        ));
+    }
     let plan = touchstone
         .map(|path| crate::touchstone::validate(&p, path, &solves))
         .transpose()?;
@@ -299,6 +310,9 @@ pub fn run(
         (results, solver, wave_ports, warnings)
     };
     warnings.splice(0..0, preconditioner_warnings);
+    // The order-2 TM guard is warn-only: its notes are report warnings
+    // (issue #2007; empty at order 1).
+    warnings.extend(p.tm_guard_warnings());
     // `∂|S11|²/∂ε_r` per frequency (issue #739); `problem::load` admitted
     // the `sensitivity` section only for a one-lumped-port direct sweep
     // without UPML — dense, or under the `sweep.adaptive` bypass with
@@ -1111,10 +1125,12 @@ fn reduced_z(
 /// follow the library sweep (all at once without UPML, per frequency
 /// with it). With `sweep.adaptive` it runs [`adaptive_wave_sweep`]
 /// instead (issue #774).
-/// A spec with a **hybrid** wave port (issue #807) runs
-/// [`crate::hybrid::sweep`] instead (the spec sweeps that re-solve and
-/// track its modes per frequency); geometric-only specs take the path
-/// below, unchanged. The fourth element is the report-level warnings.
+/// A spec with a **hybrid** wave port (issue #807), or any wave-port spec
+/// at `element_order = 2` (issue #2007), runs [`crate::hybrid::sweep`]
+/// instead (the spec sweeps: the order-pluggable `*_on_space` entry points
+/// at order 2, and the hybrid ports' modes re-solved and tracked per
+/// frequency); geometric-only specs at order 1 take the path below,
+/// unchanged. The fourth element is the report-level warnings.
 #[allow(clippy::type_complexity)]
 pub fn wave_sweep(
     p: &Problem,
@@ -1129,7 +1145,7 @@ pub fn wave_sweep(
     ),
     CliError,
 > {
-    if p.wave_ports.iter().any(|w| w.hybrid.is_some()) {
+    if p.wave_ports.iter().any(|w| w.hybrid.is_some()) || p.hcurl_space.is_some() {
         return crate::hybrid::sweep(p, opts, solves);
     }
     if opts.jobs > 1 {
@@ -1408,14 +1424,14 @@ pub(crate) fn passivity_warnings(results: &[FrequencyResult]) -> Vec<WarningResu
     vec![w]
 }
 
-/// Element order of the CLI's geometric wave-port face solves: `geode driven`
-/// has no element-order field yet (Epic #836 Phase 5a), so every geometric
-/// port's modes are the p=1 ones of [`PortFaceProjection::wave_port`]. The
-/// degeneracy notes (issue #923) are computed at this order, so the gap they
-/// quote is the gap of the modes the report carries (`wave_ports[].modes`).
-/// The decision itself compares the face's p=1 and p=2 solves whichever
-/// order the port runs at, so a p=2 port of the same face gets the same
-/// kinds for the same pairs (`degeneracy_kinds_do_not_depend_on_the_order`).
+/// Element order of the CLI's geometric wave-port face solves that feed
+/// the degeneracy notes (issue #923) and the `--touchstone` classification:
+/// always the p=1 modes of [`PortFaceProjection::wave_port`] on the run's
+/// shared solves. The notes' kinds compare the face's p=1 and p=2 gaps
+/// whichever order the port runs at, so an order-2 port (the same face,
+/// `element_order = 2`, issue #2007) gets the same kinds for the same pairs
+/// (`degeneracy_kinds_do_not_depend_on_the_order`); a gap a note quotes is
+/// the p=1 one, while `wave_ports[].modes` then carries the p=2 cutoffs.
 pub(crate) const GEOMETRIC_PORT_ORDER: ElementOrder = ElementOrder::P1;
 
 /// Report `kind` of the ambiguous-ratio degeneracy note (issue #923).
