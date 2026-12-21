@@ -1323,18 +1323,21 @@ pub struct CurrentPathSpec {
 /// | `capacitance` (exactly one terminal) | two-terminal `C` (F) at **P2** | `eps_r` | discrete adjoint |
 /// | `inductance` | every `L_ij` (H) | `nu_r`, `mu_r` | self-adjoint energy form |
 /// | `eigen` (lossless) | `frequency_hz` of the listed `modes` | `eps_r` | Hellmann–Feynman |
-/// | `driven` (one lumped port, direct, dense, no UPML) | squared reflection `s11_mag_sq` per frequency | `eps_r` | port-loaded discrete adjoint |
-/// | `driven` with `observables` or the N-port parameter kinds (issue #883) | any `S_ij` (`mag`, `mag_sq`, `db`, `phase_deg`, `real`, `imag`), sums of `\|S_ij\|²`, a hybrid port's `z0` / `eps_eff` | `eps_r`, `eps_r_imag`, `tan_delta`, `shape` | N-port S-matrix adjoint (reciprocity, zero extra solves) |
+/// | `driven` (one lumped port, scalar nondispersive insulators, direct, dense, no UPML) | squared reflection `s11_mag_sq` per frequency | `eps_r` | port-loaded discrete adjoint |
+/// | `driven` with `eps_r_diag`, `observables` or the N-port parameter kinds (issue #883) | any `S_ij` (`mag`, `mag_sq`, `db`, `phase_deg`, `real`, `imag`), sums of `\|S_ij\|²`, a hybrid port's `z0` / `eps_eff` | `eps_r`, `eps_r_imag`, `tan_delta`, `shape` | N-port S-matrix adjoint (reciprocity, zero extra solves) |
 ///
 /// The N-port driven path (Epic #841 Phase 5a) covers lumped, wave
 /// (geometric, filled), mixed, walled and hybrid (microstrip / stripline)
-/// specs, with shape parameters bound to named groups. A driven spec
-/// without `observables` whose parameters are all `eps_r` and that has
-/// exactly one lumped port keeps the original `s11_mag_sq` report.
+/// specs, with shape parameters bound to named groups. An `eps_r` parameter
+/// on an `eps_r_diag` material produces three real-component gradients
+/// (xx, yy, zz) in the `driven_observables` report. The original `s11_mag_sq`
+/// report applies to one lumped port with only `eps_r` parameters, scalar
+/// nondispersive materials without conductivity, and neither explicit
+/// `observables` nor sensitivity `frequencies`.
 ///
 /// Not supported in v1 (rejected with `invalid_spec`, naming what would
-/// lift it): extract specs (`Z`, `L₀`, `Q`), UPML / adaptive / iterative /
-/// dispersive / anisotropic driven specs, N-terminal capacitance matrices,
+/// lift it): extract specs (`Z`, `L₀`, `Q`), driven specs with UPML, iterative
+/// solvers or `mu_r_diag`, N-terminal capacitance matrices,
 /// lossy / open eigen specs (`Q`), and the new parameter kinds or
 /// `observables` on any analysis other than `driven`.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -1358,17 +1361,17 @@ pub struct SensitivitySpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_rel_gap: Option<f64>,
     /// Optional central finite-difference self-check: every parameter is
-    /// re-solved at `p·(1 ± relative_step)` and each gradient entry is
-    /// compared to the FD estimate. A disagreement above `tolerance`
-    /// fails the run with `solve_failed`. Costs two extra forward solves
+    /// perturbed in both directions by `relative_step` times its natural scale,
+    /// and each gradient entry is compared to the FD estimate. A disagreement
+    /// above `tolerance` fails the run with `solve_failed`. Costs two extra forward solves
     /// per parameter. `geode driven --check-gradient` turns it on with the
     /// defaults when the section omits it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fd_check: Option<FdCheckSpec>,
     /// Driven specs only (additive in v1, issue #883): the differentiated
     /// observables. Omitted: every `|S_ij|²` (`mag_sq` of each entry), or,
-    /// for a one-lumped-port spec whose parameters are all `eps_r`, the
-    /// original `s11_mag_sq` report.
+    /// for the scalar one-lumped-port case described above, the original
+    /// `s11_mag_sq` report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observables: Option<Vec<SensitivityObservableSpec>>,
     /// Driven specs only (additive in v1, issue #883): the frequencies to
@@ -1690,8 +1693,10 @@ impl SensitivityParameterKind {
 /// [`SensitivitySpec`].
 ///
 /// The step is relative: parameter `p` is re-solved at `p ± h`, `h =
-/// relative_step · |p|`. The defaults (`relative_step = 1e-4`, `tolerance
-/// = 1e-4`) mirror the library's own adjoint-vs-FD validation tests
+/// relative_step · scale`. For a diagonal permittivity component the scale
+/// is `max(1, |Re ε_aa|)`, including when its real part crosses zero.
+/// The defaults (`relative_step = 1e-4`, `tolerance = 1e-4`) mirror the
+/// library's own adjoint-vs-FD validation tests
 /// (`adjoint.rs` capacitance, `magnetostatic_inductance.rs`,
 /// `transmon_eigen_sensitivity.rs`: central FD, relative agreement
 /// `< 1e-4`). With a central difference the truncation error is

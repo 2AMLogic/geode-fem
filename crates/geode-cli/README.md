@@ -1654,7 +1654,8 @@ edits `materials[]`, runs the subcommand, and reads
 ### N-port driven sensitivities (issue #883)
 
 A driven spec's `sensitivity` section with `observables`, `frequencies`,
-a non-`eps_r` parameter kind, or any port set other than exactly one
+a non-`eps_r` parameter kind, a diagonal permittivity, dispersion,
+positive conductivity, or any port set other than exactly one
 lumped port runs the **N-port S-matrix adjoint** (Epic #841 Phase 5a):
 the library's `s_matrix_sensitivity_sweep` (Phase 1 / 3b) on the very
 operator `geode driven` solves — lumped ports, geometric and filled wave
@@ -1663,8 +1664,9 @@ hybrid (microstrip / stripline / coax) ports, including designs that move
 or alter a hybrid port face. By reciprocity the adjoint of every readout is
 a forward excitation the sweep already solved, so all `N²` entries' gradients
 cost **zero** extra solves per frequency (one LU, as the forward). A one-
-lumped-port spec whose parameters are all `eps_r` and that has no
-`observables` keeps the original `s11_mag_sq` report above.
+lumped-port spec with only `eps_r` parameters, scalar nondispersive
+materials without conductivity, and neither explicit `observables` nor
+sensitivity `frequencies` keeps the original `s11_mag_sq` report above.
 
 ```jsonc
 "sensitivity": {

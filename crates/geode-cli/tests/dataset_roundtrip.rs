@@ -358,7 +358,7 @@ fn driven_diagonal_permittivity_bounds_and_fd() {
         "fd_check": {}
     });
 
-    for yy in [0.0, -0.5] {
+    for yy in [0.0, -0.5, 1e-12, -1e-12, 1e-320] {
         let tmp = Scratch::new("geode-dataset-", "diagonal");
         spec["materials"] = json!([{
             "physical_group": "guide",
@@ -385,7 +385,23 @@ fn driven_diagonal_permittivity_bounds_and_fd() {
             .find(|e| e["parameter"] == 1)
             .unwrap();
         assert!(f(&entry["gradient"]).abs() > 1e-3);
-        assert!(f(&entry["fd_gradient"]).is_finite());
+        // Perturb the input spec independently of the sensitivity implementation.
+        let mut forward = spec.clone();
+        forward.as_object_mut().unwrap().remove("sensitivity");
+        let h = 2e-4;
+        let [minus, plus] = [-h, h].map(|delta| {
+            forward["materials"][0]["eps_r_diag"]["yy"][0] = json!(yy + delta);
+            std::fs::write(&spec_path, serde_json::to_vec(&forward).unwrap()).unwrap();
+            let out = geode(&["driven", spec_path.to_str().unwrap()]);
+            let report = cli_support::ok(&out, "perturbed driven solve");
+            f(&report["results"][0]["s"][0][0][0])
+        });
+        let expected = (plus - minus) / (2.0 * h);
+        let reported = f(&entry["fd_gradient"]);
+        assert!(
+            (reported - expected).abs() < 1e-6 * expected.abs(),
+            "yy={yy}: reported FD {reported}, independent FD {expected}"
+        );
         assert!(f(&entry["fd_rel_error"]) <= f(&sens["fd_check"]["tolerance"]));
     }
 }
