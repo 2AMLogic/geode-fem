@@ -538,27 +538,27 @@ fn tet_faces(t: &[u32; 4]) -> impl Iterator<Item = [u32; 3]> + '_ {
     })
 }
 
-/// Faces (sorted node triples) of `tets` that belong to exactly one tet
-/// — the mesh's exterior: outer walls and hollow-conductor cavity walls.
-fn exterior_faces(tets: &[[u32; 4]]) -> std::collections::HashSet<[u32; 3]> {
-    let mut seen = std::collections::HashSet::with_capacity(2 * tets.len());
-    for t in tets {
+/// Both surface checks of [`summarize_groups`] from one enumeration of
+/// the tet faces. A private face table keyed by sorted node triple
+/// toggles a flag per visit, so its set flags are the faces of an odd
+/// number of tets — the mesh's exterior (outer walls and
+/// hollow-conductor cavity walls). Each tagged triangle then clears its
+/// face's flag, or counts as dangling when no tet has that face (a
+/// surface left dangling, e.g. a sheet piece inside a removed
+/// conductor). A cleared entry stays in the table so an interior sheet
+/// or a repeated tag still matches. Returns the uncovered exterior face
+/// count and the dangling triangles as `(physical tag, count)` in tag
+/// order.
+fn surface_gaps(tagged: &geode_core::mesh::TaggedTetMesh) -> (usize, Vec<(i32, usize)>) {
+    let mut faces =
+        std::collections::HashMap::<[u32; 3], bool>::with_capacity(2 * tagged.mesh.tets.len());
+    for t in &tagged.mesh.tets {
         for f in tet_faces(t) {
-            if !seen.remove(&f) {
-                seen.insert(f);
-            }
+            let set = faces.entry(f).or_insert(false);
+            *set = !*set;
         }
     }
-    seen
-}
-
-/// Tagged surface triangles that are a face of no tet — a surface left
-/// dangling (e.g. a sheet piece inside a removed conductor), grouped as
-/// `(physical tag, count)` in tag order.
-fn dangling_triangles(tagged: &geode_core::mesh::TaggedTetMesh) -> Vec<(i32, usize)> {
-    let faces: std::collections::HashSet<[u32; 3]> =
-        tagged.mesh.tets.iter().flat_map(tet_faces).collect();
-    let mut by_tag = std::collections::BTreeMap::new();
+    let mut dangling = std::collections::BTreeMap::new();
     for (tri, &tag) in tagged
         .boundary_triangles
         .iter()
@@ -566,11 +566,13 @@ fn dangling_triangles(tagged: &geode_core::mesh::TaggedTetMesh) -> Vec<(i32, usi
     {
         let mut f = *tri;
         f.sort_unstable();
-        if !faces.contains(&f) {
-            *by_tag.entry(tag).or_insert(0usize) += 1;
+        match faces.get_mut(&f) {
+            Some(set) => *set = false,
+            None => *dangling.entry(tag).or_insert(0usize) += 1,
         }
     }
-    by_tag.into_iter().collect()
+    let uncovered = faces.values().filter(|&&set| set).count();
+    (uncovered, dangling.into_iter().collect())
 }
 
 /// Per-group element counts; every generated group must be non-empty,
@@ -589,20 +591,13 @@ fn summarize_groups(
             "{untagged} generated tets carry no dielectric / conductor-volume physical group"
         )));
     }
-    let mut exterior = exterior_faces(&tagged.mesh.tets);
-    for tri in &tagged.boundary_triangles {
-        let mut f = *tri;
-        f.sort_unstable();
-        exterior.remove(&f);
-    }
-    if !exterior.is_empty() {
+    let (uncovered, dangling) = surface_gaps(tagged);
+    if uncovered > 0 {
         return Err(CliError::GmshFailed(format!(
-            "{} exterior faces of the generated mesh (outer walls / conductor cavity walls) \
-             carry no surface physical group",
-            exterior.len()
+            "{uncovered} exterior faces of the generated mesh (outer walls / conductor cavity walls) \
+             carry no surface physical group"
         )));
     }
-    let dangling = dangling_triangles(tagged);
     if !dangling.is_empty() {
         let name = |tag: i32| {
             script
@@ -1221,9 +1216,16 @@ mod tests {
     /// One tet plus two tagged triangles: a real face (tag 101) and a
     /// dangling one sharing no tet (tag 102, e.g. a sheet piece left
     /// inside a removed conductor, issue #721).
+    ///
+    /// Then two tets sharing the interior face {1, 2, 3}, tagged twice
+    /// (once reversed: an interior sheet or a repeated tag is neither
+    /// uncovered nor dangling), five of the six exterior faces tagged,
+    /// one left untagged and three tagged triangles a face of no tet.
+    /// With both faults present the uncovered-exterior diagnostic wins;
+    /// restoring the missing tag reports the dangling counts per group.
     #[test]
-    fn dangling_tagged_triangles_are_counted_per_group() {
-        let tagged = geode_core::mesh::TaggedTetMesh {
+    fn uncovered_exterior_faces_and_dangling_triangles_are_counted_in_one_pass() {
+        let one_tet = geode_core::mesh::TaggedTetMesh {
             mesh: geode_core::mesh::TetMesh {
                 nodes: vec![
                     [0.0, 0.0, 0.0],
@@ -1239,12 +1241,87 @@ mod tests {
             boundary_triangles: vec![[2, 1, 0], [1, 2, 4], [3, 4, 0]],
             triangle_physical_tags: vec![101, 102, 102],
         };
-        assert_eq!(dangling_triangles(&tagged), vec![(102, 2)]);
+        assert_eq!(surface_gaps(&one_tet), (3, vec![(102, 2)]));
         let ok = geode_core::mesh::TaggedTetMesh {
             boundary_triangles: vec![[2, 1, 0]],
             triangle_physical_tags: vec![101],
-            ..tagged
+            ..one_tet
         };
-        assert!(dangling_triangles(&ok).is_empty());
+        assert_eq!(surface_gaps(&ok), (3, vec![]));
+
+        let layout: Layout = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "length_unit_m": 1e-6,
+            "dielectrics": [
+                {"name": "substrate", "z_bottom": -10, "thickness": 10, "eps_r": [11.9, 0]},
+                {"name": "air", "z_bottom": 0, "thickness": 20}
+            ],
+            "conductors": [{"name": "metal", "z_bottom": 1, "polygons": [
+                {"name": "a", "outer": [[0,0],[10,0],[10,4],[0,4]]},
+                {"name": "b", "outer": [[0,6],[10,6],[10,10],[0,10]]}]}],
+            "ports": [{"name": "p1", "layer": "metal", "between": ["a", "b"]}],
+            "margin": 5,
+            "mesh": {"size_max": 5, "size_conductor": 1}
+        }))
+        .unwrap();
+        let r = layout.resolve().unwrap();
+        let script = geo::generate(&r, "test");
+        let tag = |name: &str| {
+            script
+                .groups
+                .iter()
+                .find(|g| g.dim == 2 && g.name == name)
+                .map(|g| g.tag)
+                .expect(name)
+        };
+        let (sheet, port, wall) = (tag("metal"), tag("p1"), tag("outer_boundary"));
+        assert!(sheet < port && port < wall, "{sheet} {port} {wall}");
+        let two_tets = geode_core::mesh::TaggedTetMesh {
+            mesh: geode_core::mesh::TetMesh {
+                nodes: (0..8).map(|i| [i as f64, 0.0, 0.0]).collect(),
+                tets: vec![[0, 1, 2, 3], [1, 2, 3, 4]],
+                physical_groups: Default::default(),
+            },
+            tet_physical_tags: vec![1, 1],
+            boundary_triangles: vec![
+                [3, 1, 0],
+                [0, 1, 2],
+                [0, 2, 3],
+                [1, 2, 4],
+                [1, 3, 4],
+                [1, 2, 3],
+                [3, 2, 1],
+                [0, 5, 6],
+                [0, 6, 7],
+                [0, 7, 5],
+            ],
+            triangle_physical_tags: vec![
+                wall, wall, wall, wall, wall, sheet, sheet, sheet, port, port,
+            ],
+        };
+        let dangling = vec![(sheet, 1), (port, 2)];
+        assert_eq!(surface_gaps(&two_tets), (1, dangling.clone()));
+        assert!(matches!(
+            summarize_groups(&r, &script, &two_tets),
+            Err(CliError::GmshFailed(m)) if m == "1 exterior faces of the generated mesh \
+                (outer walls / conductor cavity walls) carry no surface physical group"
+        ));
+        let mut boundary_triangles = two_tets.boundary_triangles.clone();
+        boundary_triangles.push([2, 3, 4]);
+        let mut triangle_physical_tags = two_tets.triangle_physical_tags.clone();
+        triangle_physical_tags.push(wall);
+        let restored = geode_core::mesh::TaggedTetMesh {
+            boundary_triangles,
+            triangle_physical_tags,
+            ..two_tets
+        };
+        assert_eq!(surface_gaps(&restored), (0, dangling));
+        assert!(matches!(
+            summarize_groups(&r, &script, &restored),
+            Err(CliError::GmshFailed(m)) if m == "tagged surface triangles of the generated mesh \
+                are a face of no tet (1 in `metal`, 2 in `p1`): a surface is left dangling outside \
+                the meshed volume (e.g. a sheet or port inside a thick conductor) and would be \
+                a no-op PEC / break Leontovich"
+        ));
     }
 }
