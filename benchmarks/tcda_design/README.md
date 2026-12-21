@@ -633,6 +633,11 @@ unchanged, and the uncheckpointed p=1 run is still the default.
 `[design].order` carries the order too, and the record is written once, when
 MMA has finished and the final sweep has every point.
 
+When forwarding an optimizer record, the comparison reads its `[design].order`
+(defaulting to 1 for legacy records). The new record reports
+`[meta].source_order` and the reference worst case in
+`[shift].p1_worst_db` or `[shift].p2_worst_db` accordingly.
+
 ## Restart verification
 
 CI compiles the example. The driver's own tests (`cargo test --release -p geode-core --example tcda_design_run`)
@@ -653,12 +658,16 @@ run at p=1 on a two-point grid and are release-only, like the solves in
   original options still complete;
 - a start record's count, parameterization, units and box are checked
   without a solve; the run directory must be dedicated; the journal
-  round-trips exactly.
+  round-trips exactly, and an unterminated row is discarded even if its
+  truncated numeric field is parseable;
+- invalid numeric restart options are rejected before the run directory
+  is created, and forwarded records are compared against their declared
+  source order.
 
 The p=2 checks are out of band, each one p=2 factorization being about 130 s
-and 25 GB. The FD check of the gradient the loop actually calls,
-`TcdaDesign::gradient` at p=2, at the p=1 reference's oblique point and at
-a design with a nonzero feed-moving column, is the `#[ignore]`d
+and 25 GB. The FD check exercises `TcdaDesign::gradient` at p=2 at the p=1 reference's
+oblique point and at a design with a nonzero feed-moving column. It takes ten factorizations
+(one adjoint and nine forward solves). It is the `#[ignore]`d
 `p2_gradient_through_the_driver_matches_central_differences`:
 
 ```sh

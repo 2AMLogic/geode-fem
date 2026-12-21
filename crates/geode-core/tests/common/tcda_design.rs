@@ -337,44 +337,30 @@ impl SolveJournal {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(format!("reading {}: {e}", path.display())),
         };
-        let lines: Vec<&str> = text.lines().collect();
-        // Byte offset just past the last intact record. An append is one
-        // `write`, so a kill can only lose the file's tail; that tail is
-        // cut off here, before anything is appended after it, or it would
-        // come back as a corrupt line in the middle of the file.
-        let mut intact_end = 0usize;
-        let mut offset = 0usize;
-        for (i, line) in lines.iter().enumerate() {
-            let next = offset + line.len() + 1;
-            match journal.apply_line(line) {
-                Ok(()) => intact_end = next.min(text.len()),
-                Err(e) if i + 1 == lines.len() => {
-                    eprintln!(
-                        "journal: dropping a torn last line ({}); the solve it held is redone",
-                        e
-                    );
-                }
-                Err(e) => {
-                    return Err(format!(
-                        "{} is corrupt at line {}: {e}; it cannot be resumed",
-                        path.display(),
-                        i + 1
-                    ));
-                }
-            }
-            offset = next;
+        // A newline commits a record. A truncated numeric field may still
+        // parse successfully, so discard any bytes after the last newline
+        // before applying records or appending new ones.
+        let intact_end = text.rfind('\n').map_or(0, |i| i + 1);
+        for (i, line) in text[..intact_end].lines().enumerate() {
+            journal.apply_line(line).map_err(|e| {
+                format!(
+                    "{} is corrupt at line {}: {e}; it cannot be resumed",
+                    path.display(),
+                    i + 1
+                )
+            })?;
         }
         if intact_end < text.len() {
+            eprintln!(
+                "journal: dropping an unterminated last line; any incomplete solve is redone"
+            );
             journal
                 .file
                 .set_len(intact_end as u64)
                 .and_then(|()| journal.file.sync_all())
                 .map_err(|e| format!("truncating {}: {e}", path.display()))?;
-        } else if !text.is_empty() && !text.ends_with('\n') {
-            // Intact, but its newline was lost: keep the next append off it.
-            journal.write_line("\n".to_string())?;
         }
-        if lines.is_empty() {
+        if intact_end == 0 {
             journal.write_line(format!(
                 "# geode-tcda-solve-journal 1 order={order} n_params={n_params} n_points={n_points}\n"
             ))?;

@@ -38,7 +38,7 @@
 //!    the call the restartable MMA loop makes, against central differences
 //!    of `TcdaDesign::values` at p=2 — at an oblique point, at a design with
 //!    a nonzero feed-moving column, to the p=1 tolerances. `#[ignore]`d:
-//!    nine p=2 factorizations.
+//!    ten p=2 factorizations.
 //!
 //! The direct solves are release-only, like `tcda_baseline.rs`.
 
@@ -1346,7 +1346,7 @@ fn the_recorded_p2_forward_run_reproduces_its_worst_case() {
 /// The design is not `θ₀`: the right outline column sits at 0.1 mm, so the
 /// derivative with respect to a column that moves the feed-edge nodes is
 /// taken at a point where that column is already nonzero. One adjoint plus
-/// eight forward solves — nine p=2 factorizations, about 130 s and 25 GB
+/// nine forward solves — ten p=2 factorizations, about 130 s and 25 GB
 /// each — so it is in no CI tier:
 ///
 /// ```sh
@@ -1354,7 +1354,7 @@ fn the_recorded_p2_forward_run_reproduces_its_worst_case() {
 ///     p2_gradient_through_the_driver_matches_central_differences
 /// ```
 #[test]
-#[ignore = "nine p=2 factorizations, about 20 min and 25 GB of RAM each: run it where both are available"]
+#[ignore = "ten p=2 factorizations, about 22 min and 25 GB of RAM each: run it where both are available"]
 fn p2_gradient_through_the_driver_matches_central_differences() {
     // The recorded H-plane worst case: the p=1 reference's oblique point.
     let grid = ScanGrid {
@@ -1390,6 +1390,7 @@ fn p2_gradient_through_the_driver_matches_central_differences() {
     // A design off the baseline: right0 at 0.1 mm, inside the +/-1 mm box.
     let theta = vec![0.1, 0.0, 0.0, 0.0];
     let a0 = MinMaxPoints::values(&mut d, &theta).unwrap()[0];
+    let mut forward_solves = 1;
     let factorizations_before = d.n_factorizations;
     let grad = MinMaxPoints::gradient(&mut d, 0, &theta).unwrap();
     assert_eq!(grad.len(), 4);
@@ -1408,6 +1409,7 @@ fn p2_gradient_through_the_driver_matches_central_differences() {
         dn[i] -= h;
         let a_up = MinMaxPoints::values(&mut d, &up).unwrap()[0];
         let a_dn = MinMaxPoints::values(&mut d, &dn).unwrap()[0];
+        forward_solves += 2;
         let fd = (a_up - a_dn) / (2.0 * h);
         let ad = grad[i];
         let rel = (ad - fd).abs() / fd.abs().max(1e-30);
@@ -1424,7 +1426,7 @@ fn p2_gradient_through_the_driver_matches_central_differences() {
     }
     eprintln!(
         "p=2: {} factorizations in all, |grad|_inf = {:.3e} per mm",
-        d.n_factorizations,
+        forward_solves + d.n_factorizations,
         grad.iter().fold(0.0_f64, |m, v| m.max(v.abs()))
     );
 }
