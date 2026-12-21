@@ -138,6 +138,12 @@ fn write_slab_guide(dir: &Path, (nx, ny, nz): (usize, usize, usize)) -> PathBuf 
         g.mesh.tets.iter().partition(|t| {
             t.iter().map(|&n| g.mesh.nodes[n as usize][0]).sum::<f64>() / 4.0 < A / 2.0
         });
+    let mid_offset = ((nz / 2) * (nx + 1) * (ny + 1)) as u32;
+    let mid_faces: Vec<_> = g
+        .port1_faces
+        .iter()
+        .map(|tri| tri.map(|n| n + mid_offset))
+        .collect();
     let text = msh::write_msh_volumes(
         &g.mesh.nodes,
         &[(1, "left", &left), (2, "right", &right)],
@@ -145,6 +151,7 @@ fn write_slab_guide(dir: &Path, (nx, ny, nz): (usize, usize, usize)) -> PathBuf 
             (11, "port_in", &g.port1_faces),
             (12, "port_out", &g.port2_faces),
             (13, "walls", &g.sidewall_faces),
+            (14, "sheet", &mid_faces),
         ],
     );
     let path = dir.join("slab.msh");
@@ -1363,6 +1370,34 @@ fn slab_p2_spec(name: &str, edit: impl FnOnce(&mut Value)) -> ScratchFile {
     })
 }
 
+#[test]
+fn mixed_hybrid_port_error_names_the_underreported_port_at_order_two() {
+    let spec = slab_spec_p2("mixed-port-name", (8, 4, 4), |v| {
+        v["ports"] = json!([{
+            "physical_group": "sheet", "e_hat": [0.0, 1.0, 0.0],
+            "resistance_ohm": 250.0, "width": A, "length": B_DIM
+        }]);
+        v["frequencies"]["values"] = json!([2.3]);
+        for port in v["wave_ports"].as_array_mut().unwrap() {
+            port["hybrid"] = json!({ "accuracy": false });
+        }
+        v["wave_ports"][0]["n_modes"] = json!(2);
+    });
+    for cmd in ["check", "driven"] {
+        let msg = error_message(&geode(&[cmd, spec.to_str().unwrap()]), cmd, "invalid_spec");
+        assert!(
+            msg.contains("wave port `port_out`") && msg.contains("only 1 reported channel"),
+            "{msg}"
+        );
+    }
+    let mut fixed: Value = serde_json::from_slice(&std::fs::read(&*spec).unwrap()).unwrap();
+    fixed["wave_ports"][1]["n_modes"] = json!(2);
+    std::fs::write(&*spec, serde_json::to_vec(&fixed).unwrap()).unwrap();
+    for cmd in ["check", "driven"] {
+        json_ok(&geode(&[cmd, spec.to_str().unwrap()]));
+    }
+}
+
 /// The slab-loaded guide at `element_order = 2`: `geode driven` runs the
 /// order-2 hybrid path (`solve_wave_port_spec_sweep_on_space`, the p=2
 /// face pencil): exit 0, the report states order 2 and the p=2 DOF count,
@@ -1416,6 +1451,8 @@ fn slab_loaded_guide_at_order_two_runs_the_library_on_space_sweep() {
             s[2].norm(),
             s[1].norm()
         );
+        let sigma = touchstone_support::sigma_max_2x2(&s);
+        assert!(sigma <= 1.0 + 1e-8, "k0 = {k0}: σ_max = {sigma}");
         assert!(row["sigma_max"].is_null(), "lossless: no passivity row");
         for ch in row["wave_channels"].as_array().unwrap() {
             let beta = cx(&ch["beta"]);

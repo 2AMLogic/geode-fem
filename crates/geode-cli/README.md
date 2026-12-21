@@ -793,11 +793,10 @@ confirming solve at the other order failed, so the pair was kept
 distinct) and `wave_port_degeneracy_unavailable` (the check itself
 failed on a run whose sweep succeeded).
 
-The CLI's geometric ports are p=1 (there is no element-order field
-yet), so the gap a message quotes is the p=1 gap of the modes in the
-report. The decision compares the same p=1 and p=2 face solves
-whichever order a port runs at, so a p=2 port of the same face would
-get the same warnings for the same pairs. `geode check` reports the
+For geometric ports, the selected `element_order` determines which
+mode gaps are candidates and which gap the warning quotes. A candidate
+is checked at the other order, so the two orders can flag different
+pairs. `geode check` reports the
 same warnings (issue #959): the same kinds, ports and messages, in the
 same place in `warnings[]` (after `preconditioner_fallback`, before the
 hybrid ports' warnings) and on stderr, without the sweep. A
@@ -807,7 +806,7 @@ skipped: they have their own cluster diagnostics
 (`multiplicity_uncertified`, `cluster_split`,
 `non_canonical_cluster_basis`).
 
-In `driven` the check costs nothing extra (issue #952): each geometric
+At order 1 in `driven`, the check costs nothing extra (issue #952): each geometric
 port's face is solved once per run (one raw mode solve, plus the
 confirming p=2 solve when the face has a candidate pair), and the
 degeneracy notes, the `--touchstone` classification, the sensitivity's

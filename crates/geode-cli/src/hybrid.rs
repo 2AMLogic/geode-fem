@@ -88,16 +88,13 @@ fn hz_of(p: &Problem, k0: f64) -> f64 {
 /// order (`UnsupportedAtOrder`, issue #2007) is `invalid_spec` naming the
 /// feature — never a solve at another order; anything else stays
 /// `solve_failed`.
-fn hybrid_error(p: &Problem, e: DrivenError) -> CliError {
+fn hybrid_error(p: &Problem, first_wave_index: usize, e: DrivenError) -> CliError {
     match e {
         DrivenError::InvalidPort { index, reason } => {
-            let n_lumped = p.ports.len();
-            // Core numbers a hybrid port's setup errors after the lumped
-            // ports and its per-frequency errors by wave-port index.
-            let named = [index.checked_sub(n_lumped), Some(index)]
-                .into_iter()
-                .flatten()
-                .find_map(|i| p.wave_ports.get(i).filter(|w| w.hybrid.is_some()));
+            let named = index
+                .checked_sub(first_wave_index)
+                .and_then(|i| p.wave_ports.get(i))
+                .filter(|w| w.hybrid.is_some());
             let units = if reason.contains("ω =") {
                 " (ω = k₀ in rad per mesh length unit)"
             } else {
@@ -146,7 +143,7 @@ pub fn face_sweep(p: &Problem, index: usize, accuracy: bool) -> Result<HybridFac
         }
         None => solve_hybrid_port_face_sweep(&p.tagged.mesh, &port, index, &omegas, dispersive),
     }
-    .map_err(|e| hybrid_error(p, e))
+    .map_err(|e| hybrid_error(p, 0, e))
 }
 
 #[cfg(test)]
@@ -564,7 +561,7 @@ pub fn sweep(
     } else {
         DrivenMaterials::Scalar(&p.eps)
     };
-    let err = |e| hybrid_error(p, e);
+    let err = |e| hybrid_error(p, p.ports.len(), e);
     let dispersive = !p.dispersion.is_empty();
     let space = p.hcurl_space.as_ref();
     debug_assert!(

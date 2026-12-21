@@ -21,6 +21,7 @@ mod msh;
 mod scratch_support;
 #[path = "support/touchstone.rs"]
 mod touchstone_support;
+use touchstone_support::sigma_max_2x2;
 #[path = "support/two_port_box.rs"]
 mod two_port_box;
 
@@ -456,16 +457,6 @@ fn reciprocity_err(s: &[faer::c64], n: usize) -> f64 {
         }
     }
     err / max
-}
-
-/// Largest singular value of a row-major 2 × 2 complex matrix.
-fn sigma_max_2x2(s: &[faer::c64]) -> f64 {
-    let p = s[0].norm_sqr() + s[2].norm_sqr();
-    let r = s[1].norm_sqr() + s[3].norm_sqr();
-    let q = s[0].conj() * s[1] + s[2].conj() * s[3];
-    let tr = p + r;
-    let det = p * r - q.norm_sqr();
-    (0.5 * (tr + (tr * tr - 4.0 * det).max(0.0).sqrt())).sqrt()
 }
 
 /// The committed copy of the tagged guide (groups `guide`, `port_in`,
