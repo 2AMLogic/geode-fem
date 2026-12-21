@@ -3877,3 +3877,25 @@ fn touchstone_with_wave_ports_is_rejected_at_order_two() {
     assert_eq!(v["mesh"]["element_order"], 2);
     assert!(ts.is_file(), "{}", String::from_utf8_lossy(&out.stderr));
 }
+
+#[test]
+fn outdir_with_wave_ports_is_rejected_at_order_two() {
+    let dir = scratch("p2-wave-outdir");
+    let outdir = dir.join("fields");
+    let base = axial_spec("p2-wave-outdir", P2_MESH, &[2.5]);
+    let file = edited_base("p2-wave-outdir-order2", &base, |v| {
+        v["element_order"] = serde_json::json!(2);
+    });
+    let out = geode(&[
+        "driven",
+        file.to_str().unwrap(),
+        "--outdir",
+        outdir.to_str().unwrap(),
+    ]);
+    let msg = error_message(&out, "driven", "invalid_spec");
+    assert!(
+        msg.contains("element_order = 2") && msg.contains("--outdir"),
+        "{msg}"
+    );
+    assert!(!outdir.exists());
+}

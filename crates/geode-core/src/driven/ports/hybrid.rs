@@ -1893,8 +1893,36 @@ pub fn solve_hybrid_port_face_sweep(
     omegas: &[f64],
     eps_at: Option<DispersiveEps<'_>>,
 ) -> Result<HybridFaceSweep, DrivenError> {
+    face_sweep_on_space(None, mesh, port, index, omegas, eps_at)
+}
+
+/// Preview a hybrid port on an order-pluggable space using the same
+/// channel validation, tracking and diagnostics as the driven sweep.
+///
+/// # Errors
+/// As [`solve_hybrid_port_face_sweep`], including unsupported lossy faces.
+pub fn solve_hybrid_port_face_sweep_on_space(
+    space: &HcurlSpace,
+    mesh: &TetMesh,
+    port: &HybridWavePort,
+    index: usize,
+    omegas: &[f64],
+) -> Result<HybridFaceSweep, DrivenError> {
+    super::wave_p2::check_space(space, mesh)?;
+    let space = (space.order() == ElementOrder::P2).then_some(space);
+    face_sweep_on_space(space, mesh, port, index, omegas, None)
+}
+
+fn face_sweep_on_space(
+    space: Option<&HcurlSpace>,
+    mesh: &TetMesh,
+    port: &HybridWavePort,
+    index: usize,
+    omegas: &[f64],
+    eps_at: Option<DispersiveEps<'_>>,
+) -> Result<HybridFaceSweep, DrivenError> {
     let edges = mesh.edges();
-    let mut state = new_hybrid_state(None, mesh, &edges, port, index, omegas, eps_at.is_some())?;
+    let mut state = new_hybrid_state(space, mesh, &edges, port, index, omegas, eps_at.is_some())?;
     let mut order: Vec<usize> = (0..omegas.len()).collect();
     order.sort_by(|&a, &b| omegas[a].total_cmp(&omegas[b]));
     for (step, &oi) in order.iter().enumerate() {

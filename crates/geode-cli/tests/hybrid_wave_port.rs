@@ -46,7 +46,7 @@
 //!    within 1e-4 of the oracle, S equal to `solve_wave_port_spec_sweep_on_space`
 //!    on the same mesh); a lossy / conducting hybrid face is `invalid_spec`
 //!    naming the feature; `geode check` routes as at order 1 and names its
-//!    order-1 preview; the p=2 accuracy estimate (release tier).
+//!    order-2 preview; the p=2 accuracy estimate (release tier).
 //!
 //! Run: `cargo test -p geode-cli --test hybrid_wave_port` (release tier:
 //! `cargo test -p geode-cli --release --test hybrid_wave_port -- --ignored`).
@@ -1526,7 +1526,7 @@ fn a_lossy_or_conducting_hybrid_face_is_rejected_at_order_two() {
             );
             assert!(
                 msg.contains("element_order = 2 is not supported with")
-                    && msg.contains("hybrid wave port")
+                    && msg.contains("wave port")
                     && msg.contains("`port_in`")
                     && msg.contains("#1905")
                     && msg.contains("use element_order = 1"),
@@ -1543,16 +1543,9 @@ fn a_lossy_or_conducting_hybrid_face_is_rejected_at_order_two() {
     }
 }
 
-/// `geode check` at order 2 routes hybrid ports as at order 1 — the
-/// interior PEC sheet of a homogeneous stripline is read through the
-/// volume's PEC set, and the microstrip is inhomogeneous with an interior
-/// conductor — and says that its hybrid port-face preview is the order-1
-/// face pencil (the library has no order-2 preview): one
-/// `hybrid_preview_p1` warning per hybrid port in `warnings[]` and on
-/// stderr. `geode driven` at order 2 solves the order-2 pencil, so the
-/// preview's `β` carries the order-1 face error.
+/// Order-2 previews preserve hybrid routing across interior PEC sheets.
 #[test]
-fn check_at_order_two_keeps_the_hybrid_routing_and_names_the_p1_preview() {
+fn check_at_order_two_keeps_the_hybrid_routing() {
     // A homogeneous stripline: the interior conductor alone routes it.
     let dir = scratch("check-stripline-p2");
     let mut geo = ShieldedStripFace::microstrip(8.0, 5.0, 2.5, 1.0, 2.2);
@@ -1565,7 +1558,6 @@ fn check_at_order_two_keeps_the_hybrid_routing_and_names_the_p1_preview() {
         v["wave_ports"][1]["hybrid"] = json!({ "accuracy": false });
     });
     let out = geode(&["check", spec.to_str().unwrap()]);
-    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     let v = json_ok(&out);
     assert_eq!(v["mesh"]["element_order"], 2);
     let h = &v["wave_ports"][0]["hybrid"];
@@ -1576,33 +1568,11 @@ fn check_at_order_two_keeps_the_hybrid_routing_and_names_the_p1_preview() {
     );
     assert_eq!(h["conductors"].as_array().unwrap().len(), 1);
     assert_eq!(h["physical_groups"], json!(["substrate"]));
-    // The preview itself is filled (the order-1 face pencil).
+    // The preview itself is filled using the order-2 face pencil.
     let pts = h["frequencies"].as_array().unwrap();
     assert_eq!(pts.len(), 1);
     assert_eq!(pts[0]["n_propagating"], 1);
     assert!(pts[0]["channels"][0]["hybrid"]["z_line_ohm"].is_array());
-    let notes: Vec<&Value> = v["warnings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|w| w["kind"] == "hybrid_preview_p1")
-        .collect();
-    assert_eq!(notes.len(), 2, "{v:#}");
-    for (i, w) in notes.iter().enumerate() {
-        let port = ["port_in", "port_out"][i];
-        assert_eq!(w["wave_port"], i);
-        assert_eq!(w["physical_group"], port);
-        let m = w["message"].as_str().unwrap();
-        assert!(
-            m.starts_with(&format!("wave port `{port}`: "))
-                && m.contains("order-1 face pencil")
-                && m.contains("element_order = 2")
-                && m.contains("`geode driven`"),
-            "{m}"
-        );
-        assert!(stderr.contains(&format!("warning: {m}")), "{stderr}");
-    }
-
     // The microstrip: inhomogeneous + interior conductor.
     let dir = scratch("check-microstrip-p2");
     let w = hj_50_ohm_width();
@@ -1622,13 +1592,66 @@ fn check_at_order_two_keeps_the_hybrid_routing_and_names_the_p1_preview() {
         v["wave_ports"][1]["hybrid"]["reason"],
         "inhomogeneous_with_interior_conductor"
     );
-    assert_eq!(
-        v["warnings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|w| w["kind"] == "hybrid_preview_p1")
-            .count(),
-        2
-    );
+}
+
+#[test]
+fn conducting_geometric_faces_are_rejected_at_order_two() {
+    for right_sigma in [0.0, 0.1] {
+        let spec = slab_spec_p2("conducting-p2", (2, 1, 2), |v| {
+            v["materials"] = json!([
+                {"physical_group": "left", "eps_r": [1.0, 0.0], "conductivity_s_m": 0.1},
+                {"physical_group": "right", "eps_r": [1.0, 0.0], "conductivity_s_m": right_sigma}
+            ]);
+            v["frequencies"]["values"] = json!([2.0]);
+        });
+        for cmd in ["check", "driven"] {
+            let msg = error_message(&geode(&[cmd, spec.to_str().unwrap()]), cmd, "invalid_spec");
+            assert!(
+                msg.contains("conducting fill") && msg.contains("port_in"),
+                "{msg}"
+            );
+        }
+    }
+}
+
+#[test]
+fn hybrid_capacity_and_completeness_follow_order_two() {
+    for termination in [None, Some(4)] {
+        let spec = slab_spec_p2("capacity-p2", (2, 1, 2), |v| {
+            v["frequencies"]["values"] = json!([1.6]);
+            for w in v["wave_ports"].as_array_mut().unwrap() {
+                w["hybrid"] = json!({"accuracy": false});
+                if let Some(n) = termination {
+                    w["hybrid"]["n_termination_evanescent"] = json!(n);
+                }
+            }
+        });
+        let check = json_ok(&geode(&["check", spec.to_str().unwrap()]));
+        let driven = json_ok(&geode(&["driven", spec.to_str().unwrap()]));
+        for report in [&check, &driven] {
+            for w in report["wave_ports"].as_array().unwrap() {
+                assert_eq!(w["hybrid"]["n_termination_evanescent"], 4);
+                assert_eq!(w["hybrid"]["n_termination_evanescent_clamped"], false);
+            }
+        }
+        for (i, w) in check["wave_ports"].as_array().unwrap().iter().enumerate() {
+            let preview = cx(&w["hybrid"]["frequencies"][0]["channels"][0]["beta"]);
+            let solved = cx(&driven["results"][0]["wave_channels"][i]["beta"]);
+            assert!((preview - solved).norm() < 1e-12);
+        }
+        assert_hybrid_p2_library_parity(&driven, EPS_SLAB);
+    }
+    let spec = slab_spec_p2("completeness-p2", (2, 1, 2), |v| {
+        v["frequencies"]["values"] = json!([2.3]);
+        for w in v["wave_ports"].as_array_mut().unwrap() {
+            w["hybrid"] = json!({"accuracy": false, "n_termination_evanescent": 2});
+        }
+    });
+    for cmd in ["check", "driven"] {
+        let msg = error_message(&geode(&[cmd, spec.to_str().unwrap()]), cmd, "invalid_spec");
+        assert!(
+            msg.contains("propagating mode(s) but only 1 reported"),
+            "{msg}"
+        );
+    }
 }

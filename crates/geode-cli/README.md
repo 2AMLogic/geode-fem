@@ -2995,8 +2995,8 @@ rejected with `invalid_spec` naming the feature, never solved at order 1:
 `extract`, `capacitance`, `inductance`, `sensitivity` (Phase 4),
 `absorbing_regions`, dispersive materials, `solver.mode = "iterative"`
 (matrix-free / AMS), `sweep.adaptive` and `--outdir`; and, with wave ports,
-a hybrid port face on a lossy, dispersive or conducting fill once the mesh
-is read (the order-2 lossy port pencil is issue #1905) and `--touchstone`
+any conducting port face or a hybrid port face on a lossy or dispersive fill
+once the mesh is read (the order-2 lossy port pencil is issue #1905) and `--touchstone`
 (its channel classification runs on the order-1 face modes). The single
 support table is `problem::p2_support` / `validate_element_order`.
 
@@ -3007,10 +3007,8 @@ and every line of `wave_ports[].tm_warning` is also a `tm_guard` entry of
 the P2 one (`tm_k_c_face`), under the same margin law, and the library's p=2
 resolution note takes the place of the order-1 axial-mesh notes; the p=1
 axial notes stay what they were at order 1. The hybrid port-face preview of
-`geode check` is the order-1 face pencil at every order (the library has no
-order-2 preview): at order 2 one `hybrid_preview_p1` warning per hybrid port
-in `warnings[]` says so — `geode driven` solves the order-2 pencil, whose
-`β` differs from the preview's by the order-1 face error.
+`geode check` uses the selected order's face pencil, mode capacity and
+channel-completeness validation, matching `geode driven`.
 
 The report's `mesh` block records `element_order` and `n_dofs` (global DOFs
 before PEC elimination); `n_interior` is the order-2 system size. At order 2

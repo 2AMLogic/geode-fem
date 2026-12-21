@@ -1701,8 +1701,13 @@ pub fn load_parsed(
         upml_of_tet: &upml_of_tet,
     };
     let conductor_edges = conductor_edge_set(&pec, &leontovich);
-    let mut wave_ports =
-        resolve_wave_ports(&spec.wave_ports, &tags.wave, &port_materials, &surface)?;
+    let mut wave_ports = resolve_wave_ports(
+        &spec.wave_ports,
+        spec.element_order,
+        &tags.wave,
+        &port_materials,
+        &surface,
+    )?;
 
     // ---- capacitance conductors --------------------------------------
     let capacitance = match &spec.capacitance {

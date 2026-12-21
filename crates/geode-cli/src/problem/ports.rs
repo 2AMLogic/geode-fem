@@ -75,6 +75,7 @@ impl PortMaterials<'_> {
         &self,
         surf: &Surface,
         normal: [f64; 3],
+        order: crate::spec::ElementOrderSpec,
     ) -> Result<PortFill, CliError> {
         let name = &surf.name;
         let keys: std::collections::HashSet<[u32; 3]> =
@@ -93,6 +94,19 @@ impl PortMaterials<'_> {
         let tet = *touching
             .first()
             .expect("a wave-port surface's triangles are tet faces (checked on resolution)");
+
+        // The order-2 geometric termination uses a fixed medium, and the
+        // order-2 hybrid sweep does not support conducting faces (#1905).
+        if order == crate::spec::ElementOrderSpec::P2
+            && touching
+                .iter()
+                .any(|&t| self.sigma_tet.get(t).is_some_and(|&s| s != 0.0))
+        {
+            return Err(invalid(format!(
+                "element_order = 2 is not supported with wave port `{name}`: its face is \
+                 on a conducting fill (issue #1905); use element_order = 1 or a non-conducting port face"
+            )));
+        }
 
         // A stretched absorbing-region tet is not a port medium.
         for &t in &touching {
@@ -281,6 +295,7 @@ impl PortMaterials<'_> {
         spec: &WavePortSpec,
         edges: &[[u32; 2]],
         pec_mask: &[bool],
+        order: crate::spec::ElementOrderSpec,
     ) -> Result<Option<HybridPortDef>, CliError> {
         let name = &w.surface.name;
         let mesh = &self.tagged.mesh;
@@ -364,7 +379,10 @@ impl PortMaterials<'_> {
         // Options, with the CLI defaults (spec docs).
         let hs = spec.hybrid.unwrap_or_default();
         let k = w.a_inc.len();
-        let max = face.max_modes();
+        let max = match order {
+            crate::spec::ElementOrderSpec::P1 => face.max_modes(),
+            crate::spec::ElementOrderSpec::P2 => face.max_modes_p2(),
+        };
         if k > max {
             return Err(invalid(format!(
                 "wave port `{name}`: n_modes = {k} but the hybrid port face holds only {max} \
@@ -1106,6 +1124,7 @@ pub(super) fn conductor_edge_set(
 /// `route_wave_ports`, which needs the PEC mask this runs before.
 pub(super) fn resolve_wave_ports(
     specs: &[WavePortSpec],
+    order: crate::spec::ElementOrderSpec,
     tags: &[i32],
     materials: &PortMaterials<'_>,
     surface: &dyn Fn(&str, i32, &str) -> Result<Surface, CliError>,
@@ -1120,7 +1139,7 @@ pub(super) fn resolve_wave_ports(
                     w.physical_group
                 ))
             })?;
-        let fill = materials.resolve_fill(&surf, projection.normal)?;
+        let fill = materials.resolve_fill(&surf, projection.normal, order)?;
         let a_inc = match &w.a_inc {
             Some(a) => a.iter().map(|&[re, im]| c64::new(re, im)).collect(),
             None => vec![c64::new(1.0, 0.0); w.n_modes],
@@ -1169,7 +1188,7 @@ pub(super) fn route_wave_ports(
     // a floating conductor, goes to the hybrid path; the rest stay
     // geometric (homogeneous TE), unchanged.
     for (w, ws) in wave_ports.iter_mut().zip(&spec.wave_ports) {
-        w.hybrid = materials.route_hybrid(w, ws, edges, pec_mask)?;
+        w.hybrid = materials.route_hybrid(w, ws, edges, pec_mask, spec.element_order)?;
     }
     validate_hybrid_routes(spec, wave_ports, materials)?;
     // Hybrid ports carry TE, TM and hybrid modes and have core's own

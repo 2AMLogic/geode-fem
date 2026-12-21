@@ -707,9 +707,7 @@ pub struct WarningResult {
     /// wave-port spec (issue #2007): `"tm_guard"` (the TE-only guard is
     /// warn-only there: a sweep frequency at or above a geometric port's
     /// TM limit, and the library's p=2 resolution note; `wave_port` is the
-    /// port) and, from `check`, `"hybrid_preview_p1"` (the hybrid
-    /// port-face preview is the order-1 face pencil; `wave_port` is the
-    /// hybrid port).
+    /// port).
     pub kind: &'static str,
     /// Wave-port index (spec order), if the warning is about one port.
     pub wave_port: Option<usize>,

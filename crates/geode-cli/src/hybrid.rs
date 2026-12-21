@@ -44,9 +44,10 @@ use faer::c64;
 use geode_core::driven::ports::{
     HybridChannelReport, HybridFaceSweep, HybridPortReport, HybridWavePort, LineImpedance,
     PortWarning, PortWarningKind, WavePortSpec, solve_hybrid_port_face_sweep,
-    solve_mixed_port_spec_sweep_dispersive_with_mode, solve_mixed_port_spec_sweep_on_space,
-    solve_mixed_port_spec_sweep_with_mode, solve_wave_port_spec_sweep_dispersive_with_mode,
-    solve_wave_port_spec_sweep_on_space, solve_wave_port_spec_sweep_with_mode,
+    solve_hybrid_port_face_sweep_on_space, solve_mixed_port_spec_sweep_dispersive_with_mode,
+    solve_mixed_port_spec_sweep_on_space, solve_mixed_port_spec_sweep_with_mode,
+    solve_wave_port_spec_sweep_dispersive_with_mode, solve_wave_port_spec_sweep_on_space,
+    solve_wave_port_spec_sweep_with_mode,
 };
 use geode_core::driven::solve::{DrivenBcs, DrivenError, DrivenMaterials};
 use serde_json::json;
@@ -139,8 +140,13 @@ pub fn face_sweep(p: &Problem, index: usize, accuracy: bool) -> Result<HybridFac
     // (the face `ε(ω)` read from the volume), so the preview does too.
     let dispersive: Option<&dyn Fn(f64) -> Vec<c64>> =
         (!p.dispersion.is_empty()).then_some(&eps_at);
-    solve_hybrid_port_face_sweep(&p.tagged.mesh, &port, index, &omegas, dispersive)
-        .map_err(|e| hybrid_error(p, e))
+    match p.hcurl_space.as_ref() {
+        Some(space) => {
+            solve_hybrid_port_face_sweep_on_space(space, &p.tagged.mesh, &port, index, &omegas)
+        }
+        None => solve_hybrid_port_face_sweep(&p.tagged.mesh, &port, index, &omegas, dispersive),
+    }
+    .map_err(|e| hybrid_error(p, e))
 }
 
 #[cfg(test)]
@@ -429,7 +435,11 @@ pub fn warnings(p: &Problem, ports: &[usize], core: &[PortWarning]) -> Vec<Warni
                     "the port face holds only {} physical mode(s), so {} evanescent mode(s) are \
                      terminated beyond the {} reported channel(s) instead of the default {}; \
                      refine the port face for the full termination",
-                    h.face.max_modes(),
+                    if p.hcurl_space.is_some() {
+                        h.face.max_modes_p2()
+                    } else {
+                        h.face.max_modes()
+                    },
                     h.opts.n_termination_evanescent,
                     w.a_inc.len(),
                     crate::spec::DEFAULT_N_TERMINATION_EVANESCENT

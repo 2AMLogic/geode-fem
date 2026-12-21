@@ -273,6 +273,12 @@ pub fn run(
     if let Some(sens) = p.sensitivity.as_ref().filter(|s| s.n_port) {
         crate::s_sensitivity::line_impedance_error(&p, sens, &solves)?;
     }
+    if outdir.is_some() && p.hcurl_space.is_some() && !p.wave_ports.is_empty() {
+        return Err(CliError::InvalidSpec(
+            "element_order = 2 is not supported with --outdir on a wave-port spec; drop --outdir"
+                .into(),
+        ));
+    }
     // Wave-port specs export nothing, so there is nothing to validate.
     if outdir.is_some() && p.wave_ports.is_empty() {
         validate_export(&p)?;
