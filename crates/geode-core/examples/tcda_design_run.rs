@@ -62,6 +62,14 @@
 //! once every point is there. One p=2 factorization of this mesh is minutes,
 //! so the 50-point sweep can outlast the session running it.
 //!
+//! A reproduction therefore re-solves into a **fresh, empty** output
+//! directory. The default one holds the committed journal, so a p=2 command
+//! run there solves nothing and overwrites the committed record. The
+//! directory must already exist: the journal is opened before the first
+//! solve, and the directory itself is created only when the record is
+//! written. `mktemp -d` makes one and prints its path; keep that path, since
+//! a restart with it is what resumes an interrupted sweep.
+//!
 //! # Knobs (environment)
 //!
 //! | variable | default | meaning |
@@ -75,7 +83,7 @@
 //! | `TCDA_DESIGN_ACTIVE_MARGIN` | unset | epigraph active margin in `|Γ|²`; unset = exact (every point gets its adjoint) |
 //! | `TCDA_DESIGN_BOUND_MM` | `1.0` | outline displacement box, millimetres |
 //! | `TCDA_DESIGN_TIMING_ONLY` | `0` | stop after the timing probe |
-//! | `TCDA_DESIGN_DIR` | `benchmarks/tcda_design` | where `results.toml` is written |
+//! | `TCDA_DESIGN_DIR` | `benchmarks/tcda_design` | where the record is written (`results.toml`; `results_p<order>.toml` and its `results_p<order>.points.toml` journal in a forward re-solve). It must exist, and a journal already there is resumed |
 //!
 //! ```sh
 //! # cost probe first (minutes)
@@ -83,9 +91,16 @@
 //! # then the run, with a budget read off the probe
 //! TCDA_DESIGN_MAX_ITER=40 TCDA_DESIGN_BUDGET_S=7200 \
 //!     cargo run --release -j2 -p geode-core --example tcda_design_run
+//! # a fresh, empty run directory for the forward re-solves, created once; its path is printed
+//! RUN_DIR=$(mktemp -d)
+//! echo "$RUN_DIR"
 //! # the #1581 p=2 forward re-solve of the recorded design (one sweep, hours)
 //! TCDA_DESIGN_FORWARD_FROM=benchmarks/tcda_design/results.toml TCDA_DESIGN_ORDER=2 \
+//!     TCDA_DESIGN_DIR="$RUN_DIR" \
 //!     cargo run --release -j2 -p geode-core --example tcda_design_run
+//! # after an interruption, rerun the same command with the same RUN_DIR and the same
+//! # TCDA_DESIGN_FORWARD_FROM string: the journal in it holds the solved points.
+//! # TCDA_DESIGN_ORDER=1 in the same directory is the 4-minute p=1 check.
 //! ```
 //!
 //! # Re-centre at p=2: the restartable MMA loop (#2006)
