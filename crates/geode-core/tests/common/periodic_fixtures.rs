@@ -1,13 +1,22 @@
 //! Shared fixtures for the periodic-BC goldens (issue #839): structured box
 //! meshes, a deliberately non-translation-symmetric 5-tet split, random node
-//! renumbering, and node jitter.
+//! renumbering, and node jitter; plus the matched two-vacuum-port unit cell
+//! shared by the Floquet suites (`floquet_ports`, `floquet_sensitivity`,
+//! `floquet_prom`; issue #2001).
 //!
 //! Pulled in with `#[path = "common/periodic_fixtures.rs"] mod fixtures;`.
 #![allow(dead_code)] // each test binary uses a subset
 
 use std::collections::BTreeMap;
 
+use burn::tensor::backend::Backend;
+use faer::c64;
+use geode_core::driven::floquet::{FloquetCell, FloquetCellSpec, FloquetPortSpec, FloquetSettings};
+use geode_core::elements::ElementOrder;
 use geode_core::mesh::TetMesh;
+use geode_core::mesh::periodic::{
+    PeriodicMap, PeriodicMatchOptions, boundary_triangles_on_plane, box_periodic_pairs,
+};
 
 /// `[0, a] × [0, b] × [0, c]` with `n = [nx, ny, nz]` hexes per axis, each
 /// split into the 6 right-handed tets of `cube_tet_mesh` (so opposite faces
@@ -215,4 +224,70 @@ pub fn jitter_in_plane(
         n += 1;
     }
     n
+}
+
+/// A matched, renumbered unit cell with its two open faces: the
+/// `[0, size[0]] × [0, size[1]] × [0, size[2]]` box of [`box_tet_mesh`]
+/// (`n` hexes per axis) with renumbered nodes, periodic in x and y through
+/// `map` (default match options), and `bottom` / `top` the boundary
+/// triangles of `z = 0` and `z = size[2]` (plane tolerance
+/// `1e-9 * size[2]`).
+pub struct MatchedCell {
+    pub mesh: TetMesh,
+    pub map: PeriodicMap,
+    /// Boundary triangles of the `z = 0` face (port 0).
+    pub bottom: Vec<[u32; 3]>,
+    /// Boundary triangles of the `z = size[2]` face (port 1).
+    pub top: Vec<[u32; 3]>,
+    pub size: [f64; 3],
+}
+
+/// A [`MatchedCell`] on `box_tet_mesh(n, size)`, renumbered with `seed`.
+pub fn matched_cell(n: [usize; 3], size: [f64; 3], seed: u64) -> MatchedCell {
+    let mut mesh = renumber(&box_tet_mesh(n, size), seed);
+    let pairs = box_periodic_pairs(&mesh, &[0, 1]);
+    let map = PeriodicMap::build(&mut mesh, &pairs, &PeriodicMatchOptions::default()).unwrap();
+    let tol = 1e-9 * size[2];
+    let bottom = boundary_triangles_on_plane(&mesh, 2, 0.0, tol);
+    let top = boundary_triangles_on_plane(&mesh, 2, size[2], tol);
+    MatchedCell {
+        mesh,
+        map,
+        bottom,
+        top,
+        size,
+    }
+}
+
+/// The [`FloquetCell`] of `c` on `mesh` with per-tet `eps_r`, two vacuum
+/// (`ε_r = 1`) ports on `c.bottom` and `c.top`, `settings` and element
+/// order `order`. The lattice is `c.map` and the ports keep the
+/// connectivity of `c`, so `mesh` may be a perturbed copy of `c.mesh` (a
+/// shape finite difference).
+pub fn assemble_vacuum_ports<B: Backend>(
+    c: &MatchedCell,
+    mesh: &TetMesh,
+    eps: &[c64],
+    settings: FloquetSettings,
+    order: ElementOrder,
+    device: &B::Device,
+) -> FloquetCell {
+    let spec = FloquetCellSpec {
+        eps_r: eps,
+        sigma: None,
+        pec_interior_mask: None,
+        ports: [
+            FloquetPortSpec {
+                triangles: &c.bottom,
+                eps_r: 1.0,
+            },
+            FloquetPortSpec {
+                triangles: &c.top,
+                eps_r: 1.0,
+            },
+        ],
+        settings,
+        element_order: order,
+    };
+    FloquetCell::assemble::<B>(mesh, &c.map, &spec, device).unwrap()
 }

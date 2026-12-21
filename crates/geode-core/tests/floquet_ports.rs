@@ -58,7 +58,7 @@ mod rcwa1d;
 mod edge_interp;
 
 use edge_interp::edge_interpolant;
-use fixtures::{box_tet_mesh, renumber};
+use fixtures::{MatchedCell, assemble_vacuum_ports, box_tet_mesh, matched_cell, renumber};
 use rcwa1d::{Rcwa1d, RcwaPol};
 
 type B = TestBackend;
@@ -67,58 +67,18 @@ use FloquetPolarization::{Te, Tm};
 const J: c64 = c64 { re: 0.0, im: 1.0 };
 const ONE: c64 = c64 { re: 1.0, im: 0.0 };
 
-/// A matched, renumbered unit cell with its port triangles.
-struct Cell {
-    mesh: TetMesh,
-    map: PeriodicMap,
-    bottom: Vec<[u32; 3]>,
-    top: Vec<[u32; 3]>,
-}
-
-fn cell(n: [usize; 3], size: [f64; 3], seed: u64) -> Cell {
-    let mut mesh = renumber(&box_tet_mesh(n, size), seed);
-    let pairs = box_periodic_pairs(&mesh, &[0, 1]);
-    let map = PeriodicMap::build(&mut mesh, &pairs, &PeriodicMatchOptions::default()).unwrap();
-    let tol = 1e-9 * size[2];
-    let bottom = boundary_triangles_on_plane(&mesh, 2, 0.0, tol);
-    let top = boundary_triangles_on_plane(&mesh, 2, size[2], tol);
-    Cell {
-        mesh,
-        map,
-        bottom,
-        top,
-    }
-}
-
-fn floquet(c: &Cell, eps: &[c64], settings: FloquetSettings) -> FloquetCell {
+fn floquet(c: &MatchedCell, eps: &[c64], settings: FloquetSettings) -> FloquetCell {
     floquet_at(c, eps, settings, ElementOrder::P1)
 }
 
 /// [`floquet`] at an explicit element order (issue #1628).
 fn floquet_at(
-    c: &Cell,
+    c: &MatchedCell,
     eps: &[c64],
     settings: FloquetSettings,
     order: ElementOrder,
 ) -> FloquetCell {
-    let spec = FloquetCellSpec {
-        eps_r: eps,
-        sigma: None,
-        pec_interior_mask: None,
-        ports: [
-            FloquetPortSpec {
-                triangles: &c.bottom,
-                eps_r: 1.0,
-            },
-            FloquetPortSpec {
-                triangles: &c.top,
-                eps_r: 1.0,
-            },
-        ],
-        settings,
-        element_order: order,
-    };
-    FloquetCell::assemble::<B>(&c.mesh, &c.map, &spec, &device()).unwrap()
+    assemble_vacuum_ports::<B>(c, &c.mesh, eps, settings, order, &device())
 }
 
 /// Analytic transfer-matrix `(r, t)` of a layer stack between two vacuum
@@ -216,7 +176,7 @@ fn empty_cell_errors(
     angles: &[(f64, f64)],
     verbose: bool,
 ) -> (f64, f64, f64) {
-    let c = cell([nxy, nxy, nz], [A_CELL, A_CELL, L_CELL], 7);
+    let c = matched_cell([nxy, nxy, nz], [A_CELL, A_CELL, L_CELL], 7);
     let eps = vec![ONE; c.mesh.n_tets()];
     let fc = floquet(&c, &eps, FloquetSettings::default());
     let (mut worst_s11, mut worst_s21, mut worst_energy) = (0.0_f64, 0.0_f64, 0.0_f64);
@@ -304,7 +264,7 @@ fn resolution_warning(warnings: &[String]) -> Option<&String> {
 /// exactly zero), the estimated floor, and whether the solve warned.
 fn wide_cell_floor(per_tenth: usize, angles: &[(f64, f64)]) -> Vec<(f64, f64, bool)> {
     let (nxy, nz) = (6 * per_tenth, 10 * per_tenth);
-    let c = cell([nxy, nxy, nz], [A_WIDE, A_WIDE, L_CELL], 7);
+    let c = matched_cell([nxy, nxy, nz], [A_WIDE, A_WIDE, L_CELL], 7);
     let eps = vec![ONE; c.mesh.n_tets()];
     let fc = floquet(&c, &eps, FloquetSettings::default());
     // The port-face edge the code measures is the diagonal of the split.
@@ -418,7 +378,7 @@ fn specular_floor_estimate_tracks_the_empty_cell_and_warns_only_when_coarse() {
     assert!((mc / mf).log2() > 1.7, "the measured floor is O(h²)");
 
     // λ/100 grid: no solve needed, the channel set carries the warnings.
-    let c = cell([12, 12, 4], [0.3, 0.3, 0.1], 7);
+    let c = matched_cell([12, 12, 4], [0.3, 0.3, 0.1], 7);
     let eps = vec![ONE; c.mesh.n_tets()];
     let fc = floquet(&c, &eps, FloquetSettings::default());
     for &(theta, phi) in &all {
@@ -448,7 +408,7 @@ fn specular_floor_estimate_tracks_the_empty_cell_and_warns_only_when_coarse() {
 /// and skips a port whose specular order does not propagate.
 #[test]
 fn specular_floor_estimate_uses_the_port_medium_and_skips_a_cut_off_port() {
-    let c = cell([2, 2, 4], [0.1, 0.1, 0.2], 5);
+    let c = matched_cell([2, 2, 4], [0.1, 0.1, 0.2], 5);
     let glass = 2.25;
     let eps: Vec<c64> = (0..c.mesh.n_tets())
         .map(|t| {
@@ -509,7 +469,7 @@ const SLAB_NZ: usize = 80;
 const Z1: f64 = 0.35;
 const Z2: f64 = 0.65;
 
-fn slab_eps(c: &Cell) -> Vec<c64> {
+fn slab_eps(c: &MatchedCell) -> Vec<c64> {
     (0..c.mesh.n_tets())
         .map(|t| {
             let z = centroid(&c.mesh, t)[2];
@@ -528,7 +488,7 @@ fn slab_layers() -> [(f64, f64); 3] {
     ignore = "direct solves are slow in debug; runs in release CI"
 )]
 fn dielectric_slab_matches_fresnel_te_tm_including_brewster() {
-    let c = cell([SLAB_NXY, SLAB_NXY, SLAB_NZ], [A_CELL, A_CELL, L_CELL], 11);
+    let c = matched_cell([SLAB_NXY, SLAB_NXY, SLAB_NZ], [A_CELL, A_CELL, L_CELL], 11);
     let eps = slab_eps(&c);
     let fc = floquet(&c, &eps, FloquetSettings::default());
     let brewster = EPS_SLAB.sqrt().atan().to_degrees();
@@ -594,7 +554,7 @@ fn dielectric_slab_matches_fresnel_te_tm_including_brewster() {
 )]
 fn vacuum_glass_interface_normalizes_by_admittance_and_handles_total_internal_reflection() {
     const EPS_G: f64 = 2.25;
-    let c = cell([3, 3, 80], [A_CELL, A_CELL, L_CELL], 41);
+    let c = matched_cell([3, 3, 80], [A_CELL, A_CELL, L_CELL], 41);
     let eps: Vec<c64> = (0..c.mesh.n_tets())
         .map(|t| {
             c64::new(
@@ -703,7 +663,7 @@ fn vacuum_glass_interface_normalizes_by_admittance_and_handles_total_internal_re
 /// A high-contrast brick that breaks every mirror symmetry of the cell (and
 /// the plane of incidence at φ = 30°), so S is non-symmetric in the ports
 /// and cross-polarizing.
-fn brick_eps(c: &Cell) -> Vec<c64> {
+fn brick_eps(c: &MatchedCell) -> Vec<c64> {
     (0..c.mesh.n_tets())
         .map(|t| {
             let p = centroid(&c.mesh, t);
@@ -723,8 +683,8 @@ fn brick_eps(c: &Cell) -> Vec<c64> {
         .collect()
 }
 
-fn brick_cell() -> Cell {
-    cell([6, 6, 40], [A_BRICK, A_BRICK, L_CELL], 23)
+fn brick_cell() -> MatchedCell {
+    matched_cell([6, 6, 40], [A_BRICK, A_BRICK, L_CELL], 23)
 }
 
 #[test]
@@ -981,7 +941,7 @@ fn floquet_ports_agree_with_an_upml_terminated_cell_at_normal_incidence() {
 
     let (nxy, h) = (2usize, 0.0125);
     // Floquet cell [0, L].
-    let c = cell(
+    let c = matched_cell(
         [nxy, nxy, (L_CELL / h).round() as usize],
         [A_CELL, A_CELL, L_CELL],
         31,
@@ -1104,7 +1064,7 @@ fn floquet_ports_agree_with_an_upml_terminated_cell_at_normal_incidence() {
 fn propagating_higher_orders_and_bad_specs_are_typed_errors() {
     // Period 1.5 > λ/(1 + sin θ) at θ = 75° (λ = 2π/2.5 ≈ 2.51): the (−1, 0)
     // order propagates. At normal incidence it does not.
-    let c = cell([4, 4, 4], [1.5, 1.5, 0.5], 3);
+    let c = matched_cell([4, 4, 4], [1.5, 1.5, 0.5], 3);
     let eps = vec![ONE; c.mesh.n_tets()];
     let fc = floquet(&c, &eps, FloquetSettings::default());
     assert!(
@@ -1444,7 +1404,7 @@ fn rcwa_oracle_is_self_consistent() {
     ignore = "direct solves are slow in debug; runs in release CI"
 )]
 fn empty_cell_with_propagating_diffraction_orders_is_transparent() {
-    let c = cell([15, 2, 20], [1.5, 0.1, 1.0], 11);
+    let c = matched_cell([15, 2, 20], [1.5, 0.1, 1.0], 11);
     let eps = vec![ONE; c.mesh.n_tets()];
     let fc = floquet(&c, &eps, FloquetSettings::default());
     for (theta, phi) in [(75.0, 0.0), (75.0, 20.0), (0.0, 0.0)] {
@@ -1512,7 +1472,7 @@ const G_Z1: f64 = 0.8;
 const G_Z2: f64 = 1.2;
 const G_L: f64 = 2.0;
 
-fn grating_eps(c: &Cell) -> Vec<c64> {
+fn grating_eps(c: &MatchedCell) -> Vec<c64> {
     (0..c.mesh.n_tets())
         .map(|t| {
             let p = centroid(&c.mesh, t);
@@ -1526,7 +1486,7 @@ fn grating_eps(c: &Cell) -> Vec<c64> {
 /// `max |η_FEM − η_RCWA|` over orders −1, 0, +1, reflection and
 /// transmission, TE and TM, at one mesh level; also checks energy.
 fn grating_vs_rcwa(nx: usize, nz: usize, verbose: bool) -> f64 {
-    let c = cell([nx, 2, nz], [G_PERIOD, 0.1, G_L], 5);
+    let c = matched_cell([nx, 2, nz], [G_PERIOD, 0.1, G_L], 5);
     let eps = grating_eps(&c);
     let fc = floquet(
         &c,
@@ -1620,7 +1580,7 @@ fn strip_triangles(mesh: &TetMesh, zs: f64, xa: f64, xb: f64) -> Vec<[u32; 3]> {
 /// width `w` along `y`, period `a`, `E ∥ y`, normal incidence), from the
 /// FEM transmission: `|S₂₁|² = 4x²/(1 + 4x²)` for a shunt `jx`.
 fn strip_reactance(n: [usize; 3], a: f64, w: f64, k0: f64) -> (f64, f64) {
-    let c = cell(n, [a, 0.1, 1.0], 9);
+    let c = matched_cell(n, [a, 0.1, 1.0], 9);
     let tris = strip_triangles(&c.mesh, 0.5, 0.5 * (a - w), 0.5 * (a + w));
     assert!(!tris.is_empty());
     let space = geode_core::assembly::hcurl_space::HcurlSpace::build(
@@ -1733,7 +1693,7 @@ fn warns(w: &[String], needle: &str) -> bool {
 fn rayleigh_grazing_and_decay_warnings_have_sharp_thresholds() {
     // Rayleigh / Wood: the (−1, 0) order at |κ| = b₁ − k_t, k from the
     // requested |k_z|/k on both sides of cutoff.
-    let c = cell([4, 4, 4], [1.5, 1.5, 0.5], 3);
+    let c = matched_cell([4, 4, 4], [1.5, 1.5, 0.5], 3);
     let eps = vec![ONE; c.mesh.n_tets()];
     let fc = floquet(&c, &eps, FloquetSettings::default());
     let (kt, ka) = (0.5, 2.0 * PI / 1.5 - 0.5);
@@ -1769,7 +1729,7 @@ fn rayleigh_grazing_and_decay_warnings_have_sharp_thresholds() {
     // from each port, period 0.3 (|b| = 2π/0.3), no evanescent ring, so the
     // excluded orders (±1, 0), (0, ±1) decay as e^{−α·0.4}. Pick k₀ so that
     // the decay is 0.9e-3 and 1.1e-3.
-    let c = cell([4, 4, 20], [0.3, 0.3, 1.0], 4);
+    let c = matched_cell([4, 4, 20], [0.3, 0.3, 1.0], 4);
     let eps: Vec<c64> = (0..c.mesh.n_tets())
         .map(|t| {
             let z = centroid(&c.mesh, t)[2];
@@ -1801,7 +1761,7 @@ fn rayleigh_grazing_and_decay_warnings_have_sharp_thresholds() {
 fn fixed_label_s_has_the_same_shape_when_orders_switch_on() {
     // Period 1.5, normal incidence: only the specular order propagates at
     // k₀ = 2.5 (λ = 2.51 > 1.5); ±1 switch on by k₀ = 5 (λ = 1.26 < 1.5).
-    let c = cell([8, 2, 8], [1.5, 0.1, 0.5], 3);
+    let c = matched_cell([8, 2, 8], [1.5, 0.1, 0.5], 3);
     let eps = vec![ONE; c.mesh.n_tets()];
     let fc = floquet(&c, &eps, FloquetSettings::default());
     let inc = FloquetIncidence::degrees(0.0, 0.0, 0);
@@ -1854,7 +1814,7 @@ fn fixed_label_s_has_the_same_shape_when_orders_switch_on() {
     ignore = "direct solves are slow in debug; runs in release CI"
 )]
 fn p2_cell_beats_p1_on_the_slab_against_fresnel() {
-    let c = cell([2, 2, 40], [A_CELL, A_CELL, L_CELL], 13);
+    let c = matched_cell([2, 2, 40], [A_CELL, A_CELL, L_CELL], 13);
     let eps = slab_eps(&c);
     let p1 = floquet(&c, &eps, FloquetSettings::default());
     let p2 = floquet_at(&c, &eps, FloquetSettings::default(), ElementOrder::P2);
@@ -1927,7 +1887,7 @@ fn p2_cell_beats_p1_on_the_slab_against_fresnel() {
 fn p2_cell_drives_the_delta_gap_feed() {
     // Inverse of the pre-#1682 refusal test: the feed resolves the edge to
     // its Whitney DOF (`edge_dofs(e)[0]`) and answers on a p=2 cell.
-    let c = cell([2, 2, 4], [A_CELL, A_CELL, 0.2], 3);
+    let c = matched_cell([2, 2, 4], [A_CELL, A_CELL, 0.2], 3);
     let eps = vec![ONE; c.mesh.n_tets()];
     let p2 = floquet_at(&c, &eps, FloquetSettings::default(), ElementOrder::P2);
     let f = p2.factor(K0, [0.0; 3], 0.0).unwrap();
@@ -1961,7 +1921,7 @@ fn p2_delta_gap_feed_agrees_with_p1_where_both_converge() {
     // p=1/p=2 gap shrinks as the mesh resolves the feed edge (h ↓ at a
     // fixed DOF count below); both orders converge to the same continuum
     // answer, p=2 faster.
-    let feed = |c: &Cell, eps: &[c64]| -> (c64, c64) {
+    let feed = |c: &MatchedCell, eps: &[c64]| -> (c64, c64) {
         let fc_p1 = floquet(c, eps, FloquetSettings::default());
         let fc_p2 = floquet_at(c, eps, FloquetSettings::default(), ElementOrder::P2);
         // A mid-height feed edge (the mesh-edge table is the same at both
@@ -1994,7 +1954,7 @@ fn p2_delta_gap_feed_agrees_with_p1_where_both_converge() {
     };
     let mut prev: Option<(c64, c64, f64)> = None;
     for a in [0.1, 0.05, 0.025] {
-        let c = cell([2, 2, 40], [a, a, L_CELL], 13);
+        let c = matched_cell([2, 2, 40], [a, a, L_CELL], 13);
         let eps = vec![ONE; c.mesh.n_tets()];
         let (z1, z2) = feed(&c, &eps);
         let (dz, dre) = (
@@ -2028,7 +1988,7 @@ fn p2_delta_gap_feed_agrees_with_p1_where_both_converge() {
 #[test]
 fn p2_scan_impedance_rejects_an_out_of_range_feed_edge() {
     use geode_core::assembly::hcurl_space::HcurlSpace;
-    let c = cell([2, 2, 4], [A_CELL, A_CELL, 0.2], 3);
+    let c = matched_cell([2, 2, 4], [A_CELL, A_CELL, 0.2], 3);
     let eps = vec![ONE; c.mesh.n_tets()];
     let p2 = floquet_at(&c, &eps, FloquetSettings::default(), ElementOrder::P2);
     let space = HcurlSpace::build(&c.mesh, ElementOrder::P2);
@@ -2055,7 +2015,7 @@ fn p2_pec_eliminated_feed_edge_answers_none() {
     // pair is eliminated together — a lone-half mask is a typed
     // `InvalidSpec` at assemble, see
     // `p2_pec_mask_rejects_an_edge_whose_w_and_q_disagree`.)
-    let c = cell([2, 2, 4], [A_CELL, A_CELL, 0.2], 3);
+    let c = matched_cell([2, 2, 4], [A_CELL, A_CELL, 0.2], 3);
     let eps = vec![ONE; c.mesh.n_tets()];
     let space = HcurlSpace::build(&c.mesh, ElementOrder::P2);
     // An interior feed edge through the cell centre: off the ports and the
@@ -2136,7 +2096,7 @@ fn p2_pec_mask_rejects_an_edge_whose_w_and_q_disagree() {
     // cell). A lone W elimination factored fine. Both are malformed PEC
     // shapes: the shared assemble pre-check rejects a `{W, Q}` pair whose
     // mask values disagree, naming the edge, before any port work.
-    let c = cell([2, 2, 4], [A_CELL, A_CELL, 0.2], 3);
+    let c = matched_cell([2, 2, 4], [A_CELL, A_CELL, 0.2], 3);
     let eps = vec![ONE; c.mesh.n_tets()];
     let space = HcurlSpace::build(&c.mesh, ElementOrder::P2);
     // An interior edge through the cell centre (same pick as the feed test
@@ -2227,7 +2187,7 @@ fn p2_pec_mask_rejects_a_face_whose_phis_disagree() {
     // malformed PEC shapes: the shared assemble pre-check rejects a
     // `(φ0, φ1)` pair whose mask values disagree, naming the face, before
     // any port work.
-    let c = cell([2, 2, 4], [A_CELL, A_CELL, 0.2], 3);
+    let c = matched_cell([2, 2, 4], [A_CELL, A_CELL, 0.2], 3);
     let eps = vec![ONE; c.mesh.n_tets()];
     let space = HcurlSpace::build(&c.mesh, ElementOrder::P2);
     let coords = |f: &[u32; 3], k: usize| {
