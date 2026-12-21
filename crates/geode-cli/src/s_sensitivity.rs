@@ -1364,7 +1364,8 @@ fn parameter_summary(
 }
 
 /// The parameter's natural scale (the FD step and floor scale), in its own
-/// unit: `|ε′|` for `eps_r`; `|ε_r|` for `eps_r_imag` and `1` for
+/// unit: `|ε′|` for `eps_r` (or 1 at a zero diagonal component);
+/// `|ε_r|` for `eps_r_imag` and `1` for
 /// `tan δ` — a loss step is a step of the same relative size in `ε_r` as an
 /// `eps_r` step (a step relative to a small `ε″` itself sits in the solve's
 /// round-off); a shape parameter's motion length (the stretch extent, else
@@ -1374,6 +1375,7 @@ fn parameter_scale(p: &Problem, prm: &SensitivityParameter) -> f64 {
         (Some(sh), _) => sh.fd_length * p.length_unit_m(),
         (None, SensitivityParameterKind::EpsRImag) => p.regions[prm.region].eps_r.norm(),
         (None, SensitivityParameterKind::TanDelta) => 1.0,
+        (None, SensitivityParameterKind::EpsR) if prm.axis.is_some() && prm.value == 0.0 => 1.0,
         // σ = 0 at the design point has no relative scale: a step of 1 S/m
         // (a lossy-silicon scale) is tiny against the 10 S/m cookbook value
         // and keeps the FD above round-off; a σ > 0 steps relative to itself.
