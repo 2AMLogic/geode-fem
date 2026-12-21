@@ -491,9 +491,11 @@ fn forward_resolve(record: &str, order: ElementOrder, out_dir: &Path) {
     println!("grid: {n_points} points, z_ref={Z_REF}");
     println!("build: {:.1} s", secs(t_build));
 
-    let (cell, _, _) = d
+    let (cell, mesh, _) = d
         .assemble(&theta)
         .expect("the recorded design is a valid mesh");
+    let vol_ratio = min_tet_volume_ratio(&d.parts().mesh, &mesh);
+    drop(mesh);
     let t_fwd = Instant::now();
     let mut reused = 0usize;
     let mut journal = Journal::load(out_dir, record, degree, &theta, &grid);
@@ -538,11 +540,7 @@ fn forward_resolve(record: &str, order: ElementOrder, out_dir: &Path) {
         describe(&wc.worst_point)
     );
 
-    // The same no-solve checks the p=1 record states for this design.
-    let (nodes, _) = d.morph(&theta).expect("the recorded morph");
-    let mut moved = d.parts().mesh.clone();
-    moved.nodes.copy_from_slice(&nodes);
-    let vol_ratio = min_tet_volume_ratio(&d.parts().mesh, &moved);
+    // The same sampled constraints the p=1 record states for this design.
     let cons = d
         .param()
         .constraints_sampled(&theta)
@@ -970,9 +968,11 @@ fn main() {
     // A fresh driver on the final design, so the recorded table is the
     // product of one assembly the record can be re-run against.
     let mut final_d = build(n_edge, &grid, order);
-    let (cell, _, _) = final_d
+    let (cell, mesh, _) = final_d
         .assemble(&theta)
         .expect("the final design is a valid mesh");
+    let vol_ratio = min_tet_volume_ratio(&final_d.parts().mesh, &mesh);
+    drop(mesh);
     let wc = max_gamma_active(&grid, |w, t, p| {
         final_d
             .gamma_at(
@@ -986,13 +986,6 @@ fn main() {
             .map_err(|e| e.message)
     })
     .expect("the final 50-point sweep");
-
-    // Mesh quality at the final design (AC 2): the honesty clause already
-    // refuses an inverted mesh, so record the margin it had.
-    let (nodes, _) = final_d.morph(&theta).expect("the final morph");
-    let mut moved = final_d.parts().mesh.clone();
-    moved.nodes.copy_from_slice(&nodes);
-    let vol_ratio = min_tet_volume_ratio(&final_d.parts().mesh, &moved);
 
     // Manufacturability at the final design (AC 2), sampled, not folded.
     let cons = final_d
