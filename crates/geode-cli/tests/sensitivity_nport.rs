@@ -1634,6 +1634,34 @@ fn anisotropic_block_between_wave_ports_check_gradient_agrees() {
     }
 }
 
+/// A legacy-shaped spec — exactly one lumped port, an `eps_r` parameter,
+/// no `observables` / `frequencies` — takes the N-port path when a material
+/// has `eps_r_diag`: the one-port `|S11|²` adjoint differentiates the
+/// scalar operator and has no component columns.
+#[test]
+fn legacy_shaped_anisotropic_spec_takes_the_n_port_path() {
+    let spec = block_spec("diag-one-port", Ports::Lumped, |v| {
+        v["materials"] = json!([{"physical_group": "slab", "eps_r_diag": diag_json(BLOCK_DIAG)}]);
+        let sheet = v["ports"][0].clone();
+        v["ports"] = json!([sheet]);
+        v["sensitivity"] = json!({"parameters": [{"kind": "eps_r", "physical_group": "slab"}]});
+    });
+    let r = ok(
+        &geode(&["driven", spec.to_str().unwrap(), "--check-gradient"]),
+        "geode driven --check-gradient (anisotropic, one port)",
+    );
+    // `assert_fd_agreement` pins `observable = "driven_observables"` and
+    // `method = "adjoint_s_matrix"` (the legacy report is `s11_mag_sq`).
+    let s = assert_fd_agreement(&r, "anisotropic one-port block guide");
+    let names: Vec<&str> = s["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["slab.eps_r_xx", "slab.eps_r_yy", "slab.eps_r_zz"]);
+}
+
 /// Three equal components are the isotropic point: the three columns sum
 /// to the `eps_r` gradient of the same spec written with a scalar `eps_r`
 /// (`∂/∂ε = Σ_a ∂/∂ε_aa`), on two different forwards (tensor and scalar).
