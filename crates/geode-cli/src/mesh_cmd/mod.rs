@@ -743,6 +743,43 @@ fn bare_spec(mesh_path: PathBuf, length_unit_m: f64, materials: Vec<MaterialSpec
     }
 }
 
+/// How a starter spec carries a generated dielectric slab's loss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlabLoss {
+    /// The driven spec: the full complex `eps_r` and the optional
+    /// `conductivity_s_m`.
+    Lossy,
+    /// The capacitance and eigen specs: `Re eps_r` and no conductivity —
+    /// a static solve and the Bloch pencil have no loss term.
+    Lossless,
+}
+
+/// One [`MaterialSpec`] per generated dielectric slab, in slab order, each
+/// wired to its volume group: the single place the starter specs build
+/// them, so a change to the generated defaults is made once.
+fn slab_materials(r: &ResolvedLayout, script: &GeoScript, loss: SlabLoss) -> Vec<MaterialSpec> {
+    r.layout
+        .dielectrics
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let (eps_r, conductivity_s_m) = match loss {
+                SlabLoss::Lossy => (d.eps_r, d.conductivity_s_m),
+                SlabLoss::Lossless => ([d.eps_r[0], 0.0], None),
+            };
+            MaterialSpec {
+                physical_group: group_name(script, GroupRole::Dielectric(i)),
+                eps_r,
+                mu_r: 1.0,
+                dispersion: None,
+                eps_r_diag: None,
+                mu_r_diag: None,
+                conductivity_s_m,
+            }
+        })
+        .collect()
+}
+
 /// The driven starter spec: every slab's `eps_r` and `conductivity_s_m`,
 /// PEC outer walls and conductors, one lumped port per layout port
 /// (explicit width / length), UPML absorbing regions if requested, a
@@ -750,9 +787,7 @@ fn bare_spec(mesh_path: PathBuf, length_unit_m: f64, materials: Vec<MaterialSpec
 fn starter_spec_driven(r: &ResolvedLayout, script: &GeoScript, mesh_path: PathBuf) -> ProblemSpec {
     let l = &r.layout;
     let name = |role: GroupRole| group_name(script, role);
-    let slabs: Vec<String> = (0..l.dielectrics.len())
-        .map(|i| name(GroupRole::Dielectric(i)))
-        .collect();
+    let materials = slab_materials(r, script, SlabLoss::Lossy);
     let floquet = r.meshes_floquet_ports();
     // A periodic driven cell has no outer walls: its z walls are the ports.
     let mut pec = if floquet {
@@ -771,20 +806,6 @@ fn starter_spec_driven(r: &ResolvedLayout, script: &GeoScript, mesh_path: PathBu
             None => pec.push(name(GroupRole::Conductor(i))),
         }
     }
-    let materials = l
-        .dielectrics
-        .iter()
-        .zip(&slabs)
-        .map(|(d, g)| MaterialSpec {
-            physical_group: g.clone(),
-            eps_r: d.eps_r,
-            mu_r: 1.0,
-            dispersion: None,
-            eps_r_diag: None,
-            mu_r_diag: None,
-            conductivity_s_m: d.conductivity_s_m,
-        })
-        .collect();
     ProblemSpec {
         boundary_conditions: BoundaryConditionsSpec {
             pec,
@@ -810,7 +831,7 @@ fn starter_spec_driven(r: &ResolvedLayout, script: &GeoScript, mesh_path: PathBu
                 };
                 let i = (0..l.dielectrics.len())
                     .max_by(|&a, &b| key(&l.dielectrics[a]).total_cmp(&key(&l.dielectrics[b])))?;
-                (l.dielectrics[i].eps_r != [1.0, 0.0]).then(|| slabs[i].clone())
+                (l.dielectrics[i].eps_r != [1.0, 0.0]).then(|| materials[i].physical_group.clone())
             };
             [false, true]
                 .map(|hi| spec::FloquetPortSpec {
@@ -829,10 +850,10 @@ fn starter_spec_driven(r: &ResolvedLayout, script: &GeoScript, mesh_path: PathBu
         }),
         absorbing_regions: match l.boundary {
             BoundaryDef::Pec {} => Vec::new(),
-            BoundaryDef::Upml { thickness, sigma_0 } => slabs
+            BoundaryDef::Upml { thickness, sigma_0 } => materials
                 .iter()
-                .map(|g| UpmlSpec {
-                    physical_group: g.clone(),
+                .map(|m| UpmlSpec {
+                    physical_group: m.physical_group.clone(),
                     thickness,
                     sigma_0,
                 })
@@ -877,20 +898,7 @@ fn starter_spec_capacitance(
 ) -> ProblemSpec {
     let l = &r.layout;
     let name = |role: GroupRole| group_name(script, role);
-    let materials = l
-        .dielectrics
-        .iter()
-        .enumerate()
-        .map(|(i, d)| MaterialSpec {
-            physical_group: name(GroupRole::Dielectric(i)),
-            eps_r: [d.eps_r[0], 0.0],
-            mu_r: 1.0,
-            dispersion: None,
-            eps_r_diag: None,
-            mu_r_diag: None,
-            conductivity_s_m: None,
-        })
-        .collect();
+    let materials = slab_materials(r, script, SlabLoss::Lossless);
     let terminals = (0..r.groups.len())
         .filter(|&g| !r.groups[g].ground)
         .map(|g| name(GroupRole::Conductor(g)))
@@ -964,20 +972,7 @@ fn periodic_pairs(r: &ResolvedLayout, script: &GeoScript) -> Vec<PeriodicSpec> {
 fn starter_spec_eigen(r: &ResolvedLayout, script: &GeoScript, mesh_path: PathBuf) -> ProblemSpec {
     let l = &r.layout;
     let name = |role: GroupRole| group_name(script, role);
-    let materials = l
-        .dielectrics
-        .iter()
-        .enumerate()
-        .map(|(i, d)| MaterialSpec {
-            physical_group: name(GroupRole::Dielectric(i)),
-            eps_r: [d.eps_r[0], 0.0],
-            mu_r: 1.0,
-            dispersion: None,
-            eps_r_diag: None,
-            mu_r_diag: None,
-            conductivity_s_m: None,
-        })
-        .collect();
+    let materials = slab_materials(r, script, SlabLoss::Lossless);
     let mut pec = vec![name(GroupRole::OuterBoundary)];
     pec.extend((0..r.groups.len()).map(|i| name(GroupRole::Conductor(i))));
     let periodic = periodic_pairs(r, script);
@@ -1087,16 +1082,19 @@ mod tests {
         assert_eq!(spec.boundary_conditions.pec.len(), 3);
     }
 
-    /// A slab's `conductivity_s_m` (issue #1288) reaches the driven starter
-    /// spec's material; the capacitance and eigen starters have no
-    /// conduction term and leave it out, as they do the loss in `eps_r`.
+    /// A slab's `conductivity_s_m` (issue #1288) and the loss in its
+    /// `eps_r` reach the driven starter spec's material, which keeps the
+    /// full complex permittivity; the capacitance and eigen starters have
+    /// no loss term and carry `Re eps_r` alone. All three share one
+    /// construction, so they keep the slab order, the slab group names
+    /// and the default fields.
     #[test]
     fn slab_conductivity_reaches_only_the_driven_starter_spec() {
         let layout: Layout = serde_json::from_value(serde_json::json!({
             "schema_version": 1,
             "length_unit_m": 1e-6,
             "dielectrics": [
-                {"name": "substrate", "z_bottom": -10, "thickness": 10, "eps_r": [11.9, 0],
+                {"name": "substrate", "z_bottom": -10, "thickness": 10, "eps_r": [11.9, -0.05],
                  "conductivity_s_m": 2.0},
                 {"name": "air", "z_bottom": 0, "thickness": 20}
             ],
@@ -1113,11 +1111,51 @@ mod tests {
             let script = geo::generate(&r, "test");
             starter_spec(&r, &script, PathBuf::from("m.msh"))
         };
+        for analysis in [
+            MeshAnalysis::Driven,
+            MeshAnalysis::Capacitance,
+            MeshAnalysis::Eigen,
+        ] {
+            let s = spec(analysis);
+            let groups: Vec<&str> = s
+                .materials
+                .iter()
+                .map(|m| m.physical_group.as_str())
+                .collect();
+            assert_eq!(
+                groups,
+                ["substrate", "air"],
+                "{:?}: slab order and group names",
+                analysis.name()
+            );
+            assert!(
+                s.materials.iter().all(|m| m.mu_r == 1.0
+                    && m.dispersion.is_none()
+                    && m.eps_r_diag.is_none()
+                    && m.mu_r_diag.is_none()),
+                "{:?}: default fields",
+                analysis.name()
+            );
+        }
         let driven = spec(MeshAnalysis::Driven);
-        assert_eq!(driven.materials[0].conductivity_s_m, Some(2.0));
-        assert_eq!(driven.materials[1].conductivity_s_m, None);
+        assert_eq!(
+            (
+                driven.materials[0].eps_r,
+                driven.materials[0].conductivity_s_m
+            ),
+            ([11.9, -0.05], Some(2.0))
+        );
+        assert_eq!(
+            (
+                driven.materials[1].eps_r,
+                driven.materials[1].conductivity_s_m
+            ),
+            ([1.0, 0.0], None)
+        );
         for analysis in [MeshAnalysis::Capacitance, MeshAnalysis::Eigen] {
             let s = spec(analysis);
+            assert_eq!(s.materials[0].eps_r, [11.9, 0.0], "{:?}", analysis.name());
+            assert_eq!(s.materials[1].eps_r, [1.0, 0.0], "{:?}", analysis.name());
             assert!(
                 s.materials.iter().all(|m| m.conductivity_s_m.is_none()),
                 "{:?}",
@@ -1166,6 +1204,44 @@ mod tests {
         let s = spec(stack([(&air, 0.0), (&slab, 6.0)]));
         assert_eq!(s.floquet_ports[0].medium, None);
         assert_eq!(s.floquet_ports[1].medium.as_deref(), Some("slab"));
+    }
+
+    /// A UPML layout lists every dielectric slab as an absorbing region, in
+    /// slab order and named after the material entries' groups: the starter
+    /// spec keeps one list of slab groups, not a parallel one.
+    #[test]
+    fn upml_regions_follow_the_slab_material_groups() {
+        let layout: Layout = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "length_unit_m": 1e-3,
+            "dielectrics": [
+                {"name": "substrate", "z_bottom": -10, "thickness": 10, "eps_r": [4.4, -0.08]},
+                {"name": "air", "z_bottom": 0, "thickness": 20}
+            ],
+            "conductors": [{"name": "pads", "z_bottom": 0, "polygons": [
+                {"name": "a", "outer": [[0,0],[20,0],[20,8],[0,8]]},
+                {"name": "b", "outer": [[0,10],[20,10],[20,18],[0,18]]}]}],
+            "ports": [{"name": "p1", "layer": "pads", "between": ["a", "b"]}],
+            "margin": 12,
+            "boundary": {"kind": "upml", "thickness": 5},
+            "mesh": {"size_max": 7, "size_conductor": 3}
+        }))
+        .unwrap();
+        let r = layout.resolve_for(MeshAnalysis::Driven).unwrap();
+        let script = geo::generate(&r, "test");
+        let s = starter_spec_driven(&r, &script, PathBuf::from("m.msh"));
+        let slab_groups: Vec<&str> = s
+            .materials
+            .iter()
+            .map(|m| m.physical_group.as_str())
+            .collect();
+        assert_eq!(slab_groups, ["substrate", "air"]);
+        let regions: Vec<(&str, f64, f64)> = s
+            .absorbing_regions
+            .iter()
+            .map(|u| (u.physical_group.as_str(), u.thickness, u.sigma_0))
+            .collect();
+        assert_eq!(regions, [("substrate", 5.0, 25.0), ("air", 5.0, 25.0)]);
     }
 
     /// The periodic eigen starter spec asks for a `k0` shift scaled to the
