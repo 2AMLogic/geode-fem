@@ -497,7 +497,8 @@ RUN_DIR=$(mktemp -d)
 echo "$RUN_DIR"
 
 # the p=2 cost probe, for #1928's budget: one 50-point pass and one adjoint (hours)
-TCDA_DESIGN_TIMING_ONLY=1 TCDA_DESIGN_ORDER=2 TCDA_DESIGN_DIR="$RUN_DIR" \
+TCDA_DESIGN_TIMING_ONLY=1 TCDA_DESIGN_ORDER=2 TCDA_DESIGN_START_FROM=benchmarks/tcda_design/results.toml \
+    TCDA_DESIGN_MAX_ITER=40 TCDA_DESIGN_DIR="$RUN_DIR" \
     cargo run --release -j2 -p geode-core --example tcda_design_run
 
 # the re-centre, from the #1579 design vector in [run].final_theta_mm
@@ -511,9 +512,13 @@ invocation exits with code 3 and prints `paused (...) after N new solves`;
 a wrapper that reruns the command until it exits 0 is the whole procedure:
 
 ```sh
-until TCDA_DESIGN_ORDER=2 TCDA_DESIGN_START_FROM=benchmarks/tcda_design/results.toml \
+while true; do
+  TCDA_DESIGN_ORDER=2 TCDA_DESIGN_START_FROM=benchmarks/tcda_design/results.toml \
       TCDA_DESIGN_MAX_ITER=40 TCDA_DESIGN_BUDGET_S=9000 TCDA_DESIGN_DIR="$RUN_DIR" \
-      cargo run --release -j2 -p geode-core --example tcda_design_run; do sleep 60; done
+      cargo run --release -j2 -p geode-core --example tcda_design_run && break
+  status=$?
+  [ "$status" -eq 3 ] || exit "$status"
+done
 ```
 
 Three files in the run directory carry the state:
@@ -597,9 +602,9 @@ unchanged, and the uncheckpointed p=1 run is still the default.
 `[design].order` carries the order too, and the record is written once, when
 MMA has finished and the final sweep has every point.
 
-## What CI checks
+## Restart verification
 
-The driver's own tests (`cargo test --release -p geode-core --example tcda_design_run`)
+CI compiles the example. The driver's own tests (`cargo test --release -p geode-core --example tcda_design_run`)
 run at p=1 on a two-point grid and are release-only, like the solves in
 `tcda_design.rs`:
 

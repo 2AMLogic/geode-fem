@@ -364,9 +364,6 @@ impl SolveJournal {
             }
             offset = next;
         }
-        if journal.reserve_s > 0.0 {
-            journal.reserve_s += PERSIST_MARGIN_S;
-        }
         if intact_end < text.len() {
             journal
                 .file
@@ -534,7 +531,7 @@ impl SolveJournal {
     /// # Errors
     ///
     /// [`EvalError`] once the invocation is to stop.
-    pub fn boundary(&mut self) -> Result<(), EvalError> {
+    fn boundary(&mut self, needs_solve: bool) -> Result<(), EvalError> {
         if let Some(p) = self.paused {
             return Err(Self::pause_error(p));
         }
@@ -542,7 +539,11 @@ impl SolveJournal {
             self.paused = Some(Pause::StopAfter);
             return Err(Self::pause_error(Pause::StopAfter));
         }
-        let need = Duration::from_secs_f64(self.reserve_s.max(0.0) + PERSIST_MARGIN_S);
+        let need = if needs_solve {
+            Duration::from_secs_f64(self.reserve_s + PERSIST_MARGIN_S)
+        } else {
+            Duration::ZERO
+        };
         if let Some(deadline) = self.deadline
             && Instant::now() + need >= deadline
         {
@@ -671,6 +672,12 @@ impl SolveJournal {
             .iter()
             .filter(|((d, s, _), _)| *d == id && *s == kind)
             .fold((0, 0.0), |(n, t), (_, r)| (n + 1, t + r.seconds))
+    }
+
+    /// Solver time recorded for one point, independent of later adjoints.
+    pub fn point_seconds(&self, theta: &[f64], kind: SolveKind, k: usize) -> Option<f64> {
+        let id = *self.ids.get(&design_key(theta))?;
+        Some(self.solves.get(&(id, kind, k))?.seconds)
     }
 
     /// Seconds this invocation has run so far.
@@ -1077,11 +1084,12 @@ impl TcdaDesign {
         mut journal: Option<&mut SolveJournal>,
     ) -> Result<Vec<f64>, EvalError> {
         if let Some(j) = journal.as_deref_mut() {
-            j.boundary()?;
             if let Some(a) = j.forward_values(x) {
+                j.boundary(false)?;
                 j.count_replays(SolveKind::Forward, self.grid.len());
                 return Ok(a);
             }
+            j.boundary(true)?;
         }
         let (cell, _, _) = self.assemble(x)?;
         let mut out = Vec::with_capacity(self.grid.len());
@@ -1093,7 +1101,7 @@ impl TcdaDesign {
                         j.count_replays(SolveKind::Forward, 1);
                         g
                     } else {
-                        j.boundary()?;
+                        j.boundary(true)?;
                         let t = Instant::now();
                         let g = self.gamma_at(&cell, pt)?;
                         j.record_forward(x, i, g, t.elapsed().as_secs_f64());
@@ -1115,12 +1123,13 @@ impl TcdaDesign {
         mut journal: Option<&mut SolveJournal>,
     ) -> Result<Vec<f64>, EvalError> {
         if let Some(j) = journal.as_deref_mut() {
-            j.boundary()?;
             if let Some(g) = j.adjoint(x, k) {
                 let g = g.to_vec();
+                j.boundary(false)?;
                 j.count_replays(SolveKind::Adjoint, 1);
                 return Ok(g);
             }
+            j.boundary(true)?;
         }
         let t = Instant::now();
         let vjp = self.vjp_at(k, x)?;

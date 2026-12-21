@@ -161,14 +161,16 @@
 //! ```sh
 //! RUN_DIR=$(mktemp -d)   # once; keep the printed path for every resume
 //! # the p=2 cost probe for #1928's budget (hours; resumable)
-//! TCDA_DESIGN_TIMING_ONLY=1 TCDA_DESIGN_ORDER=2 TCDA_DESIGN_DIR="$RUN_DIR" \
+//! TCDA_DESIGN_TIMING_ONLY=1 TCDA_DESIGN_ORDER=2 TCDA_DESIGN_START_FROM=benchmarks/tcda_design/results.toml \
+//!     TCDA_DESIGN_MAX_ITER=40 TCDA_DESIGN_DIR="$RUN_DIR" \
 //!     cargo run --release -j2 -p geode-core --example tcda_design_run
 //! # the re-centre: start from the #1579 design; resume with the same command
 //! TCDA_DESIGN_ORDER=2 TCDA_DESIGN_START_FROM=benchmarks/tcda_design/results.toml \
 //!     TCDA_DESIGN_MAX_ITER=40 TCDA_DESIGN_BUDGET_S=9000 TCDA_DESIGN_DIR="$RUN_DIR" \
 //!     cargo run --release -j2 -p geode-core --example tcda_design_run
 //! # the p=1 reduced-grid check of the restart machinery (minutes)
-//! TCDA_DESIGN_RESTARTABLE=1 TCDA_DESIGN_GRID=reduced TCDA_DESIGN_DIR="$RUN_DIR" \
+//! P1_DIR=$(mktemp -d)
+//! TCDA_DESIGN_RESTARTABLE=1 TCDA_DESIGN_GRID=reduced TCDA_DESIGN_DIR="$P1_DIR" \
 //!     cargo run --release -j2 -p geode-core --example tcda_design_run
 //! ```
 
@@ -941,21 +943,25 @@ fn start_from_record(record: &str, n_edge: usize, bound_mm: f64) -> Result<Vec<f
         )));
     }
     match design["parameterization"].as_str() {
-        Some(p) if p.starts_with("outline-only") => {}
+        Some(
+            "outline-only: 4*n_edge spline coefficients (right, left, top, bottom), millimetres",
+        ) => {}
         _ => {
             return Err(err(
                 "[design].parameterization is not the outline-only one this driver optimizes",
             ));
         }
     }
-    if (num(design, "mm_per_unit") - MM_PER_UNIT).abs() > 1e-6 * MM_PER_UNIT {
+    if !num(design, "mm_per_unit").is_finite()
+        || (num(design, "mm_per_unit") - MM_PER_UNIT).abs() > 1e-6 * MM_PER_UNIT
+    {
         return Err(err(&format!(
             "[design].mm_per_unit = {} vs the driver's {MM_PER_UNIT:.7}: the vector is not in \
              this driver's millimetres",
             num(design, "mm_per_unit")
         )));
     }
-    if (num(design, "z_ref") - Z_REF).abs() > 1e-12 {
+    if !num(design, "z_ref").is_finite() || (num(design, "z_ref") - Z_REF).abs() > 1e-12 {
         return Err(err(&format!(
             "[design].z_ref = {} vs the driver's {Z_REF}",
             num(design, "z_ref")
@@ -985,7 +991,7 @@ fn start_from_record(record: &str, n_edge: usize, bound_mm: f64) -> Result<Vec<f
 /// named explicitly, must not be the committed `benchmarks/tcda_design`
 /// (or anywhere under `benchmarks/`, where a stray TOML fails
 /// `benchmark_provenance`), and must not hold a forward re-solve's record.
-fn check_dedicated_dir(out_dir: &Path) -> Result<(), String> {
+fn lock_dedicated_dir(out_dir: &Path) -> Result<fs::File, String> {
     let default = Path::new("benchmarks/tcda_design");
     if out_dir == Path::new(".") || out_dir == default {
         return Err(format!(
@@ -993,26 +999,45 @@ fn check_dedicated_dir(out_dir: &Path) -> Result<(), String> {
             out_dir.display()
         ));
     }
-    // Resolved when it exists, made absolute otherwise: a run directory is
-    // usually created by the run itself.
-    let abs = |p: &Path| {
-        fs::canonicalize(p)
-            .ok()
-            .or_else(|| std::path::absolute(p).ok())
-    };
     let benchmarks = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .map(|p| p.join("benchmarks"))
-        .unwrap_or_else(|| Path::new("benchmarks").to_path_buf());
-    if let (Some(dir), Some(bench)) = (abs(out_dir), abs(&benchmarks))
-        && dir.starts_with(&bench)
-    {
+        .join("../../benchmarks")
+        .canonicalize()
+        .map_err(|e| format!("resolving benchmarks/: {e}"))?;
+    let absolute =
+        std::path::absolute(out_dir).map_err(|e| format!("resolving output path: {e}"))?;
+    // Resolve the nearest existing ancestor, including symlinks to the
+    // benchmark tree, before creating any missing run directories.
+    let existing = absolute
+        .ancestors()
+        .find(|p| p.exists())
+        .ok_or_else(|| format!("cannot resolve {}", out_dir.display()))?;
+    let resolved = existing
+        .canonicalize()
+        .map_err(|e| format!("resolving {}: {e}", existing.display()))?;
+    if resolved.starts_with(&benchmarks) {
         return Err(format!(
             "TCDA_DESIGN_DIR={} is under benchmarks/: a restartable run's TOMLs are unclassified \
              there. Use a directory outside the repository",
             out_dir.display()
         ));
     }
+    fs::create_dir_all(out_dir).map_err(|e| format!("creating {}: {e}", out_dir.display()))?;
+    if out_dir
+        .canonicalize()
+        .map_err(|e| e.to_string())?
+        .starts_with(&benchmarks)
+    {
+        return Err(format!("{} is under benchmarks/", out_dir.display()));
+    }
+    // Never unlink the lock file. A contender must always open the same inode.
+    let lock = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(out_dir.join("run.lock"))
+        .map_err(|e| format!("opening run.lock: {e}"))?;
+    lock.try_lock()
+        .map_err(|e| format!("locking {}: {e}", out_dir.display()))?;
     if let Ok(entries) = fs::read_dir(out_dir) {
         let foreign: Vec<String> = entries
             .flatten()
@@ -1031,7 +1056,7 @@ fn check_dedicated_dir(out_dir: &Path) -> Result<(), String> {
             ));
         }
     }
-    Ok(())
+    Ok(lock)
 }
 
 fn exact_list(v: &[f64]) -> Vec<String> {
@@ -1044,11 +1069,18 @@ fn exact_list(v: &[f64]) -> Vec<String> {
 fn identity_json(
     r: &Restartable,
     theta_start: &[f64],
-    mesh: (usize, usize),
+    probe: &TcdaDesign,
     mma_options: &MmaOptions,
     backend: &BackendInfo,
 ) -> serde_json::Value {
     let deg = |axis: &[f64]| exact_list(&axis.iter().map(|v| v.to_degrees()).collect::<Vec<_>>());
+    use sha2::{Digest, Sha256};
+    // The constructed inputs include the actual coordinates, connectivity,
+    // materials, boundary conditions, feed and spline geometry. A changed
+    // representation conservatively invalidates the journal.
+    let parts = probe.parts();
+    let inputs = format!("{parts:?} {:?}", probe.param());
+    let fingerprint = format!("{:x}", Sha256::digest(inputs.as_bytes()));
     serde_json::json!({
         "format": RUN_FORMAT,
         "order": r.order.degree(),
@@ -1062,8 +1094,9 @@ fn identity_json(
             "phi_deg": deg(&r.grid.phis),
         },
         "mesh": {
-            "n_tets": mesh.0,
-            "n_nodes": mesh.1,
+            "n_tets": parts.mesh.n_tets(),
+            "n_nodes": parts.mesh.n_nodes(),
+            "inputs_sha256": fingerprint,
             "parameterization": "outline-only: 4*n_edge spline coefficients (right, left, top, bottom), millimetres",
             "mm_per_unit": format!("{:?}", MM_PER_UNIT),
             "z_ref": format!("{Z_REF:?}"),
@@ -1150,7 +1183,7 @@ impl Session {
 /// leaves the previous complete file in place and only a stray
 /// `*.tmp` beside it.
 fn atomic_write(path: &Path, text: &str) -> Result<(), String> {
-    let tmp = path.with_extension("json.tmp");
+    let tmp = path.with_added_extension("tmp");
     let write = || -> std::io::Result<()> {
         let mut f = fs::File::create(&tmp)?;
         f.write_all(text.as_bytes())?;
@@ -1187,7 +1220,7 @@ fn parse_exact_list(v: &serde_json::Value, what: &str) -> Result<Vec<f64>, Strin
 /// checkpoint is what loads.
 fn load_checkpoint(dir: &Path) -> Result<Option<(String, RunState)>, String> {
     let path = dir.join(CHECKPOINT_FILE);
-    let tmp = path.with_extension("json.tmp");
+    let tmp = path.with_added_extension("tmp");
     if !path.exists() {
         if tmp.exists() {
             fs::remove_file(&tmp).map_err(|e| format!("removing {}: {e}", tmp.display()))?;
@@ -1302,8 +1335,7 @@ fn restartable_optimize(r: Restartable) -> Result<Outcome, String> {
     let n = 4 * r.n_edge;
     let k_points = r.grid.n_points();
     let theta_start = r.start.theta(n);
-    check_dedicated_dir(&r.out_dir)?;
-    fs::create_dir_all(&r.out_dir).map_err(|e| format!("creating {}: {e}", r.out_dir.display()))?;
+    let _run_lock = lock_dedicated_dir(&r.out_dir)?;
     let mma_options = MmaOptions {
         stop: StopCriteria {
             max_iter: r.max_iter,
@@ -1330,7 +1362,7 @@ fn restartable_optimize(r: Restartable) -> Result<Outcome, String> {
     let t_build = t_build.elapsed();
     assert_eq!(probe.dim(), n, "outline-only design");
     let mesh = (probe.parts().mesh.n_tets(), probe.parts().mesh.n_nodes());
-    let identity = identity_json(&r, &theta_start, mesh, &mma_options, &backend);
+    let identity = identity_json(&r, &theta_start, &probe, &mma_options, &backend);
     let id_path = r.out_dir.join(RUN_IDENTITY_FILE);
     let journal_path = r.out_dir.join(SOLVES_FILE);
     let fresh = !id_path.exists();
@@ -1433,16 +1465,17 @@ fn restartable_optimize(r: Restartable) -> Result<Outcome, String> {
         .journal()
         .expect("the probe holds the journal")
         .design_solves(&theta_start, tcda_design::SolveKind::Forward);
-    let (_, adj_solver_s) = probe
+    let adj_solver_s = probe
         .journal()
         .expect("the probe holds the journal")
-        .design_solves(&theta_start, tcda_design::SolveKind::Adjoint);
+        .point_seconds(&theta_start, tcda_design::SolveKind::Adjoint, k_worst)
+        .expect("the worst-point adjoint was just evaluated");
     let per_iter = fwd_solver_s + k_points as f64 * adj_solver_s;
     println!(
         "forward ({k_points} points, {n_fwd} on record): {fwd_solver_s:.1} s solver time -> worst {:.2} dB at point {k_worst} (recorded {BASELINE_WORST_DB:.2}); {} solved now, {} replayed",
         db_of_sq(worst0_sq),
-        session.new_solves.saturating_sub(1),
-        session.replayed.saturating_sub(1),
+        session.new_solves - session.new_adjoint,
+        session.replayed - session.replayed_adjoint,
     );
     println!(
         "adjoint (1 point): {adj_solver_s:.1} s solver time ({}); projected: {per_iter:.1} s per MMA iteration ({k_points} adjoint passes at the exact margin), {:.2} h for {} iterations",
@@ -1909,7 +1942,7 @@ iterations = [
     );
 
     let path = r.out_dir.join(format!("optimizer_p{degree}.toml"));
-    fs::write(&path, toml).map_err(|e| format!("writing {}: {e}", path.display()))?;
+    atomic_write(&path, &toml)?;
     println!("wrote {}", path.display());
     Ok(Outcome::Complete { record: path })
 }
@@ -2772,7 +2805,7 @@ mod tests {
             fs::write(&path, text).unwrap();
             path.display().to_string()
         };
-        let good = "n_edge = 1\nn_params = 4\nparameterization = \"outline-only: 4*n_edge spline coefficients\"\nmm_per_unit = 14.9896229\nz_ref = 0.15\nbound_mm = 1.0";
+        let good = "n_edge = 1\nn_params = 4\nparameterization = \"outline-only: 4*n_edge spline coefficients (right, left, top, bottom), millimetres\"\nmm_per_unit = 14.9896229\nz_ref = 0.15\nbound_mm = 1.0";
         assert_eq!(
             start_from_record(&write(good, "0.1, -0.2, 0.0, 0.3"), 1, 1.0).unwrap(),
             vec![0.1, -0.2, 0.0, 0.3]
@@ -2793,6 +2826,12 @@ mod tests {
         );
         assert!(err(&good.replace("14.9896229", "1.0"), "0, 0, 0, 0").contains("mm_per_unit"));
         assert!(err(&good.replace("z_ref = 0.15", "z_ref = 0.5"), "0, 0, 0, 0").contains("z_ref"));
+        assert!(
+            err(&good.replace("right, left", "left, right"), "0, 0, 0, 0")
+                .contains("parameterization")
+        );
+        assert!(err(&good.replace("14.9896229", "nan"), "0, 0, 0, 0").contains("mm_per_unit"));
+        assert!(err(&good.replace("0.15", "nan"), "0, 0, 0, 0").contains("z_ref"));
         assert!(err(good, "0, 0, 0").contains("3 entries"));
         assert!(err(good, "0, 0, 0, 2.0").contains("outside"));
         assert!(err(good, "0, 0, 0, nan").contains("finite"));
@@ -2803,16 +2842,20 @@ mod tests {
     /// that already holds a record. No solve.
     #[test]
     fn a_restartable_run_needs_a_dedicated_directory() {
-        let err = |dir: &Path| check_dedicated_dir(dir).unwrap_err();
+        let err = |dir: &Path| lock_dedicated_dir(dir).unwrap_err();
         assert!(err(Path::new("benchmarks/tcda_design")).contains("dedicated"));
         assert!(err(Path::new(".")).contains("dedicated"));
         let scratch = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
+            .join("../../benchmarks")
+            .canonicalize()
             .unwrap()
-            .join("benchmarks/scratch/run");
+            .join("scratch/run");
         assert!(err(&scratch).contains("under benchmarks/"));
         let dir = tempfile::tempdir().unwrap();
-        check_dedicated_dir(dir.path()).unwrap();
+        let lock = lock_dedicated_dir(dir.path()).unwrap();
+        assert!(err(dir.path()).contains("locking"));
+        assert!(!dir.path().join(RUN_IDENTITY_FILE).exists());
+        drop(lock);
         fs::write(dir.path().join("results.toml"), "").unwrap();
         assert!(err(dir.path()).contains("results.toml"));
     }
