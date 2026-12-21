@@ -51,6 +51,17 @@ pub fn error_of(out: &Output, code: &str) -> String {
     v["error"]["message"].as_str().unwrap().to_string()
 }
 
+/// [`error_of`] at the sensitivity suites' bar: the report's `kind` is
+/// `"error"` and its message carries no double space.
+pub fn sensitivity_error_of(out: &Output, code: &str) -> String {
+    let v = json(out);
+    assert!(!out.status.success(), "unexpectedly succeeded: {v:#}");
+    assert_eq!(v["kind"], "error", "report: {v:#}");
+    let msg = error_of(out, code);
+    assert!(!msg.contains("  "), "stray whitespace: {msg:?}");
+    msg
+}
+
 /// Require a successful run and return its report JSON; `what` names the
 /// run in the panic message.
 pub fn ok(out: &Output, what: &str) -> Value {
