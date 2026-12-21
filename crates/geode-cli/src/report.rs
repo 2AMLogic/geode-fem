@@ -386,8 +386,10 @@ pub struct WavePortSummary {
     /// (numerical dispersion along the guide; issue #824; measured on
     /// uniform, graded and stepped-layer guides, structured and Gmsh, up
     /// to `tm_k_c·h_n` = 3.42). At `element_order = 2` the same law with
-    /// the P2 face value is the level above which the guard warns instead
-    /// (issue #2007). `null` with [`Self::tm_k_c`].
+    /// the P2 face value is the level at or above which the guard warns
+    /// instead (issue #2007): a conservative threshold, so crossing it is a
+    /// risk of an unterminated TM mode and by itself shows neither that one
+    /// propagates nor that S is in error. `null` with [`Self::tm_k_c`].
     pub tm_limit_hz: Option<f64>,
     /// Axial mesh spacing `h_n` of the guide feeding the port (mesh units;
     /// issue #824; additive in v1): the largest extent along the port
@@ -445,9 +447,13 @@ pub struct HybridPortSummary {
     /// centroid): the line-impedance currents / voltages are listed in
     /// this order.
     pub conductors: Vec<FaceConductorSummary>,
-    /// Free `E_t` (edge) unknowns of the port-face mixed pencil.
+    /// Free `E_t` unknowns of the port-face mixed pencil at the spec's
+    /// element order: one per free edge at order 1, two per free edge and
+    /// two per face triangle at order 2 (issue #2007).
     pub n_free_edges: usize,
-    /// Free `E_z` (node) unknowns of the port-face mixed pencil.
+    /// Free `E_z` unknowns of the port-face mixed pencil at the spec's
+    /// element order: the free nodes at order 1, the free nodes and free
+    /// edge midpoints at order 2.
     pub n_free_nodes: usize,
     /// Face mesh size `h` (largest face edge, mesh units): the `h` of the
     /// accuracy warnings' refine-to-`h` hints.

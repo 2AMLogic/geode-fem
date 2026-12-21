@@ -1630,6 +1630,9 @@ fn hybrid_capacity_and_completeness_follow_order_two() {
         let driven = json_ok(&geode(&["driven", spec.to_str().unwrap()]));
         for report in [&check, &driven] {
             for w in report["wave_ports"].as_array().unwrap() {
+                // The order-2 pencil's unknowns (p=1 would be 3 and 0).
+                assert_eq!(w["hybrid"]["n_free_edges"], 14);
+                assert_eq!(w["hybrid"]["n_free_nodes"], 3);
                 assert_eq!(w["hybrid"]["n_termination_evanescent"], 4);
                 assert_eq!(w["hybrid"]["n_termination_evanescent_clamped"], false);
             }

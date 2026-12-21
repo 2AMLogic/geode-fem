@@ -4946,13 +4946,13 @@
           "type": "number"
         },
         "n_free_edges": {
-          "description": "Free `E_t` (edge) unknowns of the port-face mixed pencil.",
+          "description": "Free `E_t` unknowns of the port-face mixed pencil at the spec's\nelement order: one per free edge at order 1, two per free edge and\ntwo per face triangle at order 2 (issue #2007).",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
         },
         "n_free_nodes": {
-          "description": "Free `E_z` (node) unknowns of the port-face mixed pencil.",
+          "description": "Free `E_z` unknowns of the port-face mixed pencil at the spec's\nelement order: the free nodes at order 1, the free nodes and free\nedge midpoints at order 2.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
@@ -9940,7 +9940,7 @@
           ]
         },
         "tm_limit_hz": {
-          "description": "The TE-only guard's sweep limit in Hz (issue #808; additive in v1):\n`(1 − δ)·tm_k_c/√(Re ε_n·μ_t)` in the port's [`Self::medium`]\n(a dispersive fill at its reference `ε_r`), with `δ` =\n[`Self::tm_margin`]. The margin covers the 3-D model's own TM\ncutoff, which sits below the continuum by up to\n`≈ 0.0205·(tm_k_c·h_n)²` with `h_n` = [`Self::tm_axial_spacing`]\n(numerical dispersion along the guide; issue #824; measured on\nuniform, graded and stepped-layer guides, structured and Gmsh, up\nto `tm_k_c·h_n` = 3.42). At `element_order = 2` the same law with\nthe P2 face value is the level above which the guard warns instead\n(issue #2007). `null` with [`Self::tm_k_c`].",
+          "description": "The TE-only guard's sweep limit in Hz (issue #808; additive in v1):\n`(1 − δ)·tm_k_c/√(Re ε_n·μ_t)` in the port's [`Self::medium`]\n(a dispersive fill at its reference `ε_r`), with `δ` =\n[`Self::tm_margin`]. The margin covers the 3-D model's own TM\ncutoff, which sits below the continuum by up to\n`≈ 0.0205·(tm_k_c·h_n)²` with `h_n` = [`Self::tm_axial_spacing`]\n(numerical dispersion along the guide; issue #824; measured on\nuniform, graded and stepped-layer guides, structured and Gmsh, up\nto `tm_k_c·h_n` = 3.42). At `element_order = 2` the same law with\nthe P2 face value is the level at or above which the guard warns\ninstead (issue #2007): a conservative threshold, so crossing it is a\nrisk of an unterminated TM mode and by itself shows neither that one\npropagates nor that S is in error. `null` with [`Self::tm_k_c`].",
           "format": "double",
           "type": [
             "number",

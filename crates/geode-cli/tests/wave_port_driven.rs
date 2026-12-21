@@ -3799,6 +3799,8 @@ fn the_tm_guard_at_order_two_warns_and_the_sweep_solves() {
                     && guard.contains("is at or above the port's TM limit")
                     && guard.contains("element_order = 2")
                     && guard.contains("warning, not an error")
+                    && guard.contains("at risk of an unterminated TM mode")
+                    && guard.contains("does not show that one propagates")
                     && guard.contains("keep every sweep frequency below"),
                 "{guard}"
             );
@@ -3898,4 +3900,48 @@ fn outdir_with_wave_ports_is_rejected_at_order_two() {
         "{msg}"
     );
     assert!(!outdir.exists());
+}
+
+/// The degeneracy warnings come from the face modes of the run's element
+/// order (issue #2007): on the `2 × 2` face of a unit-square guide the p=2
+/// modes 5 and 6 are an ambiguous pair that the p=1 modes do not flag.
+#[test]
+fn degeneracy_warnings_follow_the_element_order() {
+    let g = extruded_rect_waveguide_mesh(2, 2, 1, 1.0, 1.0, 0.5);
+    for (order, k0, warned) in [(1, 2.0, false), (2, 9.5, true)] {
+        let base = guide_spec(&format!("degeneracy-base-p{order}"), &g, &[k0]);
+        let file = edited_base(&format!("degeneracy-p{order}"), &base, |v| {
+            v["element_order"] = serde_json::json!(order);
+            for w in v["wave_ports"].as_array_mut().unwrap() {
+                w["n_modes"] = serde_json::json!(6);
+            }
+        });
+        for cmd in ["check", "driven"] {
+            // Order 1 only needs `check`: its six-mode sweep is not at issue.
+            if order == 1 && cmd == "driven" {
+                continue;
+            }
+            let v = json(&geode(&[cmd, file.to_str().unwrap()]));
+            let ambiguous: Vec<_> = v["warnings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|w| {
+                    w["kind"]
+                        .as_str()
+                        .is_some_and(|k| k.starts_with("wave_port_degeneracy"))
+                })
+                .collect();
+            assert_eq!(!ambiguous.is_empty(), warned, "p={order} {cmd}: {v:#}");
+            if warned {
+                assert!(
+                    ambiguous
+                        .iter()
+                        .any(|w| w["wave_port"] == 0
+                            && w["kind"] == "wave_port_degeneracy_ambiguous"),
+                    "{cmd}: {v:#}"
+                );
+            }
+        }
+    }
 }

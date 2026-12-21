@@ -744,11 +744,13 @@ impl PortMaterials<'_> {
                          above the port's TM limit {limit_hz:e} Hz (k0 = {limit_k0:.6}{filled}): \
                          {} % below its lowest TM cutoff, estimated at k_c^TM = {:.6} per mesh \
                          unit (port-face value {:.6}, extrapolated over two face refinements; \
-                         the margin covers the 3-D model's TM cutoff, which sits below the \
+                         the margin allows for the 3-D model's TM cutoff sitting below the \
                          continuum on a coarse axial mesh{}). At element_order = 2 this is a \
-                         warning, not an error (the #905 / #958 ruling): a propagating TM mode \
-                         has no port termination, so the S-parameters at or above the limit \
-                         carry an unterminated-mode error — {}",
+                         warning, not an error (the #905 / #958 ruling): the S-parameters at \
+                         or above the limit are at risk of an unterminated TM mode (a \
+                         propagating TM mode has no port termination), but the limit is \
+                         conservative and crossing it does not show that one propagates or \
+                         that S is in error — {}",
                         f.hz,
                         f.k0,
                         percent(est.margin()),

@@ -3006,7 +3006,10 @@ and every line of `wave_ports[].tm_warning` is also a `tm_guard` entry of
 `warnings[]` (`wave_port` set), in `check` and `driven`. The face value is
 the P2 one (`tm_k_c_face`), under the same margin law, and the library's p=2
 resolution note takes the place of the order-1 axial-mesh notes; the p=1
-axial notes stay what they were at order 1. The hybrid port-face preview of
+axial notes stay what they were at order 1. The limit is conservative, so
+crossing it is a risk of an unterminated TM mode, not proof that one
+propagates or that S is in error. The geometric ports' degeneracy warnings
+come from the face modes of the selected order. The hybrid port-face preview of
 `geode check` uses the selected order's face pencil, mode capacity and
 channel-completeness validation, matching `geode driven`.
 

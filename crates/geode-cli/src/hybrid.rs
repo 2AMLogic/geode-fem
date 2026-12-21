@@ -49,7 +49,7 @@ use geode_core::driven::ports::{
     solve_wave_port_spec_sweep_dispersive_with_mode, solve_wave_port_spec_sweep_on_space,
     solve_wave_port_spec_sweep_with_mode,
 };
-use geode_core::driven::solve::{DrivenBcs, DrivenError, DrivenMaterials};
+use geode_core::driven::solve::{DrivenBcs, DrivenError, DrivenMaterials, ElementOrder};
 use serde_json::json;
 
 use crate::backend::CompiledBackend;
@@ -264,8 +264,15 @@ pub fn summary(
     w: &WavePortDef,
     h: &HybridPortDef,
     report: Option<&HybridPortReport>,
+    order: ElementOrder,
 ) -> HybridPortSummary {
     let face = &h.face;
+    // The unknowns of the face pencil solved at the run's element order.
+    let free = |mask: &[bool]| mask.iter().filter(|&&f| f).count();
+    let (n_free_edges, n_free_nodes) = match order {
+        ElementOrder::P1 => (face.max_modes(), free(&face.free_node_mask)),
+        ElementOrder::P2 => (face.max_modes_p2(), free(&face.p2_masks().free_node_mask)),
+    };
     HybridPortSummary {
         reason: h.route.name(),
         physical_groups: w.fill.groups.clone(),
@@ -277,8 +284,8 @@ pub fn summary(
                 voltage_path_nodes: c.voltage_path.len(),
             })
             .collect(),
-        n_free_edges: face.max_modes(),
-        n_free_nodes: face.free_node_mask.iter().filter(|&&f| f).count(),
+        n_free_edges,
+        n_free_nodes,
         mesh_size: face.mesh_size(),
         lossy: h.lossy,
         dispersive: h.dispersive,
@@ -703,7 +710,12 @@ pub fn sweep(
                 );
             }
             (_, Some(h)) => {
-                summary.hybrid = Some(self::summary(w, h, Some(report_of(summary.index))));
+                summary.hybrid = Some(self::summary(
+                    w,
+                    h,
+                    Some(report_of(summary.index)),
+                    p.element_order,
+                ));
             }
             (WavePortSpec::Hybrid(_), None) => unreachable!("specs follow the routes"),
         }

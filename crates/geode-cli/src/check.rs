@@ -205,7 +205,7 @@ fn wave_port_previews(
     for (i, (s, w)) in summaries.iter_mut().zip(&p.wave_ports).enumerate() {
         if let Some(h) = &w.hybrid {
             let sweep = crate::hybrid::face_sweep(p, i, true)?;
-            let mut summary = crate::hybrid::summary(w, h, Some(&sweep.report));
+            let mut summary = crate::hybrid::summary(w, h, Some(&sweep.report), p.element_order);
             summary.frequencies = crate::hybrid::point_summaries(p, h, &sweep.report, channel0);
             s.hybrid = Some(summary);
             core.extend(sweep.warnings);
@@ -700,7 +700,7 @@ pub fn wave_port_summaries(p: &Problem) -> Vec<WavePortSummary> {
             hybrid: w
                 .hybrid
                 .as_ref()
-                .map(|h| crate::hybrid::summary(w, h, None)),
+                .map(|h| crate::hybrid::summary(w, h, None, p.element_order)),
         })
         .collect()
 }

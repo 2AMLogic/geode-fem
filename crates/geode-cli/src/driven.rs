@@ -1430,16 +1430,6 @@ pub(crate) fn passivity_warnings(results: &[FrequencyResult]) -> Vec<WarningResu
     vec![w]
 }
 
-/// Element order of the CLI's geometric wave-port face solves that feed
-/// the degeneracy notes (issue #923) and the `--touchstone` classification:
-/// always the p=1 modes of [`PortFaceProjection::wave_port`] on the run's
-/// shared solves. The notes' kinds compare the face's p=1 and p=2 gaps
-/// whichever order the port runs at, so an order-2 port (the same face,
-/// `element_order = 2`, issue #2007) gets the same kinds for the same pairs
-/// (`degeneracy_kinds_do_not_depend_on_the_order`); a gap a note quotes is
-/// the p=1 one, while `wave_ports[].modes` then carries the p=2 cutoffs.
-pub(crate) const GEOMETRIC_PORT_ORDER: ElementOrder = ElementOrder::P1;
-
 /// Report `kind` of the ambiguous-ratio degeneracy note (issue #923).
 pub(crate) const DEGENERACY_AMBIGUOUS: &str = "wave_port_degeneracy_ambiguous";
 /// Report `kind` of the near-degenerate distinct-pair note (issue #923).
@@ -1547,7 +1537,9 @@ fn candidate_warnings(
 /// Called once per `geode driven` run, by [`run`], which is the one place
 /// every output of the run (report, `--touchstone`, sensitivities) hangs
 /// from, and once per `geode check` run (issue #959), which reports the same
-/// warnings without the sweep. Warnings only: the cluster decision is the
+/// warnings without the sweep. The candidates are those of the run's element
+/// order (issue #2007): the p=2 face modes of an order-2 run can flag a pair
+/// the p=1 modes do not. Warnings only: the cluster decision is the
 /// library's, and nothing reads these to change S, the Touchstone file or
 /// the exit status.
 ///
@@ -1571,7 +1563,7 @@ pub(crate) fn wave_port_degeneracy_warnings(
         }
         // The shared solves are the ports' own, at p=1.
         let shared = solves
-            .filter(|_| GEOMETRIC_PORT_ORDER == ElementOrder::P1)
+            .filter(|_| p.element_order == ElementOrder::P1)
             .and_then(|s| s.candidates(index).ok());
         let ws = match shared {
             Some(candidates) => {
@@ -1582,7 +1574,7 @@ pub(crate) fn wave_port_degeneracy_warnings(
                 &w.surface.name,
                 &w.projection,
                 w.a_inc.len(),
-                GEOMETRIC_PORT_ORDER,
+                p.element_order,
             ),
         };
         match ws {
@@ -2188,16 +2180,14 @@ mod tests {
         }
     }
 
-    /// Issue #923, the order choice ([`GEOMETRIC_PORT_ORDER`]): the CLI's
-    /// ports are p=1, and the notes of a p=2 solve of the same face are of
-    /// the same kinds for the same pair — the decision compares the p=1 and
-    /// p=2 gaps whichever order asks. Only the quoted gap is the asking
-    /// order's. Measured kinds on the Gmsh `2 × 0.9` faces: ambiguous at
+    /// Issue #923: on these faces the notes of a p=1 and a p=2 solve are of
+    /// the same kinds for the same pair; the quoted gap is the asking
+    /// order's. That is a property of these fixtures, not of every face, so
+    /// the CLI asks at the run's element order (issue #2007). Measured kinds on the Gmsh `2 × 0.9` faces: ambiguous at
     /// `lc` 0.30, ambiguous and near-degenerate at 0.22, near-degenerate at
     /// 0.18.
     #[test]
-    fn degeneracy_kinds_do_not_depend_on_the_order() {
-        assert_eq!(GEOMETRIC_PORT_ORDER, ElementOrder::P1);
+    fn degeneracy_kinds_agree_across_orders_on_the_guide_fixtures() {
         for (fixture, want) in [
             ("guide_box_lc030.msh", vec![DEGENERACY_AMBIGUOUS]),
             (
