@@ -1095,7 +1095,10 @@ fn identity_json(
     // representation conservatively invalidates the journal.
     let parts = probe.parts();
     let inputs = format!("{parts:?} {:?}", probe.param());
-    let fingerprint = format!("{:x}", Sha256::digest(inputs.as_bytes()));
+    let fingerprint = Sha256::digest(inputs.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
     serde_json::json!({
         "format": RUN_FORMAT,
         "order": r.order.degree(),
