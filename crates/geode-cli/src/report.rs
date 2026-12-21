@@ -2614,9 +2614,14 @@ pub struct SensitivityParameterSummary {
     pub kind: &'static str,
     /// Parameter value at which the gradient was taken (dimensionless; a
     /// shape parameter in metres: the stretch extent, or `0` for a
-    /// translation).
+    /// translation; one component of an `eps_r_diag` group: `Re ε_aa`).
     pub value: f64,
-    /// Shape parameters (issue #883): the parameter name.
+    /// Shape parameters (issue #883): the parameter name. A `dispersion`
+    /// parameter: its model parameter (`tau_s[0]`). One diagonal component
+    /// of an `eps_r_diag` group (issue #1259; `kind` is `"eps_r"`):
+    /// `<group>.eps_r_xx`, `<group>.eps_r_yy` or `<group>.eps_r_zz` — one
+    /// spec `eps_r` parameter on such a group is these three report
+    /// parameters, in that order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Shape parameters: `"translate"` or `"stretch"`.

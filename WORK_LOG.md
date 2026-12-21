@@ -11,6 +11,18 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ### 2026-12-21
 
+- **PR #2014**: docs: reproduce the Design A re-solves in a fresh run directory
+- **PR #2012**: perf: validate generated mesh surfaces in one pass over tet faces
+- **PR #2002**: docs: refresh the roadmap to 2026-12-21
+- **PR #2004**: test(geode-cli): reuse shared CLI helpers in sensitivity test suites
+- **PR #2003**: test: share the matched Floquet cell fixture across the core suites
+- **PR #1999**: build(deps): bump the cargo-minor-patch group across 1 directory with 2 updates
+- **Issue #2008** (closed): Run Design A reproduction sweeps in a fresh output directory
+- **Issue #2009** (closed): Validate generated mesh surfaces in one pass over tetrahedron faces
+- **Issue #1998** (closed): Reuse shared CLI helpers in the sensitivity integration tests
+- **Issue #2001** (closed): Share matched Floquet cell fixtures across core integration tests
+- **Issue #763** (closed): benchmarks(transmon): '1-thread' CPU rows likely ran a multithreaded LU — re-run serial and fix the paper's core-seconds claim
+- **Issue #638** (closed): [#476] 17-qubit processor chip — DeviceLayout.jl mesh ingestion + multi-junction adapter coverage (deferred stretch)
 - **Issue #1288** (closed): layout v2: gds2palace XML stackup importer and scripts/gds2geode-layout.py (IHP 400 pH inductor)
 - **Issue #1372** (closed): Remove finished flex precision spike example and flex feature from geode-core (~460 LOC)
 
