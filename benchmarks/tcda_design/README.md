@@ -422,14 +422,45 @@ is this change. The journal's numbers are the record's: every table cell is
 
 ## Reproduce
 
+Both re-solves below write into a **fresh, empty run directory**, never into
+this one. `TCDA_DESIGN_DIR` defaults to `benchmarks/tcda_design`, which holds
+the committed journal: run there, the p=2 command reads all 50 points from
+it, solves nothing, and overwrites the committed `results_p2.toml` with the
+current commit and the elapsed time of that replay. An empty directory makes
+the sweep solve every point and leaves the committed files untouched.
+`mktemp -d` creates one outside the repository, where the TOMLs the sweeps
+write are not seen by `benchmark_provenance`, and the `echo` prints its path:
+
 ```sh
-# the p=2 forward re-solve: hours (50 factorizations); resumable
+# once, in the shell that runs the sweeps: an empty run directory
+RUN_DIR=$(mktemp -d)
+echo "$RUN_DIR"
+
+# the p=2 forward re-solve: hours (50 factorizations); starts "journal: 0 of 50 points already solved"
 TCDA_DESIGN_FORWARD_FROM=benchmarks/tcda_design/results.toml TCDA_DESIGN_ORDER=2 \
+    TCDA_DESIGN_DIR="$RUN_DIR" \
+    cargo run --release -j2 -p geode-core --example tcda_design_run
+```
+
+Keep the printed path. Each solved point is appended to
+`$RUN_DIR/results_p2.points.toml` as soon as it is solved, and a rerun with
+that directory counts them (`journal: N of 50 points already solved`) and
+solves only the rest. The directory must exist before the run, which
+`mktemp -d` sees to: the driver opens the journal there before the first
+solve and creates the directory itself only when it writes the record. Pass
+the same `TCDA_DESIGN_FORWARD_FROM` string as the first run; a journal written
+for another source record is refused.
+
+```sh
+# after an interruption, in a new shell: the path printed above, then the same command
+RUN_DIR=/tmp/tmp.XXXXXXXXXX
+TCDA_DESIGN_FORWARD_FROM=benchmarks/tcda_design/results.toml TCDA_DESIGN_ORDER=2 \
+    TCDA_DESIGN_DIR="$RUN_DIR" \
     cargo run --release -j2 -p geode-core --example tcda_design_run
 
-# the p=1 check above, about 4 minutes; write it outside the repository
+# the p=1 check above, about 4 minutes: the same directory holds it, its files carry the order
 TCDA_DESIGN_FORWARD_FROM=benchmarks/tcda_design/results.toml TCDA_DESIGN_ORDER=1 \
-    TCDA_DESIGN_DIR=/tmp/tcda_p1_check \
+    TCDA_DESIGN_DIR="$RUN_DIR" \
     cargo run --release -j2 -p geode-core --example tcda_design_run
 ```
 
