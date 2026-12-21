@@ -32,8 +32,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::error::CliError;
-use crate::problem::Problem;
+use crate::problem::{Problem, SensitivityParameter};
 use crate::report::{Provenance, SensitivityReport};
+use crate::spec::SensitivityParameterKind;
 
 /// Dataset schema version (`.zattrs` `schema_version`); bumped on any
 /// breaking layout change.
@@ -289,12 +290,20 @@ pub fn cell_centre_field(mesh: &TetMesh, e_edges: &[c64]) -> Vec<[c64; 3]> {
         .collect()
 }
 
-/// Physical-domain bounds of a parameter kind: `[lower, upper]`, `±∞`
+/// Physical-domain bounds of a resolved parameter: `[lower, upper]`, `±∞`
 /// meaning unbounded on that side (the spec carries no bounds of its own).
-fn param_bounds(kind: &str) -> [f64; 2] {
-    match kind {
-        "eps_r_imag" | "tan_delta" => [0.0, f64::INFINITY],
-        "eps_r" | "nu_r" | "mu_r" => [f64::MIN_POSITIVE, f64::INFINITY],
+fn param_bounds(parameter: &SensitivityParameter) -> [f64; 2] {
+    // Driven diagonal permittivity components admit any finite real part.
+    if parameter.axis.is_some() {
+        return [f64::NEG_INFINITY, f64::INFINITY];
+    }
+    match parameter.kind {
+        SensitivityParameterKind::EpsRImag | SensitivityParameterKind::TanDelta => {
+            [0.0, f64::INFINITY]
+        }
+        SensitivityParameterKind::EpsR
+        | SensitivityParameterKind::NuR
+        | SensitivityParameterKind::MuR => [f64::MIN_POSITIVE, f64::INFINITY],
         _ => [f64::NEG_INFINITY, f64::INFINITY],
     }
 }
@@ -349,6 +358,11 @@ pub fn build(p: &Problem, inp: SampleInputs<'_>) -> Result<Sample, CliError> {
     );
 
     let n_params = sens.parameters.len();
+    let parameters = &p
+        .sensitivity
+        .as_ref()
+        .ok_or_else(|| CliError::InvalidSpec("--dataset needs a sensitivity section".into()))?
+        .parameters;
     put(
         "params/values",
         vec![n_params],
@@ -357,12 +371,7 @@ pub fn build(p: &Problem, inp: SampleInputs<'_>) -> Result<Sample, CliError> {
     put(
         "params/bounds",
         vec![n_params, 2],
-        Data::F64(
-            sens.parameters
-                .iter()
-                .flat_map(|q| param_bounds(q.kind))
-                .collect(),
-        ),
+        Data::F64(parameters.iter().flat_map(param_bounds).collect()),
     );
 
     for (i, e) in inp.e_edges.iter().enumerate() {
