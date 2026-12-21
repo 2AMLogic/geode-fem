@@ -512,7 +512,8 @@ impl SolveJournal {
     /// stop: already paused, at the controlled stop, or when the budget
     /// cannot fit one more solve of the length seen so far plus the
     /// checkpoint margin. The limit is soft by design: before the first
-    /// solve nothing is known about its length, so that one always runs.
+    /// solve nothing is known about its length, so that one can overrun.
+    /// The checkpoint margin applies even before the first solve.
     ///
     /// # Errors
     ///

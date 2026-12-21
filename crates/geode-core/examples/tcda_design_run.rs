@@ -147,11 +147,12 @@
 //! the whole invocation — probe, initialization, iterations and the final
 //! sweep — and is checked before every solve: the budget must fit one more
 //! solve of the longest length seen so far plus the checkpoint margin. The
-//! first solve of a fresh run has no length on record and always runs, so
-//! one solve can overrun. A paused invocation exits with code 3 and
-//! publishes nothing; a loop on the same command until it exits 0 is the
-//! whole recipe. Solver time in the record and the probe is measured when
-//! each solve ran, never the time a replay took to read it back.
+//! first solve of a fresh run has no length on record and can overrun,
+//! but the five-second checkpoint margin applies even to that solve. A
+//! paused invocation exits with code 3 and publishes nothing. Retry the
+//! same command with a larger budget if a pause makes no solve progress.
+//! Solver time in the record and the probe is measured when each solve ran,
+//! never the time a replay took to read it back.
 //!
 //! **Timing-only resumes too.** `TCDA_DESIGN_TIMING_ONLY=1` stops after the
 //! probe, which is itself journaled: an interrupted probe is finished by the
@@ -701,7 +702,7 @@ fn forward_resolve(record: &str, order: ElementOrder, out_dir: &Path) {
         .iter()
         .flatten()
         .fold(f64::NEG_INFINITY, |m, &v| m.max(v));
-    let theta_toml: Vec<String> = theta.iter().map(|v| format!("{v:.6}")).collect();
+    let theta_toml: Vec<String> = theta.iter().map(|v| format!("{v:?}")).collect();
     let mut toml = String::new();
     let _ = write!(
         toml,
@@ -750,7 +751,7 @@ worst_e_plane_db = {worst_e:.2}
 worst_h_plane_db = {worst_h:.2}
 passive = {passive}                  # all |Gamma| <= 1 + 1e-6
 max_abs_gamma = {max_abs_gamma:.6}
-min_tet_volume_ratio = {vol_ratio:.6}   # > 0: no tet inverted at this design
+min_tet_volume_ratio = {vol_ratio:?}   # > 0: no tet inverted at this design
 manufacturable = {manufacturable}    # ElementConstraints::is_violated() == false (sampled, #1535)
 max_constraint_violation_mm = {max_violation:.3e}
 
@@ -999,7 +1000,7 @@ fn start_from_record(record: &str, n_edge: usize, bound_mm: f64) -> Result<Vec<f
     if let Some(i) = theta.iter().position(|v| !v.is_finite()) {
         return Err(err(&format!("[run].final_theta_mm[{i}] is not finite")));
     }
-    if let Some(i) = theta.iter().position(|v| v.abs() > bound_mm + 1e-9) {
+    if let Some(i) = theta.iter().position(|v| v.abs() > bound_mm) {
         return Err(err(&format!(
             "[run].final_theta_mm[{i}] = {} lies outside the TCDA_DESIGN_BOUND_MM={bound_mm} box",
             theta[i]
@@ -1785,8 +1786,8 @@ fn restartable_optimize(r: Restartable) -> Result<Outcome, String> {
         .iter()
         .flatten()
         .fold(f64::NEG_INFINITY, |m, &v| m.max(v));
-    let theta_toml: Vec<String> = theta.iter().map(|v| format!("{v:.6}")).collect();
-    let start_toml: Vec<String> = theta_start.iter().map(|v| format!("{v:.6}")).collect();
+    let theta_toml: Vec<String> = theta.iter().map(|v| format!("{v:?}")).collect();
+    let start_toml: Vec<String> = theta_start.iter().map(|v| format!("{v:?}")).collect();
     let history: Vec<String> = state
         .progress
         .history
@@ -1873,7 +1874,7 @@ final_worst_point = {{ {worst_pt} }}
 worst_e_plane_db = {worst_e:.2}
 worst_h_plane_db = {worst_h:.2}
 passive = {passive}                  # all |Gamma| <= 1 + 1e-6
-min_tet_volume_ratio = {vol_ratio:.6}   # > 0: no tet inverted at the final design
+min_tet_volume_ratio = {vol_ratio:?}   # > 0: no tet inverted at the final design
 manufacturable = {manufacturable}    # ElementConstraints::is_violated() == false (sampled, #1535)
 max_constraint_violation_mm = {max_violation:.3e}
 max_abs_gamma = {max_abs_gamma:.6}
@@ -2869,6 +2870,13 @@ mod tests {
         assert!(err(&good.replace("0.15", "nan"), "0, 0, 0, 0").contains("z_ref"));
         assert!(err(good, "0, 0, 0").contains("3 entries"));
         assert!(err(good, "0, 0, 0, 2.0").contains("outside"));
+        let on_bound = write(good, "0, 0, 0, 1.0");
+        assert!(start_from_record(&on_bound, 1, 1.0).is_ok());
+        assert!(
+            start_from_record(&on_bound, 1, 0.9999999995)
+                .unwrap_err()
+                .contains("outside")
+        );
         assert!(err(good, "0, 0, 0, nan").contains("finite"));
     }
 
@@ -2918,6 +2926,48 @@ mod tests {
             assert!(restartable_optimize(r).unwrap_err().contains("BUDGET_S"));
         }
         assert!(!dir.path().join("run").exists());
+    }
+
+    /// The saved design must assemble at exactly the geometry evaluated by
+    /// the optimizer, even when rounding one coefficient would invert a tet.
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "direct solves are slow in debug; runs in release CI"
+    )]
+    fn near_inverted_design_round_trips_through_optimizer_and_forward_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/tcda_design/results.toml");
+        let source = source.to_str().unwrap();
+        let mut theta = start_from_record(source, 13, 1.0).unwrap();
+        theta[5] = -0.4040001984147668;
+        let mut r = tiny(dir.path().join("optimize"), 0);
+        r.n_edge = 13;
+        r.start = Start::Record {
+            path: source.to_string(),
+            theta: theta.clone(),
+        };
+        let d = build(r.n_edge, &r.grid, r.order);
+        let ratio = d.min_vol_ratio(&theta).unwrap();
+        assert!(ratio > 0.0 && ratio < 1e-8, "ratio = {ratio:e}");
+        let mut rounded = theta.clone();
+        rounded[5] = -0.404000;
+        assert!(d.min_vol_ratio(&rounded).unwrap() < 0.0);
+        drop(d);
+
+        let record = record_of(restartable_optimize(r).unwrap());
+        let doc = read_record(record.to_str().unwrap());
+        assert_eq!(float_list(&doc, &["optimize", "start_theta_mm"]), theta);
+        assert_eq!(float_list(&doc, &["run", "final_theta_mm"]), theta);
+        assert_eq!(num(&doc["run"], "min_tet_volume_ratio"), ratio);
+
+        let out = dir.path().join("forward");
+        fs::create_dir(&out).unwrap();
+        forward_resolve(record.to_str().unwrap(), ElementOrder::P1, &out);
+        let doc = read_record(out.join("results_p1.toml").to_str().unwrap());
+        assert_eq!(float_list(&doc, &["run", "final_theta_mm"]), theta);
+        assert_eq!(num(&doc["run"], "min_tet_volume_ratio"), ratio);
     }
 
     #[test]

@@ -598,7 +598,9 @@ initialization, every MMA iteration and the final reporting sweep. It is
 checked before every solve, and the budget has to fit one more solve of the
 longest length on record plus a 5 s margin for the checkpoint write. The
 limit is soft in one place, by design: a fresh run has no solve length on
-record, so its first solve always runs and can overrun. A pause flushes
+record, so its first solve can overrun. The five-second margin still
+applies before the first solve. If an invocation pauses with zero new
+solves, increase the budget before retrying. A pause flushes
 what it has (the journal is already complete after every line; the
 checkpoint after every iteration) and exits without writing the record, so
 a partial run cannot publish a completed result. A budget pause is not a
@@ -615,8 +617,10 @@ reports the first invocation's per-solve seconds, labelled `replayed`.
 
 The result is `optimizer_p<order>.toml` in the run directory - `results.toml`'s
 layout (so `TCDA_DESIGN_FORWARD_FROM` can re-solve it) plus an `[optimize]`
-table. `results.toml`, `results_p2.toml` and the forward-only path are
-unchanged, and the uncheckpointed p=1 run is still the default.
+table. `results.toml` and `results_p2.toml` remain the committed reference records,
+and the uncheckpointed p=1 run is still the default. The optimizer and
+forward re-solve write design vectors and the minimum signed tet-volume
+ratio at round-trip precision so the saved geometry can be assembled again.
 
 | field | what it states |
 |---|---|
