@@ -911,7 +911,10 @@ impl<'a> Prepared<'a> {
                     }
                     // Shape is handled below; Floquet never builds direction or wall
                     // columns (only ε′/ε″/shape above), so these contribute nothing here.
-                    SParam::Shape { .. } | SParam::EpsDirection { .. } | SParam::Wall { .. } => {}
+                    SParam::Shape { .. }
+                    | SParam::EpsDirection { .. }
+                    | SParam::MuDirection { .. }
+                    | SParam::Wall { .. } => {}
                 }
             }
         }

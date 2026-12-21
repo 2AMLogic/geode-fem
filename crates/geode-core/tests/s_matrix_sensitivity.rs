@@ -11,7 +11,9 @@
 //! (`8 × 4 × 4` cells; the height step is `8 × (4|2) × (3+3)`), a dielectric
 //! block (centroid `z ∈ (0.3, 0.9)`) as the material design region, and
 //! node-motion columns that move PEC walls (or interior nodes) with the
-//! port faces and impedance walls pinned.
+//! port faces and impedance walls pinned. The diagonal permeability
+//! (Phase 2a, #1259) ships the same block as a magnetic, unstretched
+//! diagonal `DrivenMaterials::MatchedUpml` material.
 //!
 //! Every gate prints an `FD |` line (parameter × spec: relative error) and
 //! every tripwire a `MUTATION |` line, which the PR's agreement table
@@ -37,8 +39,8 @@ use geode_core::driven::ports::{
     solve_wave_port_spec_sweep_with_mode, solve_wave_port_sweep_with_mode,
 };
 use geode_core::driven::s_sensitivity::{
-    EpsDirection, MaterialDesign, OperatorSymmetry, SDesign, SNetwork, SParam, SSensitivityError,
-    SSensitivityOptions, SSensitivitySweep, SensitivityFault, ShapeDesign,
+    EpsDirection, MaterialDesign, MuDirection, OperatorSymmetry, SDesign, SNetwork, SParam,
+    SSensitivityError, SSensitivityOptions, SSensitivitySweep, SensitivityFault, ShapeDesign,
     s_matrix_sensitivity_sweep, s_matrix_vjp,
 };
 use geode_core::driven::solve::{
@@ -142,6 +144,7 @@ fn label(sw: &SSensitivitySweep, i: usize) -> String {
         SParam::EpsDoublePrime { region } => format!("eps''[{region}]"),
         SParam::Sigma { region } => format!("sigma[{region}]"),
         SParam::EpsDirection { column } => format!("dir[{column}]"),
+        SParam::MuDirection { column } => format!("mu[{column}]"),
         SParam::Shape { column } => format!("shape[{column}]"),
         SParam::Wall { wall, param } => format!("wall[{wall}].{param:?}"),
     }
@@ -204,12 +207,15 @@ where
 }
 
 /// `eps` with parameter `prm` (a material one) shifted by `h`
-/// (`ε = ε′ − jε″`); shape parameters leave it unchanged.
+/// (`ε = ε′ − jε″`); shape, σ, wall and `μ` parameters leave it unchanged.
 fn shift_eps(eps: &[c64], regions: &[Option<usize>], prm: SParam, h: f64) -> Vec<c64> {
     let (region, d) = match prm {
         SParam::EpsPrime { region } => (region, c64::new(h, 0.0)),
         SParam::EpsDoublePrime { region } => (region, c64::new(0.0, -h)),
-        SParam::Shape { .. } | SParam::Sigma { .. } | SParam::Wall { .. } => return eps.to_vec(),
+        SParam::Shape { .. }
+        | SParam::Sigma { .. }
+        | SParam::Wall { .. }
+        | SParam::MuDirection { .. } => return eps.to_vec(),
         SParam::EpsDirection { .. } => unreachable!("direction parameters shift ε in their test"),
     };
     eps.iter()
@@ -1076,6 +1082,298 @@ fn anisotropic_diagonal_components_match_fd() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 6b. Diagonal permeability (Phase 2a, issue #1259)
+// ---------------------------------------------------------------------------
+
+/// A per-tet 3×3 tensor.
+type Tensor3 = [[c64; 3]; 3];
+
+/// Per-tet tensors of an **unstretched diagonal** material: the scalar `ε`
+/// of each tet on the diagonal, and `ν = μ⁻¹` componentwise of `mu[t]`.
+fn diagonal_tensors(eps: &[c64], mu: &[[f64; 3]]) -> (Vec<Tensor3>, Vec<Tensor3>) {
+    let zero = c64::new(0.0, 0.0);
+    let tensor = |d: [c64; 3]| [[d[0], zero, zero], [zero, d[1], zero], [zero, zero, d[2]]];
+    let epsilon_tensor = eps.iter().map(|&e| tensor([e; 3])).collect();
+    let nu_tensor = mu
+        .iter()
+        .map(|m| tensor(std::array::from_fn(|a| c64::new(1.0 / m[a], 0.0))))
+        .collect();
+    (epsilon_tensor, nu_tensor)
+}
+
+/// Three **unequal** permeability components of the magnetic block.
+const MU_BLOCK: [f64; 3] = [2.3, 0.7, 1.6];
+
+/// The magnetic fixture with permeability `mu_block` on the block: the
+/// two-lumped-sheet guide with a magnetic, lossy dielectric block shipped as
+/// an unstretched diagonal [`DrivenMaterials::MatchedUpml`] material, and
+/// the PEC-wall bulge as the shape column.
+struct Magnetic {
+    g: ExtrudedWaveguideMesh,
+    regions: Vec<Option<usize>>,
+    eps: Vec<c64>,
+    mu: Vec<[f64; 3]>,
+    shape: ShapeDesign,
+}
+
+fn magnetic_fixture_with_mu(mu_block: [f64; 3]) -> Magnetic {
+    let g = guide();
+    let regions = block_regions(&g.mesh);
+    let eps = region_eps(&regions, BLOCK, FILL);
+    let mu = regions
+        .iter()
+        .map(|r| if r.is_some() { mu_block } else { [1.0; 3] })
+        .collect();
+    let shape =
+        ShapeDesign::from_columns(vec![wall_bulge(&g.mesh, false)], vec!["bulge".into()]).unwrap();
+    Magnetic {
+        g,
+        regions,
+        eps,
+        mu,
+        shape,
+    }
+}
+
+/// `μ_xx`, `μ_yy`, `μ_zz` of region 0 as parameters.
+fn mu_directions() -> Vec<MuDirection> {
+    vec![
+        MuDirection::new(0, "mu_xx", 0),
+        MuDirection::new(0, "mu_yy", 1),
+        MuDirection::new(0, "mu_zz", 2),
+    ]
+}
+
+fn magnetic_lumped(g: &ExtrudedWaveguideMesh) -> [LumpedPort<'_>; 2] {
+    [
+        sheet(&g.port1_faces, 0.4, c64::new(1.0, 0.0)),
+        sheet(&g.port2_faces, 0.9, c64::new(2.0, -0.5)),
+    ]
+}
+
+fn magnetic_sens(
+    m: &Magnetic,
+    omegas: &[f64],
+    materials: DrivenMaterials<'_>,
+    design: &SDesign,
+    o: &SSensitivityOptions,
+) -> SSensitivitySweep {
+    let mask = m.g.pec_interior_mask();
+    let bcs = DrivenBcs {
+        pec_interior_mask: &mask,
+    };
+    let space = HcurlSpace::build(&m.g.mesh, ElementOrder::P1);
+    let lumped = magnetic_lumped(&m.g);
+    let net = SNetwork {
+        space: &space,
+        mesh: &m.g.mesh,
+        materials,
+        sigma_tet: None,
+        bcs: &bcs,
+        lumped: &lumped,
+        wave: &[],
+        surfaces: &[],
+    };
+    s_matrix_sensitivity_sweep::<B>(&net, omegas, design, o, &device())
+        .expect("magnetic sensitivity")
+}
+
+/// The public pure-lumped forward with parameter `prm` shifted by `h`
+/// (`μ_aa + h` on the block for a `μ_aa` column, `ε′ + h` / `ε″ + h`, the
+/// moved mesh for the shape column).
+fn magnetic_forward(m: &Magnetic, omegas: &[f64], prm: SParam, h: f64) -> Vec<Vec<c64>> {
+    let mesh = shift_mesh(&m.g.mesh, Some(&m.shape), prm, h);
+    let eps = shift_eps(&m.eps, &m.regions, prm, h);
+    let mut mu = m.mu.clone();
+    if let SParam::MuDirection { column } = prm {
+        for (mu_t, r) in mu.iter_mut().zip(&m.regions) {
+            if r.is_some() {
+                mu_t[column] += h;
+            }
+        }
+    }
+    let (epsilon_tensor, nu_tensor) = diagonal_tensors(&eps, &mu);
+    let mask = m.g.pec_interior_mask();
+    let lumped = magnetic_lumped(&m.g);
+    s_parameter_frequency_sweep_with_mode::<B>(
+        &mesh,
+        DrivenMaterials::MatchedUpml {
+            epsilon_tensor: &epsilon_tensor,
+            nu_tensor: &nu_tensor,
+        },
+        None,
+        &DrivenBcs {
+            pec_interior_mask: &mask,
+        },
+        &lumped,
+        &[],
+        omegas,
+        SolverMode::Direct,
+        &device(),
+    )
+    .expect("magnetic forward")
+    .into_iter()
+    .map(|p| p.s.s)
+    .collect()
+}
+
+/// **Phase 2a (#1259): diagonal permeability `μ_xx/yy/zz`.** Two lumped
+/// sheets on a magnetic block shipped as an unstretched diagonal
+/// [`DrivenMaterials::MatchedUpml`] material (`ν = μ⁻¹`, three unequal
+/// components): the three `μ_aa` columns — `∂A/∂μ_aa = −ν_aa² K^{aa}`, one
+/// curl-weight contraction each — with the `ε′`/`ε″` columns and the
+/// wall-bulge shape column (the tensor Dual kernel at the tet's own `ν`),
+/// against a central FD of the public pure-lumped forward.
+#[test]
+fn diagonal_permeability_components_match_fd() {
+    let m = magnetic_fixture_with_mu(MU_BLOCK);
+    let omegas = [2.0, 2.7];
+    let (epsilon_tensor, nu_tensor) = diagonal_tensors(&m.eps, &m.mu);
+    let design = SDesign {
+        material: Some(
+            MaterialDesign::from_regions(m.regions.clone(), vec!["block".into()])
+                .unwrap()
+                .with_mu_directions(mu_directions())
+                .unwrap(),
+        ),
+        shape: Some(m.shape.clone()),
+        port_fill: vec![],
+        wall_params: vec![],
+    };
+    let sw = magnetic_sens(
+        &m,
+        &omegas,
+        DrivenMaterials::MatchedUpml {
+            epsilon_tensor: &epsilon_tensor,
+            nu_tensor: &nu_tensor,
+        },
+        &design,
+        &opts(),
+    );
+    assert_eq!(sw.params.len(), 2 + 3 + 1);
+    let errs = fd_check("magnetic block (2 lumped)", &sw, |prm, h| {
+        magnetic_forward(&m, &omegas, prm, h)
+    });
+    for e in errs {
+        assert!(e <= TOL, "rel_err {e}");
+    }
+    // Three independent, live columns: no two are the same direction.
+    for pt in &sw.points {
+        for a in 0..3 {
+            let col = &pt.ds[2 + a];
+            assert!(col.iter().any(|v| v.norm() > 1e-6), "μ column {a} is dead");
+            for b in a + 1..3 {
+                assert!(
+                    rel_err(col, &pt.ds[2 + b]) > 1e-3,
+                    "μ columns {a} and {b} are not independent"
+                );
+            }
+        }
+    }
+    assert!(gradient_reciprocity(&sw) < 1e-8);
+}
+
+/// Mutation tripwire: flipping the sign of `∂A/∂μ_aa = −ν_aa² K^{aa}` must
+/// miss FD by at least 10× the tolerance.
+#[test]
+fn flipping_the_permeability_sign_is_caught_by_fd() {
+    let m = magnetic_fixture_with_mu(MU_BLOCK);
+    let omegas = [2.0, 2.7];
+    let (epsilon_tensor, nu_tensor) = diagonal_tensors(&m.eps, &m.mu);
+    let design = SDesign {
+        material: Some(
+            MaterialDesign::from_regions(m.regions.clone(), vec!["block".into()])
+                .unwrap()
+                .with_mu_directions(mu_directions())
+                .unwrap(),
+        ),
+        ..SDesign::default()
+    };
+    let sw = magnetic_sens(
+        &m,
+        &omegas,
+        DrivenMaterials::MatchedUpml {
+            epsilon_tensor: &epsilon_tensor,
+            nu_tensor: &nu_tensor,
+        },
+        &design,
+        &faulted(SensitivityFault::FlipMuSign),
+    );
+    let worst = fd_check("magnetic block, mutant", &sw, |prm, h| {
+        magnetic_forward(&m, &omegas, prm, h)
+    })
+    .into_iter()
+    .fold(0.0, f64::max);
+    eprintln!("MUTATION | flip μ sign | worst rel_err = {worst:.3e}");
+    assert!(worst >= 10.0 * TOL, "mutant not caught: {worst}");
+}
+
+/// The `μ = 1` point and the forward variants: an identity-tensor
+/// [`DrivenMaterials::MatchedUpml`] forward is admitted, gives the same
+/// `ε′`/`ε″` columns as the [`DrivenMaterials::Scalar`] forward to
+/// round-off, and the `μ_aa` columns of either forward (the curl weight at
+/// `ν = I`) match a central FD of the public forward built with `μ_aa = 1
+/// ± h`.
+#[test]
+fn mu_columns_at_unit_permeability_match_fd_on_either_forward() {
+    let m = magnetic_fixture_with_mu([1.0; 3]);
+    let omegas = [2.3];
+    let (epsilon_tensor, nu_tensor) = diagonal_tensors(&m.eps, &m.mu);
+    let design = SDesign {
+        material: Some(
+            MaterialDesign::from_regions(m.regions.clone(), vec!["block".into()])
+                .unwrap()
+                .with_mu_directions(mu_directions())
+                .unwrap(),
+        ),
+        ..SDesign::default()
+    };
+    let scalar = magnetic_sens(
+        &m,
+        &omegas,
+        DrivenMaterials::Scalar(&m.eps),
+        &design,
+        &opts(),
+    );
+    let tensor = magnetic_sens(
+        &m,
+        &omegas,
+        DrivenMaterials::MatchedUpml {
+            epsilon_tensor: &epsilon_tensor,
+            nu_tensor: &nu_tensor,
+        },
+        &design,
+        &opts(),
+    );
+    for (pt_s, pt_t) in scalar.points.iter().zip(&tensor.points) {
+        assert!(
+            rel_err(&pt_s.s, &pt_t.s) < 1e-11,
+            "S: Scalar vs identity tensor"
+        );
+        for i in 0..scalar.params.len() {
+            assert!(
+                rel_err(&pt_s.ds[i], &pt_t.ds[i]) < 1e-9,
+                "{}: Scalar vs identity tensor",
+                label(&scalar, i)
+            );
+        }
+    }
+    // FD through the public tensor forward with `μ_aa = 1 ± h`, against
+    // both sweeps' columns.
+    for (spec, sw) in [
+        ("Scalar forward", &scalar),
+        ("identity tensor forward", &tensor),
+    ] {
+        let errs = fd_check(&format!("μ = 1 ({spec}, tensor FD)"), sw, |prm, h| {
+            magnetic_forward(&m, &omegas, prm, h)
+        });
+        for e in errs {
+            assert!(e <= TOL, "rel_err {e}");
+        }
+    }
+}
+
 /// Mutation tripwires (a) drop `∂y_c`, (c) drop `∂d_p`, (d) drop `∂w_qp`:
 /// each must miss FD by at least 10× the tolerance.
 #[test]
@@ -1843,7 +2141,7 @@ fn scope_fences_are_loud_typed_errors() {
     // (issue #1328): see `moving_leontovich_wall_matches_fd`.
 
     // DiagTensor volumes are differentiated since #1259, but a port medium
-    // bound to a region is a scalar ε_t: that stays fenced. MatchedUpml too.
+    // bound to a region is a scalar ε_t: that stays fenced.
     let diag = vec![[c64::new(1.0, 0.0); 3]; mesh.n_tets()];
     let net_d = SNetwork {
         materials: DrivenMaterials::DiagTensor(&diag),
@@ -1858,7 +2156,15 @@ fn scope_fences_are_loud_typed_errors() {
         wall_params: vec![],
     };
     expect_unsupported(run(&net_d, &bound_diag, &opts()), "Phase 2a");
-    let eye = [[c64::new(1.0, 0.0), c64::new(0.0, 0.0), c64::new(0.0, 0.0)]; 3];
+    // An unstretched diagonal MatchedUpml (tensor) volume is differentiated
+    // since #1259 (`diagonal_permeability_components_match_fd`); a bound
+    // port on it stays fenced, and so do the actual UPML stretch (a complex
+    // ν) and off-diagonal tensors.
+    let eye = [
+        [c64::new(1.0, 0.0), c64::new(0.0, 0.0), c64::new(0.0, 0.0)],
+        [c64::new(0.0, 0.0), c64::new(1.0, 0.0), c64::new(0.0, 0.0)],
+        [c64::new(0.0, 0.0), c64::new(0.0, 0.0), c64::new(1.0, 0.0)],
+    ];
     let upml = vec![eye; mesh.n_tets()];
     let net_u = SNetwork {
         materials: DrivenMaterials::MatchedUpml {
@@ -1867,7 +2173,29 @@ fn scope_fences_are_loud_typed_errors() {
         },
         ..net
     };
-    expect_unsupported(run(&net_u, &material, &opts()), "Phase 2a");
+    s_matrix_sensitivity_sweep::<B>(&net_u, &[2.3], &material, &opts(), &device())
+        .expect("an unstretched diagonal tensor volume is differentiated");
+    expect_unsupported(run(&net_u, &bound_diag, &opts()), "Phase 2a");
+    let mut stretched = upml.clone();
+    stretched[0][2][2] = c64::new(1.0, -0.3);
+    let net_s = SNetwork {
+        materials: DrivenMaterials::MatchedUpml {
+            epsilon_tensor: &upml,
+            nu_tensor: &stretched,
+        },
+        ..net
+    };
+    expect_unsupported(run(&net_s, &material, &opts()), "stretched UPML");
+    let mut skew = upml.clone();
+    skew[0][0][1] = c64::new(0.1, 0.0);
+    let net_k = SNetwork {
+        materials: DrivenMaterials::MatchedUpml {
+            epsilon_tensor: &skew,
+            nu_tensor: &upml,
+        },
+        ..net
+    };
+    expect_unsupported(run(&net_k, &material, &opts()), "off-diagonal");
 
     // A bound port with a magnetic fill: Phase 2a.
     let fill_regions: Vec<Option<usize>> = (0..mesh.n_tets())
@@ -1974,6 +2302,34 @@ fn scope_fences_are_loud_typed_errors() {
         })
         .collect();
     expect_unsupported(run(&net_h, &shape_of(bend), &opts()), "planar");
+
+    // A permeability component on a region a hybrid port face reads: the
+    // 2-D face pencil takes μ = 1. Off the face, the same parameter is
+    // differentiated (the curl weight at the forward's own ν).
+    let half: Vec<Option<usize>> = (0..mesh.n_tets())
+        .map(|t| (centroid(mesh, t)[2] < 0.5 * LEN).then_some(0))
+        .collect();
+    let mu_design = |regions: Vec<Option<usize>>| SDesign {
+        material: Some(
+            MaterialDesign::from_regions(regions, vec!["region".into()])
+                .unwrap()
+                .with_mu_directions(vec![MuDirection::new(0, "mu_zz", 2)])
+                .unwrap(),
+        ),
+        ..SDesign::default()
+    };
+    expect_unsupported(
+        run(&net_h, &mu_design(half), &opts()),
+        "permeability component on a touched hybrid port face",
+    );
+    s_matrix_sensitivity_sweep::<B>(
+        &net_h,
+        &[2.3],
+        &mu_design(regions.clone()),
+        &opts(),
+        &device(),
+    )
+    .expect("a permeability component off the hybrid port face is differentiated");
 }
 
 /// Regions bound to **named** physical groups survive a rebuild: the same
