@@ -34,6 +34,11 @@
 //!    them fails a test instead of only rewriting the record. The solve
 //!    itself is a separate `#[ignore]`d pin: one p=2 factorization of this
 //!    mesh takes about 130 s and 25 GB of RAM at peak.
+//! 7. **The p=2 adjoint through the driver (#2006).** `TcdaDesign::gradient`,
+//!    the call the restartable MMA loop makes, against central differences
+//!    of `TcdaDesign::values` at p=2 — at an oblique point, at a design with
+//!    a nonzero feed-moving column, to the p=1 tolerances. `#[ignore]`d:
+//!    nine p=2 factorizations.
 //!
 //! The direct solves are release-only, like `tcda_baseline.rs`.
 
@@ -1325,5 +1330,101 @@ fn the_recorded_p2_forward_run_reproduces_its_worst_case() {
     assert!(
         (db - rec_f64(&doc, "run", "final_worst_db")).abs() < TOL_DB,
         "the recorded p=2 worst case is this point"
+    );
+}
+
+// ------------------------------------------ 7. p=2 adjoint through the driver
+
+/// **The #2006 p=2 adjoint pin.** The restartable MMA loop of
+/// `examples/tcda_design_run.rs` calls `TcdaDesign::gradient`; this checks
+/// that call against central differences of `TcdaDesign::values` at p=2,
+/// where the p=1 reference
+/// (`edge_gamma_vjp_matches_central_differences_at_an_oblique_point`) checks
+/// `floquet_edge_gamma_vjp` directly. Same tolerances: relative error
+/// ≤ 5e-3, FD magnitude > 1e-6, outline step 2e-3 mm.
+///
+/// The design is not `θ₀`: the right outline column sits at 0.1 mm, so the
+/// derivative with respect to a column that moves the feed-edge nodes is
+/// taken at a point where that column is already nonzero. One adjoint plus
+/// eight forward solves — nine p=2 factorizations, about 130 s and 25 GB
+/// each — so it is in no CI tier:
+///
+/// ```sh
+/// cargo test --release -j2 -p geode-core --test tcda_design -- --ignored --nocapture \
+///     p2_gradient_through_the_driver_matches_central_differences
+/// ```
+#[test]
+#[ignore = "nine p=2 factorizations, about 20 min and 25 GB of RAM each: run it where both are available"]
+fn p2_gradient_through_the_driver_matches_central_differences() {
+    // The recorded H-plane worst case: the p=1 reference's oblique point.
+    let grid = ScanGrid {
+        omegas: vec![1.1 * PI],
+        thetas: vec![60f64.to_radians()],
+        phis: vec![PI / 2.0],
+    };
+    let mut d = TcdaDesign::new_at_order(
+        &P,
+        MM_PER_UNIT,
+        ParamSpec::default(),
+        Z_REF,
+        &grid,
+        ElementOrder::P2,
+    )
+    .unwrap();
+    assert_eq!(d.order(), ElementOrder::P2);
+    assert_eq!(d.dim(), 4, "four outline columns");
+
+    // Column 0 (right0) moves the feed-edge nodes: assert it, as the p=1
+    // reference does, rather than assume it.
+    let columns = d.param().outline_columns(&d.parts().mesh);
+    let feed_nodes = d.parts().mesh.edges()[d.parts().feed_edge];
+    let moved = feed_nodes
+        .iter()
+        .map(|&nd| columns[0][nd as usize][0].abs())
+        .fold(0.0_f64, f64::max);
+    assert!(
+        moved > 1e-6,
+        "right0 must move a feed-edge node at p=2 (got {moved:.3e})"
+    );
+
+    // A design off the baseline: right0 at 0.1 mm, inside the +/-1 mm box.
+    let theta = vec![0.1, 0.0, 0.0, 0.0];
+    let a0 = MinMaxPoints::values(&mut d, &theta).unwrap()[0];
+    let factorizations_before = d.n_factorizations;
+    let grad = MinMaxPoints::gradient(&mut d, 0, &theta).unwrap();
+    assert_eq!(grad.len(), 4);
+    assert_eq!(d.n_gradient_calls, 1);
+    assert_eq!(
+        d.n_factorizations - factorizations_before,
+        1,
+        "the adjoint rides one factorization"
+    );
+
+    let h = 2e-3;
+    for i in 0..4 {
+        let mut up = theta.clone();
+        up[i] += h;
+        let mut dn = theta.clone();
+        dn[i] -= h;
+        let a_up = MinMaxPoints::values(&mut d, &up).unwrap()[0];
+        let a_dn = MinMaxPoints::values(&mut d, &dn).unwrap()[0];
+        let fd = (a_up - a_dn) / (2.0 * h);
+        let ad = grad[i];
+        let rel = (ad - fd).abs() / fd.abs().max(1e-30);
+        eprintln!(
+            "p=2 column {i} (right/left/top/bottom)[{i}]: AD {ad:.6e}  FD {fd:.6e}  rel {rel:.2e} \
+             (a0 = {a0:.6}, {:.2} dB)",
+            10.0 * a0.log10()
+        );
+        assert!(
+            fd.abs() > 1e-6,
+            "column {i}: a vanishing derivative proves nothing (FD {fd:.3e})"
+        );
+        assert!(rel <= 5e-3, "column {i}: rel_err {rel:.3e} > 5e-3");
+    }
+    eprintln!(
+        "p=2: {} factorizations in all, |grad|_inf = {:.3e} per mm",
+        d.n_factorizations,
+        grad.iter().fold(0.0_f64, |m, v| m.max(v.abs()))
     );
 }
