@@ -2,6 +2,22 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-21
+
+- **PR #1225**: Motor exp 2c: method F_w (slsqp_fd_warm), base-started FD stencils + L1 accuracy gate (#1224)
+- **PR #1223**: Motor exp 2b: FD step sweep diagnostic, the L1 SW3 miss is truncation (#1218)
+- **PR #1222**: Motor exp 2b: fd_gradient_check --level 1 and the L1 F-gradient record (#1218)
+- **PR #1220**: Motor exp 2b: FD-ablation selection adapter over the verified copy (#1218)
+- **PR #1219**: Motor exp 2b: method F slsqp_fd and the {A', F} ablation session (#1218, code)
+
+### 2026-10-20
+
+- **PR #1216**: Motor paper v10: figure-vision and citation-source fixes
+- **PR #1171**: Motor paper: interface truncation, candidate validation and verified gradients (v6)
+- **PR #1215**: Motor paper v7–v9: matched optimization study and final refinement
+- **PR #1211**: Four-boot closed capture after the refused B2 (systemd 255 journalctl boot ID fix)
+- **Issue #1185** (closed): Motor exp 2: matched optimizer comparison (scalar vs scalar+groups) with frozen validation margins
+
 ### 2026-10-19
 
 - **PR #1209**: Capture: attest a closed motor study across documented reboots
