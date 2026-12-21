@@ -230,7 +230,7 @@ Driven example (the spiral-inductor golden input,
 | `materials[].eps_r` | `[re, im]`, `im ≤ 0` (eigen: `re > 0`; capacitance: `im = 0`, `re > 0`; inductance: omit or `[1, 0]`); default `[1, 0]` (vacuum, for every analysis: a `materials` entry may omit `eps_r`) | complex relative permittivity, `exp(+jωt)` convention: `ε_r = ε'(1 − j·tan δ)`. `im > 0` (gain) is rejected |
 | `materials[].mu_r` | float > 0, default `1` (additive in v1, issue #714) | real relative permeability. Honoured **only by `geode inductance`**; every other analysis rejects `mu_r ≠ 1` (for a permeable region in `driven` / `extract` / `eigen` give `mu_r_diag`, three equal components for an isotropic one) |
 | `materials[].conductivity_s_m` | float `≥ 0`, S/m; omit for a non-conducting region (additive, issue #1254); `driven` / `extract` only | **volumetric conductivity**: adds the conduction term `jωσM` to the driven operator (`exp(+jωt)`, so `Im ε_eff = −σ/ω`; natural units `σ·η₀·length_unit_m`, like `leontovich[].conductivity_s_m`). Absent or `0` leaves the spec byte-identical. A Drude region with `ω_p² = σγ/ε₀`, `γ → ∞` is the same medium. `driven` `sensitivity` differentiates it (`kind: "sigma"`); `eigen` / `capacitance` / `inductance` reject `σ > 0` — see [`spiral_inductor_sigma.json`](examples/driven/README.md#explicit-conductivity-silicon-issue-1254) |
-| `materials[].eps_r_diag` | optional `{"xx": [re, im], "yy": …, "zz": …}`, each `im ≤ 0` (additive, issue #760) | **diagonal anisotropic** permittivity in mesh axes; replaces `eps_r` (omit it) and cannot be combined with `dispersion`. `driven` / `extract` / `eigen` (eigen: every `re > 0`) and `capacitance` (every component real, `> 0`); rejected by `inductance` and with `sensitivity` — see [Anisotropic materials](#anisotropic-materials-issue-760) |
+| `materials[].eps_r_diag` | optional `{"xx": [re, im], "yy": …, "zz": …}`, each `im ≤ 0` (additive, issue #760) | **diagonal anisotropic** permittivity in mesh axes; replaces `eps_r` (omit it) and cannot be combined with `dispersion`. `driven` / `extract` / `eigen` (eigen: every `re > 0`) and `capacitance` (every component real, `> 0`); rejected by `inductance`. A `driven` `sensitivity` differentiates its components (`eps_r` → `<group>.eps_r_xx` / `_yy` / `_zz`, issue #1259); the other analyses reject it with `sensitivity` — see [Anisotropic materials](#anisotropic-materials-issue-760) |
 | `materials[].mu_r_diag` | optional `{"xx": μ, "yy": μ, "zz": μ}`, each finite `> 0` (additive, issue #760) | **diagonal anisotropic** real permeability in mesh axes; replaces `mu_r` (omit it). `driven` / `extract` / `eigen` and `inductance`; rejected by `capacitance` and with `sensitivity` |
 | `materials[].dispersion` | optional (additive, #757 / #761); driven / extract dense sweeps only | frequency-dependent permittivity, one of `{"model": "djordjevic_sarkar", "eps_r": ε′, "tan_delta": tan δ, "f_ref_hz": f_ref}` (optional `f_low_hz` = `1e3`, `f_high_hz` = `1e12`), `{"model": "debye", "eps_inf": ε∞, "poles": [{"delta_eps": Δε, "tau_s": τ}, …]}` or `{"model": "drude", "eps_inf": ε∞, "omega_p_rad_s": ω_p, "gamma_rad_s": γ}`; replaces `eps_r` (which must then be omitted) — see [Dispersive dielectrics](#dispersive-dielectrics-issue-757) |
 | `boundary_conditions.pec[]` | strings | **dimension-2** groups whose edges are eliminated (tangential E = 0). Unnamed surfaces are natural (PMC-like) boundaries |
@@ -1538,7 +1538,7 @@ consumed by that subcommand.
 | `inductance` | every `L_ij` (H) | `nu_r` (= `1/μ_r`), `mu_r` | self-adjoint energy form (`inductance_adjoint_sensitivity`), `∂L/∂μ_r = −ν_r² ∂L/∂ν_r` | the forward solves again on one factorization; no adjoint solve |
 | `eigen`, **lossless** (real `eps_r`, no `absorbing_regions`) | `frequency_hz` of each `modes[]` entry | `eps_r` | Hellmann–Feynman (`EigenSensitivity::deigenvalue_deps`), `∂f/∂ε = (f/2λ) ∂λ/∂ε` | a local contraction; no solve |
 | `driven`, **exactly one** lumped port, no `wave_ports` / `absorbing_regions`, direct solver, dense sweep (issue #739) | `s11_mag_sq` = `\|S11\|²` at **every** swept frequency (dimensionless) | `eps_r` | port-loaded discrete adjoint (`driven_material_adjoint_gradient_ports` + `s11_sq_objective`) | per frequency: one assembly + LU of the port-loaded `A(ω)`, one forward + one adjoint back-solve |
-| `driven` with `observables`, `frequencies`, a non-`eps_r` kind or any other port set — lumped, wave (geometric, filled), mixed, walled, hybrid (issue #883) | `driven_observables`: any `S_ij` (`mag` / `mag_sq` / `db` / `phase_deg` / `real` / `imag`), `Σ\|S_ij\|²`, a hybrid port's `z0` / `eps_eff` | `eps_r`, `eps_r_imag`, `tan_delta`, `sigma`, `shape`, `wall_sigma`, `wall_rms_roughness`, `wall_ball_radius`, `wall_ball_density`, `dispersion` (lumped ports) | N-port S-matrix adjoint (`s_matrix_sensitivity_sweep`; reciprocity) | per frequency: one LU (the forward's own excitation solves, **zero** extra solves) — see [N-port driven sensitivities](#n-port-driven-sensitivities-issue-883) |
+| `driven` with `observables`, `frequencies`, a non-`eps_r` kind, an `eps_r_diag` material or any other port set — lumped, wave (geometric, filled), mixed, walled, hybrid (issue #883) | `driven_observables`: any `S_ij` (`mag` / `mag_sq` / `db` / `phase_deg` / `real` / `imag`), `Σ\|S_ij\|²`, a hybrid port's `z0` / `eps_eff` | `eps_r` (on an `eps_r_diag` group: its three components), `eps_r_imag`, `tan_delta`, `sigma`, `shape`, `wall_sigma`, `wall_rms_roughness`, `wall_ball_radius`, `wall_ball_density`, `dispersion` (lumped ports) | N-port S-matrix adjoint (`s_matrix_sensitivity_sweep`; reciprocity) | per frequency: one LU (the forward's own excitation solves, **zero** extra solves) — see [N-port driven sensitivities](#n-port-driven-sensitivities-issue-883) |
 
 - **Parameters.** `physical_group` is any dimension-3 group (listed in
   `materials` or not — an unlisted group is differentiated at its vacuum
@@ -1597,8 +1597,10 @@ consumed by that subcommand.
 - **Not in v1** (rejected with `invalid_spec`, naming the gap): extract
   specs (no `Z` / `L₀` / SRF / `Q` gradient); driven specs with
   `absorbing_regions` (the UPML stretched tensors are not
-  differentiated, Epic #841 Phase 2a), dispersive or anisotropic
-  materials (Phase 2a), `sweep.adaptive` **with wave or hybrid ports**
+  differentiated, Epic #841 Phase 2a), a dispersive material with
+  `wave_ports`, a `mu_r_diag` material or a kind other than `eps_r` on an
+  `eps_r_diag` group (Phase 2a), `sweep.adaptive`
+  **with wave or hybrid ports**
   (their PROM is non-affine, #804, and its rows are reduced-order
   interpolations with no gradient, Phase 4) or `solver.mode =
   "iterative"` (the adjoint is a sparse LU, an Epic #841 non-goal);
@@ -1711,6 +1713,21 @@ lumped-port spec whose parameters are all `eps_r` and that has no
   FD self-check is one-sided (a negative `σ` is gain). A `sigma` parameter on
   a region that bounds a hybrid port's face is `invalid_spec` (σ there changes
   the port's modes).
+  On a group with `materials[].eps_r_diag` (issue #1259), one `eps_r`
+  parameter is **three** report parameters — `<group>.eps_r_xx`,
+  `<group>.eps_r_yy`, `<group>.eps_r_zz`, in that order (`kind` stays
+  `"eps_r"`, the component is in `name`) — each the derivative with respect
+  to `Re ε_aa` at `Re ε_aa`, the other two components and `Im ε_aa` held:
+  `∂A/∂ε_aa = −ω²M_R^{aa}`, the region mass of that Cartesian component, at
+  no extra solve. The gradient runs on the diagonal-tensor operator the
+  report's forward solves, and `--check-gradient` re-runs the shipped
+  forward with the one component moved. Three equal components sum to the
+  scalar `eps_r` gradient. Scalar groups in the same spec keep their kinds.
+  Still `invalid_spec`: any other material kind on an `eps_r_diag` group
+  (`eps_r_imag`, `tan_delta`, `sigma`, `dispersion`), a `mu_r_diag` material,
+  a wave port bound to a differentiated region of such a spec, a component of
+  the region that fills a wave port, and `geode optimize` (no per-component
+  design variable yet).
   A geometric wave port filled by a differentiated region follows it
   (its `β`, drive and power weights, #777); a hybrid port's face modes
   follow the face triangles' tets.
@@ -2320,10 +2337,17 @@ isotropic in v1) — `invalid_spec`.
 with `dispersion`; `mu_r_diag` together with `mu_r ≠ 1`; a gain
 component (`im > 0`) or a non-positive / non-finite `μ` component;
 `eps_r_diag` in an inductance spec and `mu_r_diag` in a capacitance spec
-(no such term); and **any `sensitivity` section** on a spec with an
-anisotropic material — every material gradient differentiates a scalar
-per-region `ε_r` / `ν_r` on the scalar operator, and there is no
-gradient with respect to a tensor component in v1.
+(no such term); and a **`sensitivity` section** on a spec with a
+`mu_r_diag` material (no gradient differentiates a permeability
+component yet) or, outside `driven`, with an `eps_r_diag` material (the
+capacitance and eigen adjoints differentiate a scalar per-region `ε_r`).
+
+**Sensitivities** (issue #1259). A `driven` `sensitivity` differentiates
+the diagonal components of an `eps_r_diag` group: one `kind: "eps_r"`
+parameter on the group is **three** report parameters,
+`<group>.eps_r_xx`, `<group>.eps_r_yy` and `<group>.eps_r_zz` in that
+order — see
+[N-port driven sensitivities](#n-port-driven-sensitivities-issue-883).
 
 **AMS.** `solver.preconditioner = "ams"` needs `Re ε > 0` and `ν > 0`
 on every axis (its real proxy `Re K(ν) + ω² Re M(ε)` is SPD then; a

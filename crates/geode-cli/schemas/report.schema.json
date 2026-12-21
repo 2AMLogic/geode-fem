@@ -5749,7 +5749,7 @@
               "type": "null"
             }
           ],
-          "description": "Diagonal anisotropic complex relative permittivity in **mesh\naxes** (additive in v1, issue #760): `{\"xx\": [re, im], \"yy\": …,\n\"zz\": …}`, each component `im ≤ 0` like `eps_r`. Omit (or `null`)\nfor an isotropic material. When present, `eps_r` must be left at\nits default and `dispersion` must be absent. `driven` / `extract`\n/ `eigen` (lossless and lossy) and `capacitance` (real components\nonly); rejected by `inductance` and with a `sensitivity` section."
+          "description": "Diagonal anisotropic complex relative permittivity in **mesh\naxes** (additive in v1, issue #760): `{\"xx\": [re, im], \"yy\": …,\n\"zz\": …}`, each component `im ≤ 0` like `eps_r`. Omit (or `null`)\nfor an isotropic material. When present, `eps_r` must be left at\nits default and `dispersion` must be absent. `driven` / `extract`\n/ `eigen` (lossless and lossy) and `capacitance` (real components\nonly); rejected by `inductance`. A `driven` `sensitivity`\ndifferentiates its components (a `kind: \"eps_r\"` parameter on the\ngroup is three columns, `<group>.eps_r_xx` / `_yy` / `_zz`, issue\n#1259); the other analyses reject it with a `sensitivity` section."
         },
         "mu_r": {
           "description": "Real relative permeability `μ_r` (finite, `> 0`; default `1`).\nHonoured only by `geode inductance` in v1: every other analysis\nrejects `μ_r ≠ 1` rather than silently ignoring it.",
@@ -8597,7 +8597,7 @@
       "oneOf": [
         {
           "const": "eps_r",
-          "description": "Real relative permittivity `ε′ = Re ε_r`, `Im ε_r` held\n(capacitance, eigen, driven).",
+          "description": "Real relative permittivity `ε′ = Re ε_r`, `Im ε_r` held\n(capacitance, eigen, driven). On a group with\n`materials[].eps_r_diag` (driven, issue #1259) it is the three\ndiagonal components instead: the report lists `<group>.eps_r_xx`,\n`<group>.eps_r_yy` and `<group>.eps_r_zz`, in that order, each the\nderivative with respect to that component's real part (the other\ntwo and its imaginary part held).",
           "type": "string"
         },
         {
@@ -8787,7 +8787,7 @@
           ]
         },
         "name": {
-          "description": "Shape parameters (issue #883): the parameter name.",
+          "description": "Shape parameters (issue #883): the parameter name. A `dispersion`\nparameter: its model parameter (`tau_s[0]`). One diagonal component\nof an `eps_r_diag` group (issue #1259; `kind` is `\"eps_r\"`):\n`<group>.eps_r_xx`, `<group>.eps_r_yy` or `<group>.eps_r_zz` — one\nspec `eps_r` parameter on such a group is these three report\nparameters, in that order.",
           "type": [
             "string",
             "null"
@@ -8812,7 +8812,7 @@
           ]
         },
         "value": {
-          "description": "Parameter value at which the gradient was taken (dimensionless; a\nshape parameter in metres: the stretch extent, or `0` for a\ntranslation).",
+          "description": "Parameter value at which the gradient was taken (dimensionless; a\nshape parameter in metres: the stretch extent, or `0` for a\ntranslation; one component of an `eps_r_diag` group: `Re ε_aa`).",
           "format": "double",
           "type": "number"
         }

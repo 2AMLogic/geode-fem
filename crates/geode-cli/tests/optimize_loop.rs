@@ -209,6 +209,16 @@ fn malformed_optimize_sections_are_rejected_by_check() {
             Box::new(|v| v["optimize"]["min_volume_ratio"] = json!(1.5)),
             "min_volume_ratio",
         ),
+        (
+            // `geode driven` differentiates an `eps_r_diag` group (#1259);
+            // the design loop has no per-component variable yet.
+            "anisotropic material",
+            Box::new(|v| {
+                v["materials"] = json!([{"physical_group": "slab", "eps_r_diag":
+                    {"xx": [2.5, 0.0], "yy": [2.5, 0.0], "zz": [3.0, 0.0]}}]);
+            }),
+            "anisotropic `eps_r_diag` material yet (group `slab`)",
+        ),
     ];
     for (name, edit, needle) in cases {
         let spec = write_spec(&dir, "bad.json", &spec_value(&dir, edit));

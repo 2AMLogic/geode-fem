@@ -1598,7 +1598,12 @@ impl ShapeMotion {
 #[serde(rename_all = "snake_case")]
 pub enum SensitivityParameterKind {
     /// Real relative permittivity `ε′ = Re ε_r`, `Im ε_r` held
-    /// (capacitance, eigen, driven).
+    /// (capacitance, eigen, driven). On a group with
+    /// `materials[].eps_r_diag` (driven, issue #1259) it is the three
+    /// diagonal components instead: the report lists `<group>.eps_r_xx`,
+    /// `<group>.eps_r_yy` and `<group>.eps_r_zz`, in that order, each the
+    /// derivative with respect to that component's real part (the other
+    /// two and its imaginary part held).
     EpsR,
     /// Loss part `ε″ = −Im ε_r` (`ε_r = ε′ − jε″`), `ε′` held (driven,
     /// issue #883). At a lossless point (`ε″ = 0`) the gradient is the
@@ -1804,7 +1809,10 @@ pub struct MaterialSpec {
     /// for an isotropic material. When present, `eps_r` must be left at
     /// its default and `dispersion` must be absent. `driven` / `extract`
     /// / `eigen` (lossless and lossy) and `capacitance` (real components
-    /// only); rejected by `inductance` and with a `sensitivity` section.
+    /// only); rejected by `inductance`. A `driven` `sensitivity`
+    /// differentiates its components (a `kind: "eps_r"` parameter on the
+    /// group is three columns, `<group>.eps_r_xx` / `_yy` / `_zz`, issue
+    /// #1259); the other analyses reject it with a `sensitivity` section.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eps_r_diag: Option<EpsDiagSpec>,
     /// Diagonal anisotropic real relative permeability in **mesh axes**

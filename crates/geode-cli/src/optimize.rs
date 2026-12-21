@@ -255,6 +255,19 @@ pub fn resolve(p: &Problem) -> Result<Plan, CliError> {
              are the design variables and its observables the objective's terms",
         ));
     };
+    // The design loop moves a scalar per-region `eps_r` (`Evaluator::morph`,
+    // `best_spec_json`): it has no per-component design variable for the
+    // `<group>.eps_r_xx` / `_yy` / `_zz` columns of an anisotropic group
+    // (issue #1259), so an `eps_r_diag` spec stays rejected here.
+    if let Some(r) = p.regions.iter().find(|r| r.eps_r_diag.is_some()) {
+        return Err(invalid(format!(
+            "does not support an anisotropic `eps_r_diag` material yet (group `{}`): the design \
+             loop sets a scalar per-region eps_r and has no per-component design variable \
+             (`geode driven` reports the `<group>.eps_r_xx` / `_yy` / `_zz` gradients; Epic #841 \
+             Phase 5b) — use scalar materials",
+            r.name
+        )));
+    }
     if o.variables.is_empty() {
         return Err(invalid(
             "`variables` must list at least one design variable",
