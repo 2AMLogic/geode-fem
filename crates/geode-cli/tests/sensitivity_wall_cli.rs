@@ -13,10 +13,12 @@
 //! * **Validation**: each load-time rejection names the parameter.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
 
 use serde_json::{Value, json};
 
+#[path = "support/cli.rs"]
+mod cli_support;
+use cli_support::{error_of, f64_at, geode, ok, spec_from};
 #[path = "support/scratch.rs"]
 mod scratch_support;
 use scratch_support::Scratch;
@@ -29,56 +31,21 @@ const FD_REL_TOL: f64 = 1e-4;
 /// Relative step of the in-test FD of the plain driven runs.
 const H: f64 = 1e-4;
 
-fn fixtures() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
-}
-
-fn geode(sub: &str, spec: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_geode"))
-        .args([sub, spec.to_str().unwrap()])
-        .output()
-        .expect("spawn geode")
-}
-
 fn run_ok(spec: &Path) -> Value {
-    let out = geode("driven", spec);
-    assert!(
-        out.status.success(),
-        "geode driven failed ({}):\nstderr: {}\nstdout: {}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr),
-        String::from_utf8_lossy(&out.stdout)
-    );
-    serde_json::from_slice(&out.stdout).expect("report is JSON")
+    ok(&geode(&["driven", spec.to_str().unwrap()]), "geode driven")
 }
 
 fn run_err(spec: &Path) -> String {
-    let out = geode("driven", spec);
-    assert!(!out.status.success(), "geode driven unexpectedly succeeded");
-    let v: Value = serde_json::from_slice(&out.stdout).expect("error report is JSON");
-    assert_eq!(v["error"]["code"], "invalid_spec", "{v:#}");
-    v["error"]["message"].as_str().unwrap().to_string()
-}
-
-fn f(v: &Value) -> f64 {
-    v.as_f64().unwrap_or_else(|| panic!("not a number: {v}"))
+    error_of(&geode(&["driven", spec.to_str().unwrap()]), "invalid_spec")
 }
 
 /// The fixture (mesh path made absolute) with `edit` applied.
 fn spec(dir: &Scratch, name: &str, edit: impl FnOnce(&mut Value)) -> PathBuf {
-    let raw = std::fs::read_to_string(fixtures().join(FIXTURE)).unwrap();
-    let mut v: Value = serde_json::from_str(&raw).unwrap();
-    let mesh = fixtures()
-        .join(v["mesh"]["path"].as_str().unwrap())
-        .canonicalize()
-        .expect("fixture mesh");
-    v["mesh"]["path"] = mesh.display().to_string().into();
-    // One frequency keeps the FD re-solves cheap.
-    v["frequencies"]["values"] = json!([5.0]);
-    edit(&mut v);
-    let path = dir.join(name);
-    std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap()).unwrap();
-    path
+    spec_from(FIXTURE, dir, name, |v| {
+        // One frequency keeps the FD re-solves cheap.
+        v["frequencies"]["values"] = json!([5.0]);
+        edit(v);
+    })
 }
 
 fn wall(v: &mut Value) -> &mut Value {
@@ -110,7 +77,7 @@ fn s11_mag_sq(report: &Value) -> Vec<f64> {
         .iter()
         .map(|r| {
             let s = &r["s"][0][0];
-            f(&s[0]).powi(2) + f(&s[1]).powi(2)
+            f64_at(&s[0]).powi(2) + f64_at(&s[1]).powi(2)
         })
         .collect()
 }
@@ -141,15 +108,15 @@ fn column(report: &Value, k: usize) -> Vec<f64> {
         .unwrap()
         .iter()
         .filter(|e| e["parameter"] == k)
-        .map(|e| f(&e["gradient"]))
+        .map(|e| f64_at(&e["gradient"]))
         .collect()
 }
 
 fn assert_fd_check(report: &Value) {
     let s = &report["sensitivities"];
-    assert!(f(&s["fd_check"]["tolerance"]) <= FD_REL_TOL);
+    assert!(f64_at(&s["fd_check"]["tolerance"]) <= FD_REL_TOL);
     for e in s["entries"].as_array().unwrap() {
-        let r = f(&e["fd_rel_error"]);
+        let r = f64_at(&e["fd_rel_error"]);
         assert!(r <= FD_REL_TOL, "entry {e}: FD rel error {r:e}");
     }
 }
@@ -166,10 +133,10 @@ fn wall_sigma_and_roughness_columns_match_fd_in_si() {
     let p = &report["sensitivities"]["parameters"];
     assert_eq!(p[0]["kind"], "wall_sigma");
     assert_eq!(p[0]["unit"], "S/m");
-    assert_eq!(f(&p[0]["value"]), 5.8e7);
+    assert_eq!(f64_at(&p[0]["value"]), 5.8e7);
     assert_eq!(p[1]["kind"], "wall_rms_roughness");
     assert_eq!(p[1]["unit"], "m");
-    assert_eq!(f(&p[1]["value"]), RMS_M);
+    assert_eq!(f64_at(&p[1]["value"]), RMS_M);
     // Independent FD in SI through plain driven runs.
     for (k, theta, set) in [
         (
@@ -205,7 +172,7 @@ fn huray_radius_and_density_columns_pass_fd_check() {
     assert_fd_check(&report);
     let p = &report["sensitivities"]["parameters"];
     assert_eq!(p[1]["unit"], "1/m^2");
-    assert!((f(&p[1]["value"]) - HURAY.1 / HURAY.2).abs() < 1.0);
+    assert!((f64_at(&p[1]["value"]) - HURAY.1 / HURAY.2).abs() < 1.0);
 }
 
 #[test]
@@ -299,22 +266,19 @@ fn invalid_wall_parameters_are_rejected_naming_the_parameter() {
 #[test]
 fn wall_kinds_are_rejected_on_non_driven_analyses() {
     let dir = Scratch::new("geode-cli-wall-", "analysis");
-    let fixture = "capacitance_coax_sensitivity_smoke.json";
-    let raw = std::fs::read_to_string(fixtures().join(fixture)).unwrap();
-    let mut v: Value = serde_json::from_str(&raw).unwrap();
-    let mesh = fixtures()
-        .join(v["mesh"]["path"].as_str().unwrap())
-        .canonicalize()
-        .expect("fixture mesh");
-    v["mesh"]["path"] = mesh.display().to_string().into();
-    v["sensitivity"]["parameters"] =
-        json!([{"kind": "wall_sigma", "physical_group": "outer_boundary"}]);
-    let path = dir.join("cap.json");
-    std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap()).unwrap();
-    let out = geode("capacitance", &path);
-    assert!(!out.status.success());
-    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let m = v["error"]["message"].as_str().unwrap();
+    let path = spec_from(
+        "capacitance_coax_sensitivity_smoke.json",
+        &dir,
+        "cap.json",
+        |v| {
+            v["sensitivity"]["parameters"] =
+                json!([{"kind": "wall_sigma", "physical_group": "outer_boundary"}]);
+        },
+    );
+    let m = error_of(
+        &geode(&["capacitance", path.to_str().unwrap()]),
+        "invalid_spec",
+    );
     assert!(
         m.contains("wall_sigma") && m.contains("not a parameter"),
         "{m}"

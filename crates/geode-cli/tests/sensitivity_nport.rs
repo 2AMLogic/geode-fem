@@ -32,7 +32,6 @@ use msh::write_msh_volumes as write_msh;
 use scratch_support::{Scratch, ScratchFile};
 use slab_guide::{A, B_DIM, write_slab_guide};
 use std::path::{Path, PathBuf};
-use std::process::Output;
 
 use serde_json::{Value, json};
 
@@ -46,25 +45,10 @@ const SLAB_EPS: [f64; 2] = [2.5, -0.05];
 
 #[path = "support/cli.rs"]
 mod cli_support;
-use cli_support::{geode, ok};
+use cli_support::{f64_at, geode, ok, sensitivity_error_of};
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
-}
-
-/// Require a failure with `code`; return the message.
-fn err(out: &Output, code: &str) -> String {
-    assert!(!out.status.success(), "unexpectedly succeeded");
-    let v: Value = serde_json::from_slice(&out.stdout).expect("error report is JSON");
-    assert_eq!(v["kind"], "error");
-    assert_eq!(v["error"]["code"], code, "{v:#}");
-    let msg = v["error"]["message"].as_str().unwrap().to_string();
-    assert!(!msg.contains("  "), "stray whitespace: {msg:?}");
-    msg
-}
-
-fn f(v: &Value) -> f64 {
-    v.as_f64().unwrap_or_else(|| panic!("not a number: {v}"))
 }
 
 /// The design parameters every slab-guide spec differentiates: the slab's
@@ -149,10 +133,10 @@ fn assert_fd_agreement(report: &Value, what: &str) -> Value {
     assert_eq!(s["method"], "adjoint_s_matrix", "{what}");
     let fd = &s["fd_check"];
     assert!(fd.is_object(), "{what}: no fd_check block");
-    assert_eq!(f(&fd["tolerance"]), FD_REL_TOL);
+    assert_eq!(f64_at(&fd["tolerance"]), FD_REL_TOL);
     let mut worst = 0.0_f64;
     for e in s["entries"].as_array().unwrap() {
-        let r = f(&e["fd_rel_error"]);
+        let r = f64_at(&e["fd_rel_error"]);
         worst = worst.max(r);
         assert!(
             r <= FD_REL_TOL,
@@ -164,9 +148,12 @@ fn assert_fd_agreement(report: &Value, what: &str) -> Value {
     eprintln!(
         "FD | {what} | {} entries, worst rel {worst:.2e}, forward parity {:.2e}",
         s["entries"].as_array().unwrap().len(),
-        f(&s["forward_parity"])
+        f64_at(&s["forward_parity"])
     );
-    assert!(f(&s["forward_parity"]) <= 1e-12, "{what}: forward parity");
+    assert!(
+        f64_at(&s["forward_parity"]) <= 1e-12,
+        "{what}: forward parity"
+    );
     // Every FD spec pins what must not move: no forgotten-pin warning (the
     // slab guide's walls slide in their own plane with the slab, their
     // perimeters held on the pinned port faces), no tangential motion and
@@ -209,7 +196,7 @@ fn assert_every_parameter_is_live(s: &Value, what: &str) {
             .unwrap()
             .iter()
             .filter(|e| e["parameter"] == k)
-            .map(|e| f(&e["gradient"]).abs())
+            .map(|e| f64_at(&e["gradient"]).abs())
             .fold(0.0, f64::max);
         assert!(max > 1e-6, "{what}: parameter {k} has an all-zero gradient");
     }
@@ -234,22 +221,26 @@ fn wave_slab_guide_check_gradient_agrees_and_matches_the_library_exactly() {
     assert_every_parameter_is_live(&s, "wave slab guide");
     // The report's shape: 7 parameters × 6 observables × 2 frequencies.
     assert_eq!(s["entries"].as_array().unwrap().len(), 7 * 6 * 2);
-    assert_eq!(f(&s["parameters"][6]["value"]), 0.0);
+    assert_eq!(f64_at(&s["parameters"][6]["value"]), 0.0);
     let params = s["parameters"].as_array().unwrap();
     assert_eq!(params[4]["kind"], "shape");
     assert_eq!(params[4]["name"], "slab_thickness");
     assert_eq!(params[4]["motion"], "stretch");
     assert_eq!(params[4]["unit"], "m");
     // The stretch parameter's value is the slab's thickness in metres.
-    assert!((f(&params[4]["value"]) - 0.4 * LENGTH_UNIT_M).abs() < 1e-12);
-    assert_eq!(f(&params[5]["value"]), 0.0, "a translation starts at 0");
+    assert!((f64_at(&params[4]["value"]) - 0.4 * LENGTH_UNIT_M).abs() < 1e-12);
+    assert_eq!(
+        f64_at(&params[5]["value"]),
+        0.0,
+        "a translation starts at 0"
+    );
     assert_eq!(params[5]["axis"], json!([0.0, 0.0, 1.0]), "axis normalized");
     // The pinned port faces stay put; the walls slide with the slab.
     let moved = params[4]["moved_groups"].as_array().unwrap();
     assert!(moved.contains(&json!("walls")), "{moved:?}");
     assert!(!moved.contains(&json!("port_in")), "{moved:?}");
-    assert_eq!(f(&params[1]["value"]), -SLAB_EPS[1]);
-    assert!((f(&params[2]["value"]) + SLAB_EPS[1] / SLAB_EPS[0]).abs() < 1e-15);
+    assert_eq!(f64_at(&params[1]["value"]), -SLAB_EPS[1]);
+    assert!((f64_at(&params[2]["value"]) + SLAB_EPS[1] / SLAB_EPS[0]).abs() < 1e-15);
     // tan δ at fixed ε′ is ε′·∂/∂ε″.
     for e in s["entries"].as_array().unwrap() {
         if e["parameter"] != 2 {
@@ -265,7 +256,7 @@ fn wave_slab_guide_check_gradient_agrees_and_matches_the_library_exactly() {
                     && q["index"] == e["index"]
             })
             .unwrap();
-        let (g_tan, g_dp) = (f(&e["gradient"]), f(&twin["gradient"]));
+        let (g_tan, g_dp) = (f64_at(&e["gradient"]), f64_at(&twin["gradient"]));
         assert!((g_tan - SLAB_EPS[0] * g_dp).abs() <= 1e-14 * g_tan.abs().max(1e-300));
     }
     // Each entry's value is the report's own S (db / mag_sq of row S).
@@ -277,7 +268,7 @@ fn wave_slab_guide_check_gradient_agrees_and_matches_the_library_exactly() {
         );
         let sij = |i: usize, j: usize| {
             let z = &rows[fi]["s"][i][j];
-            (f(&z[0]), f(&z[1]))
+            (f64_at(&z[0]), f64_at(&z[1]))
         };
         let want = match o {
             0 => {
@@ -293,7 +284,7 @@ fn wave_slab_guide_check_gradient_agrees_and_matches_the_library_exactly() {
             _ => continue,
         };
         assert!(
-            (f(&e["value"]) - want).abs() <= 1e-12 * want.abs().max(1.0),
+            (f64_at(&e["value"]) - want).abs() <= 1e-12 * want.abs().max(1.0),
             "{e}"
         );
     }
@@ -434,7 +425,7 @@ fn assert_library_parity(report: &Value, s: &Value) {
             _ => continue,
         } * c;
         assert_eq!(
-            f(&e["gradient"]),
+            f64_at(&e["gradient"]),
             g,
             "CLI vs library: parameter {k}, observable {o}, frequency {fi}"
         );
@@ -470,7 +461,9 @@ fn mixed_slab_guide_check_gradient_agrees_on_a_frequency_selection() {
     // Only the selected frequency (index 1 of the sweep) is differentiated.
     for e in s["entries"].as_array().unwrap() {
         assert_eq!(e["index"], json!([1]), "{e}");
-        assert!((f(&e["frequency_hz"]) - f(&r["results"][1]["frequency_hz"])).abs() < 1e-3);
+        assert!(
+            (f64_at(&e["frequency_hz"]) - f64_at(&r["results"][1]["frequency_hz"])).abs() < 1e-3
+        );
     }
     assert_eq!(s["entries"].as_array().unwrap().len(), 6 * 6);
     // The check is a real gate: a tolerance below the FD truncation error
@@ -479,7 +472,7 @@ fn mixed_slab_guide_check_gradient_agrees_on_a_frequency_selection() {
         v["sensitivity"]["frequencies"] = json!({"unit": "k0", "values": [2.7]});
         v["sensitivity"]["fd_check"] = json!({"tolerance": 1e-12});
     });
-    let msg = err(
+    let msg = sensitivity_error_of(
         &geode(&["driven", strict.to_str().unwrap(), "--check-gradient"]),
         "solve_failed",
     );
@@ -528,8 +521,8 @@ fn legacy_s11_report_and_the_n_port_path_agree() {
     for (x, y) in ea.iter().zip(eb) {
         assert_eq!(x["parameter"], y["parameter"]);
         assert_eq!(x["index"], y["index"]);
-        let (gx, gy) = (f(&x["gradient"]), f(&y["gradient"]));
-        assert!((f(&x["value"]) - f(&y["value"])).abs() <= 1e-10 * f(&x["value"]));
+        let (gx, gy) = (f64_at(&x["gradient"]), f64_at(&y["gradient"]));
+        assert!((f64_at(&x["value"]) - f64_at(&y["value"])).abs() <= 1e-10 * f64_at(&x["value"]));
         let rel = (gx - gy).abs() / gx.abs();
         worst = worst.max(rel);
         assert!(rel < 1e-8, "legacy {gx:e} vs n-port {gy:e}");
@@ -564,15 +557,15 @@ fn microstrip_cookbook_strip_width_check_gradient_agrees() {
             e["parameter"],
             e["observable"],
             e["index"],
-            f(&e["value"]),
-            f(&e["gradient"]),
-            f(&e["fd_gradient"])
+            f64_at(&e["value"]),
+            f64_at(&e["gradient"]),
+            f64_at(&e["fd_gradient"])
         );
     }
     let w = &s["parameters"][0];
     assert_eq!(w["name"], "strip_width");
     assert!(
-        (f(&w["value"]) - 1.91e-3).abs() < 1e-9,
+        (f64_at(&w["value"]) - 1.91e-3).abs() < 1e-9,
         "strip width {}",
         w["value"]
     );
@@ -595,7 +588,7 @@ fn microstrip_cookbook_strip_width_check_gradient_agrees() {
             .iter()
             .find(|e| e["parameter"] == k && e["observable"] == o)
             .unwrap();
-        f(&e["gradient"])
+        f64_at(&e["gradient"])
     };
     for (k, o, hj) in [
         (0, 0, -15_744.0),
@@ -658,20 +651,20 @@ fn microstrip_cookbook_symmetry_zero_shape_entries_pass_check_gradient() {
             name,
         );
         let s = r["sensitivities"].clone();
-        assert_eq!(f(&s["fd_check"]["tolerance"]), FD_REL_TOL, "{name}");
+        assert_eq!(f64_at(&s["fd_check"]["tolerance"]), FD_REL_TOL, "{name}");
         let kinds: Vec<String> = shape_warnings(&s).into_iter().map(|(k, _)| k).collect();
         assert_eq!(kinds, warned, "{name}");
         let mut worst = 0.0_f64;
         for e in s["entries"].as_array().unwrap() {
-            let rel = f(&e["fd_rel_error"]);
+            let rel = f64_at(&e["fd_rel_error"]);
             worst = worst.max(rel);
             assert!(rel <= FD_REL_TOL, "{name}: {e}");
             eprintln!(
                 "  {name} param {} obs {}: gradient {:.6e} FD {:.6e} rel {rel:.2e}",
                 e["parameter"],
                 e["observable"],
-                f(&e["gradient"]),
-                f(&e["fd_gradient"])
+                f64_at(&e["gradient"]),
+                f64_at(&e["fd_gradient"])
             );
         }
         eprintln!("FD | {name} | worst rel {worst:.2e}");
@@ -682,7 +675,7 @@ fn microstrip_cookbook_symmetry_zero_shape_entries_pass_check_gradient() {
             .unwrap()
             .iter()
             .filter(|e| e["parameter"] == 0)
-            .map(|e| f(&e["gradient"]).abs())
+            .map(|e| f64_at(&e["gradient"]).abs())
             .fold(0.0, f64::max);
         if name == "lateral-rigid" {
             assert!(shift_max < 1e-3, "rigid motion: {shift_max}");
@@ -781,7 +774,7 @@ fn unpinned_shape_parameters_warn_rigid_motion_and_moved_walls() {
     // Pinned: silent, and the gradient is live.
     let (s, _) = run("pinned", stretch(json!(["shield"])));
     assert_eq!(shape_warnings(&s), vec![], "{s:#}");
-    assert!(f(&s["entries"][0]["gradient"]).abs() > 1e-3, "{s:#}");
+    assert!(f64_at(&s["entries"][0]["gradient"]).abs() > 1e-3, "{s:#}");
 
     // Issue #893: the strip slid along the line is a reparametrisation of
     // the mesh (every surface slides within itself): warned, and only that.
@@ -840,7 +833,7 @@ fn unpinned_shape_parameters_warn_rigid_motion_and_moved_walls() {
     );
     assert!(stderr.contains("zero by construction"), "{stderr}");
     for e in s["entries"].as_array().unwrap() {
-        assert!(f(&e["gradient"]).abs() < 1e-6, "rigid motion: {e}");
+        assert!(f64_at(&e["gradient"]).abs() < 1e-6, "rigid motion: {e}");
     }
 }
 
@@ -952,7 +945,7 @@ fn microstrip_cookbook_strip_slide_along_the_line_warns_tangential() {
         "{stderr}"
     );
     // Advisory only: the morph's gradient is reported as before.
-    let g = f(&s["entries"][0]["gradient"]);
+    let g = f64_at(&s["entries"][0]["gradient"]);
     eprintln!("strip slide: d(phase S21)/d(theta) = {g:.6e} deg per metre");
     assert!(g.is_finite() && g.abs() > 1e-3, "{s:#}");
 }
@@ -962,7 +955,7 @@ fn microstrip_cookbook_strip_slide_along_the_line_warns_tangential() {
 // ---------------------------------------------------------------------------
 
 fn check_err(spec: &Path) -> String {
-    err(&geode(&["check", spec.to_str().unwrap()]), "invalid_spec")
+    sensitivity_error_of(&geode(&["check", spec.to_str().unwrap()]), "invalid_spec")
 }
 
 /// A spec edit of one rejection case.
@@ -1104,7 +1097,7 @@ fn library_fences_are_typed_invalid_spec_errors() {
             v["sensitivity"]["parameters"] = json!([{"kind": "shape", "name": "unpinned",
                 "physical_group": "slab", "motion": "translate", "axis": [0, 0, 1]}]);
         });
-        let msg = err(&geode(&["driven", spec.to_str().unwrap()]), "invalid_spec");
+        let msg = sensitivity_error_of(&geode(&["driven", spec.to_str().unwrap()]), "invalid_spec");
         assert!(msg.contains(needle) && msg.contains("pin"), "{msg}");
         eprintln!("FENCE | {msg}");
     }
@@ -1143,7 +1136,7 @@ fn n_port_kinds_and_observables_are_driven_only_and_check_gradient_needs_a_secti
     let spec = slab_spec("no-section", Ports::Wave, |v| {
         v.as_object_mut().unwrap().remove("sensitivity");
     });
-    let msg = err(
+    let msg = sensitivity_error_of(
         &geode(&["driven", spec.to_str().unwrap(), "--check-gradient"]),
         "invalid_spec",
     );
@@ -1152,7 +1145,7 @@ fn n_port_kinds_and_observables_are_driven_only_and_check_gradient_needs_a_secti
     let spec = slab_spec("unres", Ports::Wave, |v| {
         v["sensitivity"]["parameters"][4]["pinned"] = json!(["nope"]);
     });
-    let msg = err(
+    let msg = sensitivity_error_of(
         &geode(&["check", spec.to_str().unwrap()]),
         "unresolved_physical_group",
     );
@@ -1203,7 +1196,7 @@ fn volumetric_sigma_gradient_agrees_with_the_shipped_forward() {
         let s = assert_fd_agreement(&r, name);
         assert_every_parameter_is_live(&s, name);
         assert_eq!(s["parameters"][0]["kind"], "sigma");
-        assert_eq!(f(&s["parameters"][0]["value"]), SLAB_SIGMA_S_M);
+        assert_eq!(f64_at(&s["parameters"][0]["value"]), SLAB_SIGMA_S_M);
     }
 }
 
@@ -1231,7 +1224,7 @@ fn s_entries(report: &Value) -> Vec<(f64, f64)> {
                 .unwrap()
                 .iter()
                 .flat_map(|r| r.as_array().unwrap().iter())
-                .map(|z| (f(&z[0]), f(&z[1])))
+                .map(|z| (f64_at(&z[0]), f64_at(&z[1])))
         })
         .collect()
 }
@@ -1369,10 +1362,10 @@ fn dispersive_lumped_gradients_agree_with_the_shipped_dispersive_forward() {
                 .unwrap()
                 .iter()
                 .filter(|e| e["parameter"] == k)
-                .map(|e| f(&e["gradient"]).abs())
+                .map(|e| f64_at(&e["gradient"]).abs())
                 .fold(0.0, f64::max);
             assert!(
-                max * f(&prm["value"]).abs() > 1e-6,
+                max * f64_at(&prm["value"]).abs() > 1e-6,
                 "{label}: parameter {k} has a dead gradient"
             );
         }

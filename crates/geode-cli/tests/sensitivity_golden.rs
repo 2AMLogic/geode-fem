@@ -73,34 +73,18 @@ fn fixtures() -> PathBuf {
 
 #[path = "support/cli.rs"]
 mod cli_support;
-use cli_support::geode;
+use cli_support::{f64_at, geode, ok, sensitivity_error_of};
 
+/// Run `geode <sub>` on `spec` and require a successful report.
 fn run_ok(sub: &str, spec: &Path) -> Value {
     let out = geode(&[sub, spec.to_str().unwrap()]);
-    assert!(
-        out.status.success(),
-        "geode {sub} failed ({}):\nstderr: {}\nstdout: {}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr),
-        String::from_utf8_lossy(&out.stdout)
-    );
-    serde_json::from_slice(&out.stdout).expect("report is JSON")
+    ok(&out, &format!("geode {sub}"))
 }
 
-/// Run and require a failure with `code`; return the message.
+/// Run `geode <sub>` on `spec`, require a failure with `code`; return the
+/// message.
 fn run_err(sub: &str, spec: &Path, code: &str) -> String {
-    let out = geode(&[sub, spec.to_str().unwrap()]);
-    assert!(!out.status.success(), "geode {sub} unexpectedly succeeded");
-    let v: Value = serde_json::from_slice(&out.stdout).expect("error report is JSON");
-    assert_eq!(v["kind"], "error");
-    assert_eq!(v["error"]["code"], code, "{v:#}");
-    let msg = v["error"]["message"].as_str().unwrap().to_string();
-    assert!(!msg.contains("  "), "stray whitespace: {msg:?}");
-    msg
-}
-
-fn f(v: &Value) -> f64 {
-    v.as_f64().unwrap_or_else(|| panic!("not a number: {v}"))
+    sensitivity_error_of(&geode(&[sub, spec.to_str().unwrap()]), code)
 }
 
 fn rel(a: f64, b: f64) -> f64 {
@@ -142,14 +126,14 @@ fn checked_sensitivities(report: &Value) -> &Value {
     let s = &report["sensitivities"];
     assert!(s.is_object(), "no sensitivities block: {report:#}");
     let fd = &s["fd_check"];
-    assert_eq!(f(&fd["relative_step"]), 1e-4);
-    assert_eq!(f(&fd["tolerance"]), FD_REL_TOL);
-    assert!(f(&fd["max_rel_error"]) <= FD_REL_TOL);
+    assert_eq!(f64_at(&fd["relative_step"]), 1e-4);
+    assert_eq!(f64_at(&fd["tolerance"]), FD_REL_TOL);
+    assert!(f64_at(&fd["max_rel_error"]) <= FD_REL_TOL);
     let n_params = s["parameters"].as_array().unwrap().len();
     assert_eq!(fd["n_forward_solves"], 2 * n_params);
     for e in s["entries"].as_array().unwrap() {
-        let (g, g_fd) = (f(&e["gradient"]), f(&e["fd_gradient"]));
-        let r = f(&e["fd_rel_error"]);
+        let (g, g_fd) = (f64_at(&e["gradient"]), f64_at(&e["fd_gradient"]));
+        let r = f64_at(&e["fd_rel_error"]);
         assert!(r <= FD_REL_TOL, "entry {e}: adjoint {g:e} vs FD {g_fd:e}");
         eprintln!(
             "  param {} {:?}: gradient {g:.6e}, FD {g_fd:.6e}, rel {r:.2e}",
@@ -167,7 +151,7 @@ fn entry(s: &Value, parameter: usize, index: &[usize]) -> (f64, f64) {
         .iter()
         .find(|e| e["parameter"] == parameter && e["index"] == json!(index))
         .unwrap_or_else(|| panic!("no entry ({parameter}, {index:?})"));
-    (f(&e["value"]), f(&e["gradient"]))
+    (f64_at(&e["value"]), f64_at(&e["gradient"]))
 }
 
 // ---------------------------------------------------------------------
@@ -187,8 +171,8 @@ fn capacitance_gradient_matches_fd_euler_and_closed_form() {
     let params = s["parameters"].as_array().unwrap();
     assert_eq!(params[0]["physical_group"], "dielectric_inner");
     assert_eq!(params[0]["kind"], "eps_r");
-    assert_eq!(f(&params[0]["value"]), 2.0);
-    assert_eq!(f(&params[1]["value"]), 1.0);
+    assert_eq!(f64_at(&params[0]["value"]), 2.0);
+    assert_eq!(f64_at(&params[1]["value"]), 1.0);
     assert_eq!(s["entries"].as_array().unwrap().len(), 2);
 
     let (c, g_in) = entry(s, 0, &[]);
@@ -216,7 +200,7 @@ fn capacitance_gradient_matches_fd_euler_and_closed_form() {
     assert!(rel(g_in, dc1) < 0.02);
     assert!(rel(g_out, dc2) < 0.02);
     // The P2 observable sits next to the P1 matrix the report carries.
-    assert!(rel(c, f(&r["c_farad"][0][0])) < 0.02);
+    assert!(rel(c, f64_at(&r["c_farad"][0][0])) < 0.02);
 }
 
 // ---------------------------------------------------------------------
@@ -234,13 +218,13 @@ fn inductance_gradient_matches_fd_and_euler() {
     assert_eq!(s["observable_unit"], "H");
     assert_eq!(s["method"], "self_adjoint_energy");
     let params = s["parameters"].as_array().unwrap();
-    let nu: Vec<f64> = params.iter().map(|p| f(&p["value"])).collect();
+    let nu: Vec<f64> = params.iter().map(|p| f64_at(&p["value"])).collect();
     assert_eq!(nu, [0.5, 1.0, 1.0], "core mu_r = 2 → nu_r = 0.5");
     assert_eq!(s["entries"].as_array().unwrap().len(), 3 * 4);
 
     for i in 0..2 {
         for j in 0..2 {
-            let l_report = f(&r["l_henry"][i][j]);
+            let l_report = f64_at(&r["l_henry"][i][j]);
             let mut euler = 0.0;
             for (k, nu_k) in nu.iter().enumerate() {
                 let (value, g) = entry(s, k, &[i, j]);
@@ -258,7 +242,7 @@ fn inductance_gradient_matches_fd_and_euler() {
     // Physics: −ν_k ∂L_00/∂ν_k / L_00 is region k's share of the core
     // path's magnetic energy — all positive, the external field in the
     // gaps carrying more than the core's internal field.
-    let share = |k: usize| -nu[k] * entry(s, k, &[0, 0]).1 / f(&r["l_henry"][0][0]);
+    let share = |k: usize| -nu[k] * entry(s, k, &[0, 0]).1 / f64_at(&r["l_henry"][0][0]);
     assert!((0..3).all(|k| share(k) > 0.0));
     assert!(
         share(2) > share(0),
@@ -279,7 +263,7 @@ fn inductance_mu_r_parameter_is_the_nu_r_chain_rule() {
     let mu = run_ok("inductance", &spec);
     let s_mu = checked_sensitivities(&mu);
     assert_eq!(s_mu["parameters"][0]["kind"], "mu_r");
-    assert_eq!(f(&s_mu["parameters"][0]["value"]), 2.0);
+    assert_eq!(f64_at(&s_mu["parameters"][0]["value"]), 2.0);
     let nu = run_ok(
         "inductance",
         &fixtures().join("inductance_triax_sensitivity_smoke.toml"),
@@ -380,7 +364,7 @@ fn eigen_frequency_gradient_matches_fd_and_euler() {
     assert_eq!(s["method"], "hellmann_feynman");
     assert_eq!(s["entries"].as_array().unwrap().len(), 2 * 2);
     for m in 0..2 {
-        let f_report = f(&r["modes"][m]["frequency_hz"]);
+        let f_report = f64_at(&r["modes"][m]["frequency_hz"]);
         let (f0, g_front) = entry(s, 0, &[m]);
         let (_, g_back) = entry(s, 1, &[m]);
         assert!(rel(f0, f_report) < 1e-12, "mode {m}: value vs report");
@@ -419,17 +403,23 @@ fn lossy_eigen_frequency_and_q_gradients_match_fd() {
     for e in s["entries"].as_array().unwrap() {
         let m = e["index"][0].as_u64().unwrap() as usize;
         let mode = &r["modes"][m];
-        assert!(rel(f(&e["value"]), f(&mode["frequency_hz"])) < 1e-12, "{e}");
-        assert!(rel(f(&e["q_value"]), f(&mode["q"])) < 1e-12, "{e}");
-        let (dq, dq_fd) = (f(&e["q_gradient"]), f(&e["q_fd_gradient"]));
-        let q_err = f(&e["q_fd_rel_error"]);
+        assert!(
+            rel(f64_at(&e["value"]), f64_at(&mode["frequency_hz"])) < 1e-12,
+            "{e}"
+        );
+        assert!(
+            rel(f64_at(&e["q_value"]), f64_at(&mode["q"])) < 1e-12,
+            "{e}"
+        );
+        let (dq, dq_fd) = (f64_at(&e["q_gradient"]), f64_at(&e["q_fd_gradient"]));
+        let q_err = f64_at(&e["q_fd_rel_error"]);
         eprintln!(
             "  Q param {} mode {m}: {dq:.6e} vs FD {dq_fd:.6e} (rel {q_err:.2e})",
             e["parameter"]
         );
         assert!(q_err <= FD_REL_TOL, "entry {e}");
         // More real permittivity lowers the resonance.
-        assert!(f(&e["gradient"]) < 0.0, "{e}");
+        assert!(f64_at(&e["gradient"]) < 0.0, "{e}");
     }
 }
 
@@ -452,9 +442,9 @@ fn open_upml_eigen_frequency_and_q_gradients_match_fd() {
     let s = checked_sensitivities(&r);
     for e in s["entries"].as_array().unwrap() {
         let m = e["index"][0].as_u64().unwrap() as usize;
-        assert!(rel(f(&e["value"]), f(&r["modes"][m]["frequency_hz"])) < 1e-12);
-        assert!(rel(f(&e["q_value"]), f(&r["modes"][m]["q"])) < 1e-12);
-        assert!(f(&e["q_fd_rel_error"]) <= FD_REL_TOL, "{e}");
+        assert!(rel(f64_at(&e["value"]), f64_at(&r["modes"][m]["frequency_hz"])) < 1e-12);
+        assert!(rel(f64_at(&e["q_value"]), f64_at(&r["modes"][m]["q"])) < 1e-12);
+        assert!(f64_at(&e["q_fd_rel_error"]) <= FD_REL_TOL, "{e}");
     }
 }
 
@@ -489,14 +479,14 @@ fn driven_s11_gradient_matches_fd_and_report() {
     assert_eq!(s["method"], "adjoint_port_loaded");
     let params = s["parameters"].as_array().unwrap();
     assert_eq!(params[0]["physical_group"], "substrate");
-    assert_eq!(f(&params[0]["value"]), 11.9);
-    assert_eq!(f(&params[1]["value"]), 4.0);
+    assert_eq!(f64_at(&params[0]["value"]), 11.9);
+    assert_eq!(f64_at(&params[1]["value"]), 4.0);
     let results = r["results"].as_array().unwrap();
     assert_eq!(results.len(), 2);
     assert_eq!(s["entries"].as_array().unwrap().len(), 2 * 2);
     for (i, row) in results.iter().enumerate() {
         let s11 = &row["s"][0][0];
-        let s11_sq = f(&s11[0]).powi(2) + f(&s11[1]).powi(2);
+        let s11_sq = f64_at(&s11[0]).powi(2) + f64_at(&s11[1]).powi(2);
         assert!(s11_sq > 0.0 && s11_sq < 1.0, "row {i}: |S11|² = {s11_sq}");
         for k in 0..2 {
             let (value, g) = entry(s, k, &[i]);
@@ -511,7 +501,7 @@ fn driven_s11_gradient_matches_fd_and_report() {
                 .iter()
                 .find(|e| e["parameter"] == k && e["index"] == json!([i]))
                 .unwrap();
-            let fd = f(&e["fd_gradient"]);
+            let fd = f64_at(&e["fd_gradient"]);
             assert!(g != 0.0 && fd != 0.0, "row {i} param {k}: zero gradient");
             // Unfloored: the plain relative adjoint-vs-FD disagreement.
             assert!(
