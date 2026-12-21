@@ -244,6 +244,38 @@ fn meridian_conduction_rejects_invalid_contacts_and_anisotropy() {
 }
 
 #[test]
+fn meridian_conduction_reports_every_missing_group_in_its_dimension() {
+    // A region and a contact the annulus does not define: one error names
+    // both with their meridian dimensions (dim 2 = region, dim 1 = curve)
+    // and lists what the mesh defines.
+    let dir = Scratch::new("geode-", "conduction-unresolved-meridian");
+    let path = dir.join("boundary.msh");
+    std::fs::write(&path, include_str!("fixtures/conduction_annulus.msh")).unwrap();
+    let s = json!({
+        "schema_version": 1,
+        "mesh": {"path": path, "geometry": "axisymmetric", "length_unit_m": UNIT_M},
+        "materials": [{"physical_group": "nope_region", "conductivity_s_m": 2.0}],
+        "conduction": {"terminals": ["nope_contact", "outer"]}
+    });
+    let (code, msg) = cli_support::run_err_in(&dir, "conduction", "unresolved", s);
+    assert_eq!(code, "unresolved_physical_group", "{msg}");
+    let misses = msg
+        .split("; the mesh defines: ")
+        .next()
+        .unwrap()
+        .to_string();
+    assert!(
+        misses.contains("`nope_region` (dim 2, material)")
+            && misses.contains("`nope_contact` (dim 1, conduction terminal)"),
+        "{msg}"
+    );
+    assert!(
+        msg.contains("`annulus` (dim 2)") && msg.contains("`outer` (dim 1)"),
+        "{msg}"
+    );
+}
+
+#[test]
 fn full_wave_sections_are_rejected_pre_mesh() {
     let dir = Scratch::new("geode-", "conduction-static");
     let base = spec(Path::new("does-not-exist.msh"), json!({}));

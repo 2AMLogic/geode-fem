@@ -1870,78 +1870,17 @@ fn load_axisymmetric_problem(
     })?;
 
     // Resolve every named physical group (dim 2 = material regions,
-    // dim 1 = boundary curves), collecting all misses in one error.
-    let mut missing: Vec<String> = Vec::new();
-    let mut resolve = |dim: i32, name: &str, role: &str| -> Option<i32> {
-        let tag = tagged_tri.physical_group_tag(dim, name);
-        if tag.is_none() {
-            missing.push(format!("`{name}` (dim {dim}, {role})"));
-        }
-        tag
-    };
-    let material_tags: Vec<Option<i32>> = spec
-        .materials
-        .iter()
-        .map(|m| resolve(2, &m.physical_group, "material"))
-        .collect();
-    let (cap_terminal_tags, cap_ground_tags): (Vec<Option<i32>>, Vec<Option<i32>>) =
-        match &spec.capacitance {
-            Some(c) => (
-                c.terminals
-                    .iter()
-                    .map(|n| resolve(1, n, "capacitance terminal"))
-                    .collect(),
-                c.ground
-                    .iter()
-                    .map(|n| resolve(1, n, "capacitance ground"))
-                    .collect(),
-            ),
-            None => (Vec::new(), Vec::new()),
-        };
-    let (eqs_terminal_tags, eqs_floating_tags, eqs_sample_tags) = match &spec.eqs {
-        Some(e) => (
-            e.terminals
-                .iter()
-                .map(|t| resolve(1, &t.name, "eqs terminal"))
-                .collect::<Vec<Option<i32>>>(),
-            e.floating
-                .iter()
-                .map(|n| resolve(1, n, "eqs floating conductor"))
-                .collect::<Vec<Option<i32>>>(),
-            e.transient
-                .iter()
-                .filter_map(|t| t.pulse_train.as_ref())
-                .flat_map(|p| &p.samples)
-                .map(|n| resolve(1, n, "eqs sample"))
-                .collect::<Vec<Option<i32>>>(),
-        ),
-        None => (Vec::new(), Vec::new(), Vec::new()),
-    };
-    let conduction_tags = spec
-        .conduction
-        .iter()
-        .flat_map(|c| &c.terminals)
-        .map(|name| resolve(1, name, "conduction terminal"))
-        .collect();
-    if !missing.is_empty() {
-        let available = tagged_tri
-            .physical_groups
-            .iter()
-            .map(|((dim, _), name)| format!("`{name}` (dim {dim})"))
-            .collect();
-        return Err(CliError::UnresolvedGroups { missing, available });
-    }
-    let resolved = |tags: Vec<Option<i32>>| -> Vec<i32> {
-        tags.into_iter()
-            .map(|t| t.expect("every unresolved group was collected into `missing` above"))
-            .collect()
-    };
-    let material_tags = resolved(material_tags);
-    let cap_terminal_tags = resolved(cap_terminal_tags);
-    let cap_ground_tags = resolved(cap_ground_tags);
-    let eqs_terminal_tags = resolved(eqs_terminal_tags);
-    let eqs_floating_tags = resolved(eqs_floating_tags);
-    let eqs_sample_tags = resolved(eqs_sample_tags);
+    // dim 1 = boundary curves) through the scalar traversal the 3-D loader
+    // shares, collecting all misses in one error.
+    let ScalarGroupTags {
+        material: material_tags,
+        capacitance_terminal: cap_terminal_tags,
+        capacitance_ground: cap_ground_tags,
+        conduction_terminal: conduction_tags,
+        eqs_terminal: eqs_terminal_tags,
+        eqs_floating: eqs_floating_tags,
+        eqs_sample: eqs_sample_tags,
+    } = resolve_axisymmetric_group_tags(&spec, &tagged_tri)?;
 
     // Resolve per-triangle materials (dim-2 physical groups; unlisted default to vacuum).
     let mut eps_by_tag: BTreeMap<i32, c64> = BTreeMap::new();
@@ -2082,12 +2021,7 @@ fn load_axisymmetric_problem(
                 .iter()
                 .map(|tag| sigma_by_tag.get(tag).copied().unwrap_or(0.0))
                 .collect();
-            Some(resolve_conduction(
-                c,
-                &resolved(conduction_tags),
-                sigma,
-                &boundary,
-            )?)
+            Some(resolve_conduction(c, &conduction_tags, sigma, &boundary)?)
         }
         None => None,
     };
