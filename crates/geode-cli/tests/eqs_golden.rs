@@ -1753,3 +1753,58 @@ fn bar_pulse_train_samples_the_layer_interface_in_3d() {
     let check = run(&dir, "check", "bar", &s).expect("check");
     assert_eq!(check["analysis"], "eqs");
 }
+
+#[test]
+fn unresolved_3d_groups_are_reported_together_in_spec_order() {
+    // A 3-D EQS spec naming a material region, a terminal, a floating
+    // conductor and a pulse-train sample the bar does not define: one
+    // `unresolved_physical_group` error lists every miss with its 3-D
+    // dimension, in spec order, and still lists what the mesh defines.
+    let dir = Scratch::new("geode-", "eqs-unresolved");
+    let mesh = write_bar(&dir);
+    let mut s = spec(
+        &mesh,
+        1e-10,
+        3e-10,
+        "eqs",
+        json!({
+            "terminals": [
+                {"name": "nope_terminal",
+                 "waveform": {"kind": "pulse_train", "period": 1e-3, "delay": 0.0, "rise": 0.0,
+                              "width": 2e-4, "fall": 0.0, "v": V0}},
+                {"name": "b", "waveform": {"kind": "step", "t0": 0.0, "v": 0.0}},
+            ],
+            "floating": ["nope_floating"],
+            "transient": {
+                "n_steps": 50,
+                "pulse_train": {"samples": ["nope_sample"], "tol_v": 1e-6, "max_cycles": 50},
+            },
+        }),
+    );
+    s["materials"][0]["physical_group"] = json!("nope_layer");
+    for sub in ["eqs", "check"] {
+        let (code, msg) = cli_support::run_err_in(&dir, sub, "unresolved", s.clone());
+        assert_eq!(code, "unresolved_physical_group", "{sub}: {msg}");
+        let mut rest = msg.as_str();
+        for miss in [
+            "`nope_layer` (dim 3, material)",
+            "`nope_terminal` (dim 2, eqs terminal)",
+            "`nope_floating` (dim 2, eqs floating conductor)",
+            "`nope_sample` (dim 2, eqs sample)",
+        ] {
+            rest = rest
+                .split_once(miss)
+                .unwrap_or_else(|| panic!("{sub}: `{msg}` lacks {miss} in spec order"))
+                .1;
+        }
+        for available in [
+            "`a` (dim 2)",
+            "`b` (dim 2)",
+            "`plate` (dim 2)",
+            "`layer1` (dim 3)",
+            "`layer2` (dim 3)",
+        ] {
+            assert!(msg.contains(available), "{sub}: `{msg}` lacks {available}");
+        }
+    }
+}
