@@ -2875,6 +2875,44 @@ mod tests {
         assert!(err(dir.path()).contains("results.toml"));
     }
 
+    #[test]
+    fn a_cached_probe_uses_only_the_worst_point_adjoint_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = || {
+            let mut r = tiny(dir.path().to_owned(), 1);
+            r.timing_only = true;
+            r
+        };
+        let mut r = options();
+        r.stop_after_solves = Some(0);
+        assert!(matches!(
+            restartable_optimize(r).unwrap(),
+            Outcome::Paused { .. }
+        ));
+        let theta = [0.0; 4];
+        let path = dir.path().join(SOLVES_FILE);
+        let mut j = SolveJournal::load(&path, 1, 4, 2, InvocationLimits::none()).unwrap();
+        for (k, value) in [0.1, 0.9].into_iter().enumerate() {
+            j.record_forward(&theta, k, c64::new(value, 0.0), 1.0);
+            j.record_adjoint(&theta, k, &[0.0; 4], [33.0, 7.0][k]);
+        }
+        drop(j);
+        let mut r = options();
+        r.budget_s = 10.0;
+        match restartable_optimize(r).unwrap() {
+            Outcome::TimingOnly {
+                new_solves,
+                replayed,
+                forward_solver_s,
+                adjoint_solver_s,
+            } => {
+                assert_eq!((new_solves, replayed), (0, 3));
+                assert_eq!((forward_solver_s, adjoint_solver_s), (2.0, 7.0));
+            }
+            other => panic!("expected a replay of the cached probe, got {other:?}"),
+        }
+    }
+
     /// The journal round-trips exactly, keys a design by its bits, and
     /// folds `-0.0` into `0.0`; a replay counts as one and solves nothing.
     #[test]
