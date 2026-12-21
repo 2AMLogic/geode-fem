@@ -15,18 +15,12 @@ mod fixtures;
 
 use faer::c64;
 use geode_core::assembly::nedelec::tet_centroid as centroid;
-use geode_core::driven::floquet::{
-    FloquetCell, FloquetCellSpec, FloquetError, FloquetPortSpec, FloquetProm, FloquetSettings,
-};
+use geode_core::driven::floquet::{FloquetCell, FloquetError, FloquetProm, FloquetSettings};
 use geode_core::driven::rom::RomSettings;
 use geode_core::elements::ElementOrder;
-use geode_core::mesh::TetMesh;
-use geode_core::mesh::periodic::{
-    PeriodicMap, PeriodicMatchOptions, boundary_triangles_on_plane, box_periodic_pairs,
-};
 use geode_core::testing::{TestBackend, test_device as device};
 
-use fixtures::{box_tet_mesh, renumber};
+use fixtures::{MatchedCell, assemble_vacuum_ports, matched_cell};
 
 type B = TestBackend;
 
@@ -36,55 +30,25 @@ const EPS_SLAB: f64 = 4.0;
 const Z1: f64 = 0.35;
 const Z2: f64 = 0.65;
 
-struct Cell {
-    mesh: TetMesh,
-    map: PeriodicMap,
-    bottom: Vec<[u32; 3]>,
-    top: Vec<[u32; 3]>,
+fn cell() -> MatchedCell {
+    matched_cell([3, 3, 80], [A_CELL, A_CELL, L_CELL], 11)
 }
 
-fn cell() -> Cell {
-    let size = [A_CELL, A_CELL, L_CELL];
-    let mut mesh = renumber(&box_tet_mesh([3, 3, 80], size), 11);
-    let pairs = box_periodic_pairs(&mesh, &[0, 1]);
-    let map = PeriodicMap::build(&mut mesh, &pairs, &PeriodicMatchOptions::default()).unwrap();
-    let tol = 1e-9 * size[2];
-    let bottom = boundary_triangles_on_plane(&mesh, 2, 0.0, tol);
-    let top = boundary_triangles_on_plane(&mesh, 2, size[2], tol);
-    Cell {
-        mesh,
-        map,
-        bottom,
-        top,
-    }
-}
-
-fn slab_cell(c: &Cell) -> FloquetCell {
+fn slab_cell(c: &MatchedCell) -> FloquetCell {
     let eps: Vec<c64> = (0..c.mesh.n_tets())
         .map(|t| {
             let z = centroid(&c.mesh, t)[2];
             c64::new(if z > Z1 && z < Z2 { EPS_SLAB } else { 1.0 }, 0.0)
         })
         .collect();
-    let spec = FloquetCellSpec {
-        eps_r: &eps,
-        sigma: None,
-        pec_interior_mask: None,
-        ports: [
-            FloquetPortSpec {
-                triangles: &c.bottom,
-                eps_r: 1.0,
-            },
-            FloquetPortSpec {
-                triangles: &c.top,
-                eps_r: 1.0,
-            },
-        ],
-        settings: FloquetSettings::default(),
-
-        element_order: ElementOrder::P1,
-    };
-    FloquetCell::assemble::<B>(&c.mesh, &c.map, &spec, &device()).unwrap()
+    assemble_vacuum_ports::<B>(
+        c,
+        &c.mesh,
+        &eps,
+        FloquetSettings::default(),
+        ElementOrder::P1,
+        &device(),
+    )
 }
 
 fn grid(lo: f64, hi: f64, n: usize) -> Vec<f64> {

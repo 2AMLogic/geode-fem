@@ -39,12 +39,9 @@ use geode_core::driven::floquet_sensitivity::{
 use geode_core::driven::s_sensitivity::{MaterialDesign, SParam, ShapeDesign};
 use geode_core::elements::ElementOrder;
 use geode_core::mesh::TetMesh;
-use geode_core::mesh::periodic::{
-    PeriodicMap, PeriodicMatchOptions, boundary_triangles_on_plane, box_periodic_pairs,
-};
 use geode_core::testing::{TestBackend, test_device as device};
 
-use fixtures::{box_tet_mesh, renumber};
+use fixtures::{MatchedCell, assemble_vacuum_ports, matched_cell};
 
 type B = TestBackend;
 
@@ -55,60 +52,18 @@ const TOL: f64 = 5e-3;
 /// on a mesh with h ≳ 1e-2).
 const FD_H: f64 = 1e-5;
 
-struct Cell {
-    mesh: TetMesh,
-    map: PeriodicMap,
-    bottom: Vec<[u32; 3]>,
-    top: Vec<[u32; 3]>,
-    size: [f64; 3],
-}
-
-fn cell(n: [usize; 3], size: [f64; 3], seed: u64) -> Cell {
-    let mut mesh = renumber(&box_tet_mesh(n, size), seed);
-    let pairs = box_periodic_pairs(&mesh, &[0, 1]);
-    let map = PeriodicMap::build(&mut mesh, &pairs, &PeriodicMatchOptions::default()).unwrap();
-    let tol = 1e-9 * size[2];
-    let bottom = boundary_triangles_on_plane(&mesh, 2, 0.0, tol);
-    let top = boundary_triangles_on_plane(&mesh, 2, size[2], tol);
-    Cell {
-        mesh,
-        map,
-        bottom,
-        top,
-        size,
-    }
-}
-
-fn floquet_on(c: &Cell, mesh: &TetMesh, eps: &[c64]) -> FloquetCell {
+fn floquet_on(c: &MatchedCell, mesh: &TetMesh, eps: &[c64]) -> FloquetCell {
     floquet_on_at(c, mesh, eps, ElementOrder::P1)
 }
 
 /// [`floquet_on`] at an explicit element order (issue #1683: the p=2
 /// sensitivities).
-fn floquet_on_at(c: &Cell, mesh: &TetMesh, eps: &[c64], order: ElementOrder) -> FloquetCell {
-    let spec = FloquetCellSpec {
-        eps_r: eps,
-        sigma: None,
-        pec_interior_mask: None,
-        ports: [
-            FloquetPortSpec {
-                triangles: &c.bottom,
-                eps_r: 1.0,
-            },
-            FloquetPortSpec {
-                triangles: &c.top,
-                eps_r: 1.0,
-            },
-        ],
-        settings: FloquetSettings::default(),
-
-        element_order: order,
-    };
-    FloquetCell::assemble::<B>(mesh, &c.map, &spec, &device()).unwrap()
+fn floquet_on_at(c: &MatchedCell, mesh: &TetMesh, eps: &[c64], order: ElementOrder) -> FloquetCell {
+    assemble_vacuum_ports::<B>(c, mesh, eps, FloquetSettings::default(), order, &device())
 }
 
 fn s_of(
-    c: &Cell,
+    c: &MatchedCell,
     mesh: &TetMesh,
     eps: &[c64],
     order: ElementOrder,
@@ -120,7 +75,7 @@ fn s_of(
 
 /// Regions as per-tet labels plus the design over them.
 struct Setup {
-    c: Cell,
+    c: MatchedCell,
     eps: Vec<c64>,
     region_of_tet: Vec<Option<usize>>,
     n_regions: usize,
@@ -147,7 +102,7 @@ impl Setup {
 
 /// A smooth bump velocity on the strictly interior nodes (ports and
 /// periodic faces pinned).
-fn bump_velocity(c: &Cell) -> Vec<[f64; 3]> {
+fn bump_velocity(c: &MatchedCell) -> Vec<[f64; 3]> {
     let [a, b, l] = c.size;
     let eps = 1e-9;
     c.mesh
@@ -170,7 +125,7 @@ fn bump_velocity(c: &Cell) -> Vec<[f64; 3]> {
 }
 
 fn slab_setup() -> Setup {
-    let c = cell([3, 3, 80], [0.1, 0.1, 1.0], 11);
+    let c = matched_cell([3, 3, 80], [0.1, 0.1, 1.0], 11);
     let (mut eps, mut region) = (Vec::new(), Vec::new());
     for t in 0..c.mesh.n_tets() {
         let z = centroid(&c.mesh, t)[2];
@@ -198,7 +153,7 @@ fn bragg_setup() -> Setup {
     let buf = 0.11;
     let layers = [(4.0, dh), (2.25, dl), (4.0, dh), (2.25, dl), (4.0, dh)];
     let total: f64 = buf + layers.iter().map(|l| l.1).sum::<f64>() + buf;
-    let c = cell([3, 3, 160], [0.1, 0.1, total], 5);
+    let c = matched_cell([3, 3, 160], [0.1, 0.1, total], 5);
     let (mut eps, mut region) = (Vec::new(), Vec::new());
     for t in 0..c.mesh.n_tets() {
         let z = centroid(&c.mesh, t)[2];
@@ -228,7 +183,7 @@ fn bragg_setup() -> Setup {
 /// A brick that breaks every mirror symmetry of the cell, so `S(k_t) ≠
 /// S(−k_t)` pointwise and the pairing of the Hermitian operator is live.
 fn brick_setup() -> Setup {
-    let c = cell([4, 4, 24], [0.3, 0.3, 1.0], 23);
+    let c = matched_cell([4, 4, 24], [0.3, 0.3, 1.0], 23);
     let (mut eps, mut region) = (Vec::new(), Vec::new());
     for t in 0..c.mesh.n_tets() {
         let p = centroid(&c.mesh, t);
@@ -696,7 +651,7 @@ fn pinned_faces_broken_pairing_and_port_regions_are_typed_errors() {
 /// the check; the regions keep the brick's mirror-breaking asymmetry on
 /// bounds the coarse mesh resolves.
 fn brick_setup_p2() -> Setup {
-    let c = cell([3, 3, 12], [0.3, 0.3, 1.0], 23);
+    let c = matched_cell([3, 3, 12], [0.3, 0.3, 1.0], 23);
     let (mut eps, mut region) = (Vec::new(), Vec::new());
     for t in 0..c.mesh.n_tets() {
         let p = centroid(&c.mesh, t);
@@ -814,7 +769,7 @@ fn p2_brick_cell_matches_fd_at_oblique_incidence_and_shares_the_forward_lu() {
 fn p2_edge_gamma_vjp_matches_central_fd_with_one_factorization() {
     // The lumped-feed entry point at p=2 (issue #1683): the complex ∂Z/∂θ
     // and the |Γ|² gradient against a perturbed re-solve.
-    let c = cell([2, 2, 10], [0.3, 0.3, 1.0], 7);
+    let c = matched_cell([2, 2, 10], [0.3, 0.3, 1.0], 7);
     let (mut eps, mut regions) = (Vec::new(), Vec::new());
     for t in 0..c.mesh.n_tets() {
         let z = centroid(&c.mesh, t)[2];
@@ -946,7 +901,7 @@ fn p2_edge_gamma_vjp_matches_central_fd_with_one_factorization() {
 fn p2_edge_gamma_vjp_typed_errors_for_feed_edges_and_references() {
     // The lumped-feed fences at p=2 (issue #1683). A feed edge is a mesh
     // edge, not a DOF id: they coincide only at p=1.
-    let c = cell([2, 2, 4], [0.3, 0.3, 0.2], 3);
+    let c = matched_cell([2, 2, 4], [0.3, 0.3, 0.2], 3);
     let eps = vec![c64::new(1.0, 0.0); c.mesh.n_tets()];
     let fc = floquet_on_at(&c, &c.mesh, &eps, ElementOrder::P2);
     let space = HcurlSpace::build(&c.mesh, ElementOrder::P2);
