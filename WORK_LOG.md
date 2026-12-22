@@ -11,6 +11,13 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ### 2026-12-22
 
+- **PR #2039**: fix(ci): repoint dead geode-core path filters in two workflows
+- **PR #1996**: Bump Repo Skills 0.29.20 -> 0.29.29
+- **PR #2038**: test(cli): share uniform-bar writer and static report runner
+- **PR #2033**: test: move IHP inductor driver stub cases into the Python suite
+- **Issue #2037** (closed): Fix dead path filters in two CI workflows left by the geode-core module reorganisation
+- **Issue #2034** (closed): Share uniform-bar mesh and report runners in static CLI goldens
+- **Issue #2031** (closed): Consolidate IHP inductor driver test fixtures in the Python suite
 - **PR #2028**: feat: differentiate dispersive geometric wave-port fills
 - **PR #2035**: test: route sphere and UPML eigen suites through shared CLI helpers
 - **Issue #1259** (closed): [#841 P2a] Material physics gradients — tan δ, dispersive-model (DS/Debye/Drude) and anisotropic ε/μ parameters

@@ -4,13 +4,12 @@ Backlog snapshot generated from the current GitHub label state by the Loom Guide
 Everything between the markers below is regenerated; do not edit it by hand.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T06:28:59Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T15:06:54Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#1996**: Bump Repo Skills 0.29.20 -> 0.29.29 *(held: champion merge-risk hold)*
-- **#2000**: build(deps): bump jsonschema from 0.63.2 to 0.64.1 *(held: champion critical-file hold)*
+_None._
 
 ## Very Important
 
@@ -45,7 +44,6 @@ Issues currently being built (`loom:building`).
 
 - **#1299**: mshio: error Display dumps unbounded hex of remaining input
 - **#2006**: Design A driver: MMA loop at p=2 from a recorded design, with a per-iteration checkpoint
-- **#2031**: Consolidate IHP inductor driver test fixtures in the Python suite
 
 ## PRs Awaiting Review
 
@@ -53,15 +51,12 @@ PRs waiting on Judge (`loom:review-requested`).
 
 - **#1313**: fix: cap hex dump in mshio parse error Display *(held)*
 - **#1648**: docs: cover every feature merged since v0.9.0 in CHANGELOG [Unreleased] *(held)*
-- **#2016**: feat: restartable MMA Design A driver at p=2 with journaled solves
-- **#2033**: test: move IHP inductor driver stub cases into the Python suite
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#1996**: Bump Repo Skills 0.29.20 -> 0.29.29 *(held: champion merge-risk hold)*
-- **#2000**: build(deps): bump jsonschema from 0.63.2 to 0.64.1 *(held: champion critical-file hold)*
+- **#2000**: build(deps): bump jsonschema from 0.63.2 to 0.64.1
 
 ## Proposed
 
@@ -82,7 +77,7 @@ Issues carrying `loom:curated`.
 
 ## Proposed (Architect / Hermit)
 
-- **#2034**: Share uniform-bar mesh and report runners in static CLI goldens *(hermit)*
+_None._
 
 ## Epics
 
@@ -96,15 +91,15 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 2 |
+| Operator merge-risk holds | 0 |
 | Very important | 1 |
 | Important | 4 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 3 |
+| In Progress (`loom:building`) | 2 |
 | Held, no other bucket | 9 |
-| PRs awaiting review | 4 |
-| Approved PRs awaiting merge | 2 |
+| PRs awaiting review | 2 |
+| Approved PRs awaiting merge | 1 |
 | Curated | 12 |
-| Architect / Hermit proposals | 1 |
+| Architect / Hermit proposals | 0 |
 | Active epics | 5 |
 <!-- guide:plan-body:end -->
