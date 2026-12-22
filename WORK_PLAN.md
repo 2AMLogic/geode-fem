@@ -4,7 +4,7 @@ Backlog snapshot generated from the current GitHub label state by the Loom Guide
 Everything between the markers below is regenerated; do not edit it by hand.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T04:29:24Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T06:28:59Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -43,9 +43,9 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#1259**: [#841 P2a] Material physics gradients — tan δ, dispersive-model (DS/Debye/Drude) and anisotropic ε/μ parameters
 - **#1299**: mshio: error Display dumps unbounded hex of remaining input
 - **#2006**: Design A driver: MMA loop at p=2 from a recorded design, with a per-iteration checkpoint
+- **#2031**: Consolidate IHP inductor driver test fixtures in the Python suite
 
 ## PRs Awaiting Review
 
@@ -53,6 +53,8 @@ PRs waiting on Judge (`loom:review-requested`).
 
 - **#1313**: fix: cap hex dump in mshio parse error Display *(held)*
 - **#1648**: docs: cover every feature merged since v0.9.0 in CHANGELOG [Unreleased] *(held)*
+- **#2016**: feat: restartable MMA Design A driver at p=2 with journaled solves
+- **#2033**: test: move IHP inductor driver stub cases into the Python suite
 
 ## Approved (Awaiting Merge)
 
@@ -71,7 +73,6 @@ Issues carrying `loom:curated`.
 - **#1090**: [conformal v5] E5b: Meep dielectric-density optimization of the substrate (structured-grid optimizer vs GEODE) *(curated)* *(held)*
 - **#1237**: Resolve remaining archive and parser dependency security advisories *(curated)* *(held)*
 - **#1255**: [#1251 P1b] Layout schema v2 for IC stacks — holes, 45°, via nets, finite-σ shells, SG13G2 stackup import *(curated)*
-- **#1259**: [#841 P2a] Material physics gradients — tan δ, dispersive-model (DS/Debye/Drude) and anisotropic ε/μ parameters *(curated)*
 - **#1299**: mshio: error Display dumps unbounded hex of remaining input *(curated)*
 - **#1428**: Meep R2.5/R5 Spot runs on the optimized E4 geometry with harness v3 (split from #1427) *(curated)* *(held)*
 - **#1581**: [#1537 P4c-4] Design A: p=2 re-centre and Palace Floquet cross-check *(curated)* *(held)*
@@ -81,8 +82,7 @@ Issues carrying `loom:curated`.
 
 ## Proposed (Architect / Hermit)
 
-- **#2030**: Reuse shared CLI helpers in the sphere and UPML eigen tests *(hermit)*
-- **#2031**: Consolidate IHP inductor driver test fixtures in the Python suite *(hermit)*
+- **#2034**: Share uniform-bar mesh and report runners in static CLI goldens *(hermit)*
 
 ## Epics
 
@@ -102,9 +102,9 @@ Issues carrying `loom:curated`.
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 3 |
 | Held, no other bucket | 9 |
-| PRs awaiting review | 2 |
+| PRs awaiting review | 4 |
 | Approved PRs awaiting merge | 2 |
-| Curated | 13 |
-| Architect / Hermit proposals | 2 |
+| Curated | 12 |
+| Architect / Hermit proposals | 1 |
 | Active epics | 5 |
 <!-- guide:plan-body:end -->
