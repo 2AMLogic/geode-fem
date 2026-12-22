@@ -1,7 +1,7 @@
-//! Build-time linker glue for the optional `arpack` feature.
+//! Source provenance for benchmark records and linker glue for the optional `arpack` feature.
 //!
 //! The default (and only feature-off) build is **pure Rust**: this script
-//! does nothing. When `--features arpack` is on, we ask `pkg-config` for
+//! only records the source revision. When `--features arpack` is on, we ask `pkg-config` for
 //! the system `libarpack` and emit the standard `rustc-link-*` directives.
 //!
 //! Bindings to the ARPACK ICB (Iterative Common Bindings) C wrappers
@@ -23,11 +23,35 @@
 //! - `ARPACK_STATIC=1` — link `arpack` statically rather than dynamically.
 
 fn main() {
-    // Without the feature, this script is a no-op. The `pkg_config`
-    // build-dependency is also gated on the feature in Cargo.toml, so we
-    // can't even reference its types unless `arpack` is on.
+    record_source_revision();
     #[cfg(feature = "arpack")]
     arpack_link();
+}
+
+// Follow HEAD in both ordinary and linked worktrees. An example can then
+// report its build revision even when launched outside its source checkout.
+fn record_source_revision() {
+    fn git(args: &[&str]) -> Option<String> {
+        let output = std::process::Command::new("git").args(args).output().ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    }
+    println!("cargo:rerun-if-env-changed=GEODE_GIT_SHA");
+    for name in ["HEAD", "packed-refs"]
+        .into_iter()
+        .map(String::from)
+        .chain(git(&["symbolic-ref", "-q", "HEAD"]))
+    {
+        if let Some(path) = git(&["rev-parse", "--git-path", &name]) {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
+    let revision = git(&["rev-parse", "--verify", "HEAD"])
+        .or_else(|| std::env::var("GEODE_GIT_SHA").ok())
+        .unwrap_or_else(|| "unknown".to_owned());
+    println!("cargo:rustc-env=GEODE_GIT_SHA={revision}");
 }
 
 #[cfg(feature = "arpack")]

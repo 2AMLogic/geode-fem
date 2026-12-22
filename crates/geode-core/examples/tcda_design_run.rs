@@ -292,15 +292,7 @@ fn describe(p: &GridPoint) -> String {
     )
 }
 
-fn git_head() -> String {
-    std::process::Command::new("git")
-        .args(["rev-parse", "--short", "HEAD"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_else(|| "unknown".into())
-}
+const BUILD_REVISION: &str = env!("GEODE_GIT_SHA");
 
 /// Builds a driver on `grid` with `n_edge` outline coefficients per edge,
 /// the cell assembled at `order`.
@@ -521,7 +513,7 @@ impl Journal {
              omega_over_pi = [{omega_list}]\n\
              theta_deg = [{theta_deg_list}]\n\
              phi_deg = [{phi_deg_list}]\n",
-            head = git_head(),
+            head = BUILD_REVISION,
             n_points = grid.n_points(),
             omega_list = grid_list(&grid.omegas, |w| format!("{:?}", w / PI)),
             theta_deg_list = grid_list(&grid.thetas, |t| format!("{:?}", t.to_degrees())),
@@ -784,7 +776,7 @@ distance_to_epic_db = {to_epic:.2}
         journal = journal_path(Path::new(""), degree).display(),
         backend = backend.name,
         dtype = backend.float_dtype,
-        head = git_head(),
+        head = BUILD_REVISION,
         n_edge = n_edge,
         n_params = theta.len(),
         bound_mm = num(&source["design"], "bound_mm"),
@@ -846,7 +838,7 @@ const RUN_IDENTITY_FILE: &str = "run.json";
 const CHECKPOINT_FILE: &str = "checkpoint.json";
 /// Every solve, appended as it completes (`tcda_design::SolveJournal`).
 const SOLVES_FILE: &str = tcda_design::SOLVE_JOURNAL_FILE;
-const RUN_FORMAT: &str = "tcda-design-restartable/1";
+const RUN_FORMAT: &str = "tcda-design-restartable/2";
 /// `main`'s exit code for a paused invocation: the run is not finished, so
 /// a wrapper can loop on the same command until it exits 0.
 const EXIT_PAUSED: i32 = 3;
@@ -1109,6 +1101,7 @@ fn identity_json(
         .collect::<String>();
     serde_json::json!({
         "format": RUN_FORMAT,
+        "source_revision": BUILD_REVISION,
         "order": r.order.degree(),
         "n_edge": r.n_edge,
         "n_params": theta_start.len(),
@@ -1240,11 +1233,38 @@ fn parse_exact_list(v: &serde_json::Value, what: &str) -> Result<Vec<f64>, Strin
         .collect()
 }
 
+/// Checkpoints name the exact bytes already committed. Later rows belong to
+/// the next iteration and remain available for replay.
+fn journal_prefix(dir: &Path, required_bytes: Option<u64>) -> Result<serde_json::Value, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let path = dir.join(SOLVES_FILE);
+    let file = fs::File::open(&path).map_err(|e| format!("opening {}: {e}", path.display()))?;
+    let mut hash = Sha256::new();
+    let mut reader = file.take(required_bytes.unwrap_or(u64::MAX));
+    let mut buffer = [0; 8192];
+    let mut bytes = 0u64;
+    loop {
+        let n = reader
+            .read(&mut buffer)
+            .map_err(|e| format!("reading {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+        bytes += n as u64;
+    }
+    Ok(serde_json::json!({"bytes": bytes, "sha256": format!("{:x}", hash.finalize())}))
+}
+
 /// The checkpoint at `dir`: the MMA checkpoint JSON and the driver's state
 /// beside it. `None` when there is none; an interrupted write (the
 /// temporary file without the rename) is swept away and the last complete
 /// checkpoint is what loads.
-fn load_checkpoint(dir: &Path) -> Result<Option<(String, RunState)>, String> {
+fn load_checkpoint(
+    dir: &Path,
+    identity: &serde_json::Value,
+) -> Result<Option<(String, RunState)>, String> {
     let path = dir.join(CHECKPOINT_FILE);
     let tmp = path.with_added_extension("tmp");
     if !path.exists() {
@@ -1267,6 +1287,15 @@ fn load_checkpoint(dir: &Path) -> Result<Option<(String, RunState)>, String> {
             path.display(),
             root["format"].as_str().unwrap_or("<no format>")
         ));
+    }
+    if &root["identity"] != identity {
+        return Err("the checkpoint belongs to a different run identity".into());
+    }
+    let bytes = root["journal_prefix"]["bytes"]
+        .as_u64()
+        .ok_or("missing checkpoint journal prefix length")?;
+    if journal_prefix(dir, Some(bytes))? != root["journal_prefix"] {
+        return Err("the solve journal does not match the checkpoint journal prefix".into());
     }
     let best = match &root["best"] {
         serde_json::Value::Null => None,
@@ -1296,7 +1325,13 @@ fn load_checkpoint(dir: &Path) -> Result<Option<(String, RunState)>, String> {
     )))
 }
 
-fn write_checkpoint(dir: &Path, mma: &Mma, state: &MmaState, run: &RunState) -> Result<(), String> {
+fn write_checkpoint(
+    dir: &Path,
+    identity: &serde_json::Value,
+    mma: &Mma,
+    state: &MmaState,
+    run: &RunState,
+) -> Result<(), String> {
     let mma_json = mma
         .checkpoint_json(state)
         .map_err(|e| format!("serializing the MMA checkpoint: {e}"))?;
@@ -1304,6 +1339,8 @@ fn write_checkpoint(dir: &Path, mma: &Mma, state: &MmaState, run: &RunState) -> 
     // so passing them through a `Value` is exact.
     let root = serde_json::json!({
         "format": RUN_FORMAT,
+        "identity": identity,
+        "journal_prefix": journal_prefix(dir, None)?,
         "iteration": state.progress.iter,
         "mma": serde_json::from_str::<serde_json::Value>(&mma_json)
             .map_err(|e| format!("re-reading the MMA checkpoint: {e}"))?,
@@ -1403,6 +1440,9 @@ fn restartable_optimize(r: Restartable) -> Result<Outcome, String> {
     let t_build = t_build.elapsed();
     assert_eq!(probe.dim(), n, "outline-only design");
     let mesh = (probe.parts().mesh.n_tets(), probe.parts().mesh.n_nodes());
+    if BUILD_REVISION == "unknown" || BUILD_REVISION.is_empty() {
+        return Err("restartable runs require a build with a known source revision".into());
+    }
     let identity = identity_json(&r, &theta_start, &probe, &mma_options, &backend);
     let id_path = r.out_dir.join(RUN_IDENTITY_FILE);
     let journal_path = r.out_dir.join(SOLVES_FILE);
@@ -1449,6 +1489,8 @@ fn restartable_optimize(r: Restartable) -> Result<Outcome, String> {
             id_path.display()
         );
     }
+
+    let checkpoint = load_checkpoint(&r.out_dir, &identity)?;
 
     // --------------------------------------------------------- journal
     let journal = tcda_design::SolveJournal::load(&journal_path, degree, n, k_points, limits)?;
@@ -1553,7 +1595,7 @@ fn restartable_optimize(r: Restartable) -> Result<Outcome, String> {
     let n_element = obj.n_element_constraints();
     println!("constraints: {k_points} worst-case rows + {n_element} manufacturability rows",);
 
-    let (mma, mut state, mut run, restored_calls) = match load_checkpoint(&r.out_dir)? {
+    let (mma, mut state, mut run, restored_calls) = match checkpoint {
         Some((mma_json, run)) => {
             let (mma, state) =
                 Mma::resume_json(&mma_json).map_err(|e| format!("the checkpoint: {e}"))?;
@@ -1594,7 +1636,7 @@ fn restartable_optimize(r: Restartable) -> Result<Outcome, String> {
                 best: (manuf <= FEAS_TOL).then(|| (worst, 0, state.progress.x.clone())),
                 n_gradient_calls: obj.points().n_gradient_calls,
             };
-            write_checkpoint(&r.out_dir, &mma, &state, &run)?;
+            write_checkpoint(&r.out_dir, &identity, &mma, &state, &run)?;
             println!(
                 "initialized: t = {:.6} ({:.2} dB); checkpoint written",
                 state.progress.x[n],
@@ -1649,7 +1691,7 @@ fn restartable_optimize(r: Restartable) -> Result<Outcome, String> {
                 secs(t_run.elapsed()),
             );
             run.n_gradient_calls = restored_calls + obj.points().n_gradient_calls;
-            write_checkpoint(&r.out_dir, &mma, &state, &run)?;
+            write_checkpoint(&r.out_dir, &identity, &mma, &state, &run)?;
         }
     }
     session.absorb(
@@ -1919,7 +1961,9 @@ iterations = [
 "#,
         backend = backend.name,
         dtype = backend.float_dtype,
-        head = git_head(),
+        head = identity["source_revision"]
+            .as_str()
+            .expect("validated identity revision"),
         n_edge = r.n_edge,
         n = n,
         bound_mm = r.bound_mm,
@@ -2474,7 +2518,7 @@ iterations = [
         best_iteration = best_iteration,
         backend = backend.name,
         dtype = backend.float_dtype,
-        head = git_head(),
+        head = BUILD_REVISION,
         mm_per_unit = MM_PER_UNIT,
         n_tets = final_d.parts().mesh.n_tets(),
         n_nodes = final_d.parts().mesh.n_nodes(),
@@ -2673,6 +2717,37 @@ mod tests {
             reference,
             "the resumed run must end where the uninterrupted one did"
         );
+    }
+
+    #[test]
+    fn checkpoint_requires_matching_identity_and_journal_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SOLVES_FILE);
+        let identity = serde_json::json!({"source_revision": BUILD_REVISION, "start": [0]});
+        fs::write(&path, b"first row\n").unwrap();
+        let checkpoint = serde_json::json!({
+            "format": RUN_FORMAT,
+            "identity": identity,
+            "journal_prefix": journal_prefix(dir.path(), None).unwrap(),
+            "n_gradient_calls": 0,
+        });
+        fs::write(dir.path().join(CHECKPOINT_FILE), checkpoint.to_string()).unwrap();
+        let other = serde_json::json!({"source_revision": BUILD_REVISION, "start": [1]});
+        assert!(
+            load_checkpoint(dir.path(), &other)
+                .unwrap_err()
+                .contains("identity")
+        );
+        for invalid in ["", "other row\n"] {
+            fs::write(&path, invalid).unwrap();
+            assert!(
+                load_checkpoint(dir.path(), &identity)
+                    .unwrap_err()
+                    .contains("prefix")
+            );
+        }
+        fs::write(&path, b"first row\nlater row\n").unwrap();
+        assert!(load_checkpoint(dir.path(), &identity).unwrap().is_some());
     }
 
     /// A budget that is spent before the first solve pauses cleanly:
