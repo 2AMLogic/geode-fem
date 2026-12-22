@@ -32,7 +32,6 @@ mod scratch_support;
 use std::f64::consts::PI;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use burn::tensor::backend::BackendTypes;
 use faer::c64;
@@ -51,7 +50,7 @@ const PARITY_REL_TOL: f64 = 1e-9;
 
 #[path = "support/cli.rs"]
 mod cli_support;
-use cli_support::manifest_dir;
+use cli_support::{geode_spec, manifest_dir, ok};
 
 fn fixture(name: &str) -> PathBuf {
     manifest_dir().join("tests/fixtures").join(name)
@@ -85,18 +84,7 @@ fn run(sub: &str, name: &str, spec: &Value) -> Value {
 }
 
 fn run_path(sub: &str, spec: &Path) -> Value {
-    let out = Command::new(env!("CARGO_BIN_EXE_geode"))
-        .arg(sub)
-        .arg(spec)
-        .output()
-        .expect("spawn geode");
-    assert!(
-        out.status.success(),
-        "geode {sub} failed ({}):\nstderr: {}\nstdout: {}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr),
-        String::from_utf8_lossy(&out.stdout)
-    );
+    let out = geode_spec(&[sub], spec);
     // With `GEODE_AMS_SMOOTH_REPORT` set, the AMS builds print their
     // smoother-weight estimate (issue #945); pass those lines through.
     for line in String::from_utf8_lossy(&out.stderr).lines() {
@@ -104,7 +92,7 @@ fn run_path(sub: &str, spec: &Path) -> Value {
             eprintln!("{line}");
         }
     }
-    serde_json::from_slice(&out.stdout).expect("report is JSON")
+    ok(&out, &format!("geode {sub}"))
 }
 
 fn rel(a: f64, b: f64) -> f64 {
