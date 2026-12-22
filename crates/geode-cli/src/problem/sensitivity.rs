@@ -12,16 +12,18 @@ pub(super) fn validate_sensitivity(spec: &ProblemSpec, analysis: Analysis) -> Re
     };
     // Anisotropic materials (issue #760). The N-port S-matrix adjoint
     // differentiates the diagonal components of an `eps_r_diag` group
-    // (Epic #841 Phase 2a, issue #1259); nothing differentiates a
-    // permeability component yet, and the other analyses' adjoints are
+    // (Epic #841 Phase 2a, issue #1259) and, in the library, the `μ_aa`
+    // curl-weight columns (`MuDirection`); no CLI parameter maps to those
+    // yet (Epic #841 Phase 5b), and the other analyses' adjoints are
     // scalar.
     if let Some(m) = spec.materials.iter().find(|m| m.mu_r_diag.is_some()) {
         return Err(invalid(format!(
-            "`sensitivity` does not support `mu_r_diag` materials (materials[{}]): no gradient \
-             differentiates a permeability-tensor component — the N-port S-matrix adjoint has \
-             no `mu_xx` / `mu_yy` / `mu_zz` (curl-weight) columns yet (Epic #841 Phase 2a, \
-             issue #1259), and the inductance adjoint differentiates a scalar per-region nu_r \
-             — drop `sensitivity`, or drop `mu_r_diag`",
+            "`sensitivity` does not support `mu_r_diag` materials (materials[{}]): no CLI \
+             sensitivity parameter differentiates a permeability-tensor component — the library's \
+             N-port S-matrix adjoint has the `mu_xx` / `mu_yy` / `mu_zz` (curl-weight) columns \
+             (issue #1259) but no spec parameter reaches them yet (Epic #841 Phase 5b), and the \
+             inductance adjoint differentiates a scalar per-region nu_r — drop `sensitivity`, or \
+             drop `mu_r_diag`",
             m.physical_group
         )));
     }

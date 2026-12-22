@@ -36,7 +36,7 @@ use geode_core::driven::floquet_sensitivity::{
     FloquetSensitivityFault, FloquetSensitivityOptions, floquet_edge_gamma_vjp,
     floquet_s_sensitivity, floquet_s_vjp,
 };
-use geode_core::driven::s_sensitivity::{MaterialDesign, SParam, ShapeDesign};
+use geode_core::driven::s_sensitivity::{MaterialDesign, MuDirection, SParam, ShapeDesign};
 use geode_core::elements::ElementOrder;
 use geode_core::mesh::TetMesh;
 use geode_core::testing::{TestBackend, test_device as device};
@@ -219,6 +219,38 @@ fn geometry<'a>(s: &'a Setup) -> FloquetGeometry<'a> {
     }
 }
 
+#[test]
+fn mixed_permittivity_and_permeability_design_is_rejected() {
+    let s = slab_setup();
+    let cell = floquet_on(&s.c, &s.c.mesh, &s.eps);
+    let material = MaterialDesign::from_regions(s.region_of_tet.clone(), vec!["slab".into()])
+        .unwrap()
+        .with_mu_directions(vec![MuDirection::new(0, "mu_zz", 2)])
+        .unwrap();
+    let design = FloquetDesign {
+        material: Some(material),
+        shape: None,
+    };
+    let result = floquet_s_sensitivity(
+        &cell,
+        &geometry(&s),
+        K0,
+        [0.0; 3],
+        0.0,
+        &design,
+        &FloquetSensitivityOptions::default(),
+    );
+
+    assert!(
+        matches!(
+            &result,
+            Err(FloquetSensitivityError::InvalidDesign(message))
+                if message.contains("permeability") && message.contains("mu_zz")
+        ),
+        "expected a permeability design error, got {result:?}"
+    );
+}
+
 /// Central finite difference of the S matrix w.r.t. `param`.
 fn fd(s: &Setup, param: SParam, k_t: [f64; 3]) -> Vec<Vec<c64>> {
     let at = |h: f64| -> Vec<Vec<c64>> {
@@ -248,7 +280,10 @@ fn fd(s: &Setup, param: SParam, k_t: [f64; 3]) -> Vec<Vec<c64>> {
                 }
             }
             // The Floquet adjoint never enumerates σ, direction or wall columns.
-            SParam::EpsDirection { .. } | SParam::Sigma { .. } | SParam::Wall { .. } => {
+            SParam::EpsDirection { .. }
+            | SParam::MuDirection { .. }
+            | SParam::Sigma { .. }
+            | SParam::Wall { .. } => {
                 unreachable!("Floquet sensitivity has no direction, σ or wall columns")
             }
         }

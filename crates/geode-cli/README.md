@@ -2340,9 +2340,11 @@ with `dispersion`; `mu_r_diag` together with `mu_r ≠ 1`; a gain
 component (`im > 0`) or a non-positive / non-finite `μ` component;
 `eps_r_diag` in an inductance spec and `mu_r_diag` in a capacitance spec
 (no such term); and a **`sensitivity` section** on a spec with a
-`mu_r_diag` material (no gradient differentiates a permeability
-component yet) or, outside `driven`, with an `eps_r_diag` material (the
-capacitance and eigen adjoints differentiate a scalar per-region `ε_r`).
+`mu_r_diag` material (the library's N-port adjoint has the
+`mu_xx` / `mu_yy` / `mu_zz` curl-weight columns, but no CLI sensitivity
+parameter reaches them yet) or, outside `driven`, with an `eps_r_diag`
+material (the capacitance and eigen adjoints differentiate a scalar
+per-region `ε_r`).
 
 **Sensitivities** (issue #1259). A `driven` `sensitivity` differentiates
 the diagonal components of an `eps_r_diag` group: one `kind: "eps_r"`

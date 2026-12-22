@@ -1705,8 +1705,9 @@ fn three_equal_components_sum_to_the_scalar_eps_r_gradient() {
 }
 
 /// What the anisotropic path does not differentiate is `invalid_spec`
-/// naming the gap, before any solve: `mu_r_diag` (no core `μ` columns yet)
-/// and every material kind but `eps_r` on an `eps_r_diag` group.
+/// naming the gap, before any solve: `mu_r_diag` (the library has the core
+/// `μ` curl-weight columns, but no CLI parameter reaches them yet) and every
+/// material kind but `eps_r` on an `eps_r_diag` group.
 #[test]
 fn anisotropic_sensitivity_gaps_are_rejected_naming_the_gap() {
     let diag = json!([{"physical_group": "slab", "eps_r_diag": diag_json(BLOCK_DIAG)}]);
