@@ -87,7 +87,7 @@ class FlowCase(unittest.TestCase):
 
     def stub(self, name, text):
         path = self.tmp / name
-        path.write_text(f"#!{sys.executable}\n{text}")
+        path.write_text(f"#!/usr/bin/env python3\n{text}")
         path.chmod(path.stat().st_mode | stat.S_IXUSR)
         return path
 
