@@ -21,6 +21,9 @@ mod msh;
 mod scratch_support;
 #[path = "support/touchstone.rs"]
 mod touchstone_support;
+use touchstone_support::sigma_max_2x2;
+#[path = "support/two_port_box.rs"]
+mod two_port_box;
 
 use scratch_support::{Scratch, ScratchFile};
 use std::path::PathBuf;
@@ -454,16 +457,6 @@ fn reciprocity_err(s: &[faer::c64], n: usize) -> f64 {
         }
     }
     err / max
-}
-
-/// Largest singular value of a row-major 2 × 2 complex matrix.
-fn sigma_max_2x2(s: &[faer::c64]) -> f64 {
-    let p = s[0].norm_sqr() + s[2].norm_sqr();
-    let r = s[1].norm_sqr() + s[3].norm_sqr();
-    let q = s[0].conj() * s[1] + s[2].conj() * s[3];
-    let tr = p + r;
-    let det = p * r - q.norm_sqr();
-    (0.5 * (tr + (tr * tr - 4.0 * det).max(0.0).sqrt())).sqrt()
 }
 
 /// The committed copy of the tagged guide (groups `guide`, `port_in`,
@@ -3447,4 +3440,499 @@ fn check_lists_the_preconditioner_fallback_before_the_degeneracy_warnings() {
     let fallback = stderr.find("fell back to `jacobi`").expect("on stderr");
     let degeneracy = stderr.find("wave port `port_in`").expect("on stderr");
     assert!(fallback < degeneracy, "{stderr}");
+}
+
+// ---------------------------------------------------------------------------
+// Element order 2 (issue #2007, Epic #836 Phase 5a)
+// ---------------------------------------------------------------------------
+
+/// The spec file of `base` with `edit` applied, in a scratch dir of its
+/// own. `base` (whose scratch dir holds the mesh) stays bound in the
+/// caller: the mesh path in the spec is absolute.
+fn edited_base(
+    name: &str,
+    base: &ScratchFile,
+    edit: impl FnOnce(&mut serde_json::Value),
+) -> ScratchFile {
+    let mut v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(base.to_str().unwrap()).unwrap()).unwrap();
+    edit(&mut v);
+    ScratchFile::write("geode-cli-wave-", name, "spec.json", v.to_string())
+}
+
+/// [`edited_base`] with `element_order = 2`.
+fn order_two_spec(name: &str, base: &ScratchFile) -> ScratchFile {
+    edited_base(name, base, |v| {
+        v["element_order"] = serde_json::json!(2);
+    })
+}
+
+/// A fine short guide (`h_n = 0.2`, `k_c^TM·h_n ≈ 0.7`: the TM guard's
+/// base margin) of 64 cells: small enough for an order-2 solve in the
+/// default test tier.
+const P2_MESH: (usize, usize, usize, f64) = (8, 4, 2, 0.4);
+
+/// [`edited_base`] making `port_in` a TE₁₀ wave port and `port_out` (the
+/// whole end face) a lumped sheet of resistance `r_ohm` across the `b` gap
+/// (`ê = ŷ`, `l = b`, `w = a`, as [`mixed_spec`]), at order 2.
+fn p2_mixed_edit(r_ohm: f64) -> impl FnOnce(&mut serde_json::Value) {
+    move |v| {
+        v["element_order"] = serde_json::json!(2);
+        v["wave_ports"] = serde_json::json!([{ "physical_group": "port_in" }]);
+        v["ports"] = serde_json::json!([{
+            "physical_group": "port_out",
+            "e_hat": [0.0, 1.0, 0.0],
+            "resistance_ohm": r_ohm,
+            "width": A,
+            "length": B_DIM
+        }]);
+    }
+}
+
+/// The `tm_guard` warnings of report `v` about wave port `i`.
+fn tm_guard_warnings(v: &serde_json::Value, i: usize) -> Vec<String> {
+    v["warnings"]
+        .as_array()
+        .unwrap_or(&Vec::new())
+        .iter()
+        .filter(|w| w["kind"] == "tm_guard" && w["wave_port"] == i)
+        .map(|w| w["message"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The CLI's order-2 S-matrix equals the library's order-pluggable spec
+/// sweep on the same mesh, p=2 space and PEC mask
+/// (`solve_wave_port_spec_sweep_on_space` over both ports, or
+/// `solve_mixed_port_spec_sweep_on_space` with the lumped sheet `r_ohm`),
+/// so the CLI adds no numerics of its own at p=2 (issue #2007).
+#[cfg(not(any(feature = "wgpu", feature = "cuda", feature = "metal")))]
+fn assert_p2_library_parity(v: &serde_json::Value, lumped_sheet: Option<f64>) {
+    use burn::tensor::backend::BackendTypes;
+    use geode_core::assembly::hcurl_space::HcurlSpace;
+    use geode_core::driven::ports::{
+        LumpedPort, WavePortSpec, solve_mixed_port_spec_sweep_on_space,
+        solve_wave_port_spec_sweep_on_space, wave_port_from_faces_on_space,
+    };
+    use geode_core::driven::solve::{DrivenBcs, DrivenMaterials, SolverMode};
+    use geode_core::elements::ElementOrder;
+    use geode_core::mesh::read_tagged_tet_mesh;
+
+    type B = burn::backend::NdArray<f64, i32>;
+    let tagged =
+        read_tagged_tet_mesh(&std::fs::read(v["mesh"]["path"].as_str().unwrap()).unwrap()).unwrap();
+    let space = HcurlSpace::build(&tagged.mesh, ElementOrder::P2);
+    let tri = |name: &str| tagged.triangles_with_tag(tagged.physical_group_tag(2, name).unwrap());
+    let port = |name: &str| {
+        WavePortSpec::Geometric(
+            wave_port_from_faces_on_space(
+                &space,
+                &tagged.mesh,
+                &tri(name),
+                &[faer::c64::new(1.0, 0.0)],
+            )
+            .unwrap(),
+        )
+    };
+    let wave: Vec<WavePortSpec> = match lumped_sheet {
+        None => vec![port("port_in"), port("port_out")],
+        Some(_) => vec![port("port_in")],
+    };
+    let out_faces = tri("port_out");
+    let lumped = lumped_sheet.map(|r_ohm| {
+        [LumpedPort {
+            faces: &out_faces,
+            e_hat: [0.0, 1.0, 0.0],
+            resistance: r_ohm / geode_core::constants::ETA_0_OHM,
+            width: A,
+            length: B_DIM,
+            v_inc: faer::c64::new(1.0, 0.0),
+        }]
+    });
+    let walls = tri("walls");
+    let mask = space
+        .pec_interior_mask(&tagged.mesh, &[walls.as_slice()])
+        .unwrap();
+    let eps = vec![faer::c64::new(1.0, 0.0); tagged.mesh.n_tets()];
+    let k0s: Vec<f64> = v["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| f64_at(&r["k0"]))
+        .collect();
+    let bcs = DrivenBcs {
+        pec_interior_mask: &mask,
+    };
+    let device = <B as BackendTypes>::Device::default();
+    let s: Vec<Vec<faer::c64>> = match &lumped {
+        None => solve_wave_port_spec_sweep_on_space::<B>(
+            &space,
+            &tagged.mesh,
+            DrivenMaterials::Scalar(&eps),
+            None,
+            &bcs,
+            &wave,
+            &[],
+            &k0s,
+            SolverMode::Direct,
+            &device,
+        )
+        .unwrap()
+        .points
+        .into_iter()
+        .map(|pt| pt.s)
+        .collect(),
+        Some(lumped) => solve_mixed_port_spec_sweep_on_space::<B>(
+            &space,
+            &tagged.mesh,
+            DrivenMaterials::Scalar(&eps),
+            None,
+            &bcs,
+            lumped,
+            &wave,
+            &[],
+            &k0s,
+            SolverMode::Direct,
+            &device,
+        )
+        .unwrap()
+        .points
+        .into_iter()
+        .map(|pt| pt.s)
+        .collect(),
+    };
+    for (r, lib) in v["results"].as_array().unwrap().iter().zip(&s) {
+        let (cli, _) = s_matrix(r);
+        assert_eq!(cli.len(), lib.len());
+        for (k, (c, l)) in cli.iter().zip(lib.iter()).enumerate() {
+            assert!((c - l).norm() < 1e-12, "S[{k}]: CLI {c} vs library {l}");
+        }
+    }
+}
+
+#[cfg(any(feature = "wgpu", feature = "cuda", feature = "metal"))]
+fn assert_p2_library_parity(_: &serde_json::Value, _: Option<f64>) {}
+
+/// A `driven` spec with geometric wave ports at `element_order = 2` runs
+/// the order-2 sweep: exit 0, the report states order 2 and the p=2 DOF
+/// count, the solved port cutoffs are the p=2 face values (closer to the
+/// analytic TE₁₀ than the p=1 ones), S is reciprocal and passive, and it
+/// equals the library's `*_spec_sweep_on_space` result on the same mesh
+/// (issue #2007).
+#[test]
+fn geometric_wave_ports_at_order_two_run_the_library_on_space_sweep() {
+    let base = axial_spec("p2-geometric", P2_MESH, &[2.5, 2.0]);
+    let file = order_two_spec("p2-geometric-order2", &base);
+    let v = json(&geode(&["driven", file.to_str().unwrap()]));
+    assert_eq!(v["kind"], "driven");
+    assert_eq!(v["mesh"]["element_order"], 2);
+    let n_edges = v["mesh"]["n_edges"].as_u64().unwrap();
+    let n_dofs = v["mesh"]["n_dofs"].as_u64().unwrap();
+    assert!(
+        n_dofs > 2 * n_edges && n_dofs.is_multiple_of(2),
+        "{n_dofs} vs {n_edges}"
+    );
+    assert!(v["accuracy"].is_null(), "no |ΔS| estimate for wave ports");
+    assert!(
+        tm_guard_warnings(&v, 0).is_empty() && v["wave_ports"][0].get("tm_warning").is_none(),
+        "a fine guide below its TM limit: no guard note\n{v:#}"
+    );
+
+    // Order 1 of the same mesh: its own DOF count and the p=1 cutoffs.
+    let p1 = json(&geode(&[
+        "driven",
+        axial_spec("p2-geometric-order1", P2_MESH, &[2.5])
+            .to_str()
+            .unwrap(),
+    ]));
+    assert_eq!(p1["mesh"]["element_order"], 1);
+    assert_eq!(p1["mesh"]["n_dofs"], n_edges);
+    assert_eq!(
+        v["wave_ports"][0]["n_port_edges"], p1["wave_ports"][0]["n_port_edges"],
+        "same mesh"
+    );
+
+    let k_te10 = std::f64::consts::PI / A;
+    let k_c_p2 = f64_at(&v["wave_ports"][0]["modes"][0]["k_c"]);
+    let k_c_p1 = f64_at(&p1["wave_ports"][0]["modes"][0]["k_c"]);
+    assert!(
+        (k_c_p2 - k_te10).abs() < (k_c_p1 - k_te10).abs(),
+        "p=2 cutoff {k_c_p2} vs p=1 {k_c_p1} (TE10 {k_te10})"
+    );
+    assert!(
+        (k_c_p2 - k_te10).abs() < 2e-3 * k_te10,
+        "p=2 TE10 k_c = {k_c_p2}"
+    );
+
+    for row in v["results"].as_array().unwrap() {
+        let (s, n) = s_matrix(row);
+        assert_eq!(n, 2);
+        assert!(reciprocity_err(&s, n) < 1e-8, "reciprocity");
+        assert!(
+            sigma_max_2x2(&s) <= 1.0 + 1e-8,
+            "passive: {}",
+            sigma_max_2x2(&s)
+        );
+        let ch = &row["wave_channels"][0];
+        let beta = f64_at(&ch["beta"][0]);
+        assert!(
+            (beta - (f64_at(&row["k0"]).powi(2) - k_te10 * k_te10).sqrt()).abs() < 0.02,
+            "β {beta}"
+        );
+        assert_eq!(ch["normalization"], "power");
+        assert!(
+            ch["hybrid"].is_null(),
+            "a geometric port has no hybrid block"
+        );
+    }
+    assert_p2_library_parity(&v, None);
+}
+
+/// A mixed spec (one TE₁₀ wave port, one lumped sheet) at order 2 runs the
+/// order-generic `solve_mixed_port_spec_sweep_on_space`: the lumped port
+/// leads the S-matrix, the closed form of the order-1 cookbook test holds,
+/// and the CLI's S equals the library's. The guide is the cookbook's length
+/// (`L = 1.2`, so the sheet's evanescent field has decayed at the port) on
+/// a `4 × 2` face over 4 layers, 32 cells for the default test tier.
+#[test]
+fn a_mixed_wave_and_lumped_spec_at_order_two_matches_the_library() {
+    let r_ohm = z_te(2.5) * geode_core::constants::ETA_0_OHM;
+    let base = axial_spec("p2-mixed", (4, 2, 4, 1.2), &[2.5]);
+    let file = edited_base("p2-mixed-order2", &base, p2_mixed_edit(r_ohm));
+    let v = json(&geode(&["driven", file.to_str().unwrap()]));
+    assert_eq!(v["mesh"]["element_order"], 2);
+    assert_eq!(v["ports"].as_array().unwrap().len(), 1);
+    assert_eq!(v["wave_ports"].as_array().unwrap().len(), 1);
+    let row = &v["results"][0];
+    let (s, n) = s_matrix(row);
+    assert_eq!(n, 2);
+    assert!(reciprocity_err(&s, n) < 1e-8, "reciprocity");
+    assert!(
+        sigma_max_2x2(&s) <= 1.0 + 1e-8,
+        "passive: {}",
+        sigma_max_2x2(&s)
+    );
+    assert_eq!(row["wave_channels"][0]["channel"], 1, "lumped port leads");
+    assert_eq!(row["wave_channels"][0]["port"], 0);
+    assert!(f64_at(&row["residual_rel"]) < 1e-9);
+    // The closed form of a uniform sheet on TE₁₀ (Z_TE from the reported
+    // β), as the order-1 cookbook test: the matched sheet reflects little,
+    // and the uniform lumped port carries 8/π² of the transmitted power.
+    let z_s = r_ohm / geode_core::constants::ETA_0_OHM * A / B_DIM;
+    let z_te = f64_at(&row["k0"]) / f64_at(&row["wave_channels"][0]["beta"][0]);
+    let gamma = ((z_s - z_te) / (z_s + z_te)).abs();
+    let s_ww = s[3].norm();
+    let t2 = s[1].norm_sqr();
+    let want_t2 = TE10_UNIFORM_FRACTION * (1.0 - gamma * gamma);
+    eprintln!(
+        "p=2 k0 = 2.5: |S_ww| = {s_ww:.4} vs |Γ| = {gamma:.4}; |S_lw|² = {t2:.4} vs {want_t2:.4}"
+    );
+    assert!((s_ww - gamma).abs() < 0.05, "|S_ww| {s_ww} vs {gamma}");
+    assert!((t2 - want_t2).abs() < 0.05, "|S_lw|² {t2} vs {want_t2}");
+    assert_p2_library_parity(&v, Some(r_ohm));
+}
+
+/// The p=2 TM guard is warn-only (the #905 / #958 ruling, carried by
+/// issue #2007): a sweep the order-1 guard rejects — at or above the
+/// port's TM limit on a coarse axial guide — solves at order 2 (exit 0)
+/// and carries, per geometric port, the guard's note and the library's
+/// `p2_resolution_warning` in `warnings[]` (kind `tm_guard`) and in
+/// `wave_ports[].tm_warning`. The estimate itself is the P2 face value.
+#[test]
+fn the_tm_guard_at_order_two_warns_and_the_sweep_solves() {
+    let mesh = (8, 4, 1, 0.5);
+    let k0s = [2.5, 3.4];
+    // Order 1: rejected, as before.
+    for cmd in ["check", "driven"] {
+        let file = axial_spec(&format!("p2-tm-order1-{cmd}"), mesh, &k0s);
+        let msg = error_message(&geode(&[cmd, file.to_str().unwrap()]), cmd, "invalid_spec");
+        assert!(
+            msg.contains("TM limit") && !msg.contains("element_order"),
+            "{msg}"
+        );
+    }
+    // Order 2: the same spec is a warning.
+    for cmd in ["check", "driven"] {
+        let base = axial_spec(&format!("p2-tm-{cmd}"), mesh, &k0s);
+        let file = order_two_spec(&format!("p2-tm-order2-{cmd}"), &base);
+        let out = geode(&[cmd, file.to_str().unwrap()]);
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(out.status.success(), "{cmd}: {stderr}");
+        let v = json(&out);
+        assert_eq!(v["mesh"]["element_order"], 2);
+        // The P2 face value: within 0.1 % of the analytic TM11 (the P1
+        // face value of this 8 × 4 face is 3.661, 1.4 % above).
+        assert!(
+            (f64_at(&v["wave_ports"][0]["tm_k_c_face"]) - tm11()).abs() < 1e-3 * tm11(),
+            "{v:#}"
+        );
+        for (i, port) in ["port_in", "port_out"].iter().enumerate() {
+            let ws = tm_guard_warnings(&v, i);
+            assert_eq!(ws.len(), 2, "{port}: {ws:#?}\n{v:#}");
+            let mine: Vec<_> = v["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|w| w["kind"] == "tm_guard" && w["wave_port"] == i)
+                .collect();
+            assert!(mine.iter().all(|w| w["physical_group"] == *port), "{v:#}");
+            let [guard, note] = [ws[0].as_str(), ws[1].as_str()];
+            assert!(
+                guard.starts_with(&format!("wave port `{port}`: the sweep frequency ")),
+                "{guard}"
+            );
+            let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs();
+            assert!(
+                close(hz_after(guard, "the sweep frequency "), k0_hz(3.4))
+                    && close(
+                        hz_after(guard, "the port's TM limit "),
+                        f64_at(&v["wave_ports"][i]["tm_limit_hz"])
+                    )
+                    && guard.contains("is at or above the port's TM limit")
+                    && guard.contains("element_order = 2")
+                    && guard.contains("warning, not an error")
+                    && guard.contains("at risk of an unterminated TM mode")
+                    && guard.contains("does not show that one propagates")
+                    && guard.contains("keep every sweep frequency below"),
+                "{guard}"
+            );
+            assert!(
+                note.contains("the TM guard margin is")
+                    && note.contains("the second-order element does not narrow it")
+                    && note.contains("refine the guide's axial mesh below"),
+                "{note}"
+            );
+            assert!(
+                !note.contains("P1 face estimate"),
+                "the estimate is the P2 face value: {note}"
+            );
+            let tm_warning = v["wave_ports"][i]["tm_warning"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{v:#}"));
+            for w in [guard, note] {
+                assert!(stderr.contains(&format!("warning: {w}")), "{stderr}");
+                assert!(tm_warning.contains(w), "{v:#}");
+            }
+        }
+        if cmd == "driven" {
+            assert_eq!(v["results"].as_array().unwrap().len(), k0s.len());
+        }
+    }
+}
+
+/// `--touchstone` classifies wave channels on the order-1 port-face modes
+/// (no order-2 classification path exists), so at order 2 it is rejected
+/// rather than mixing p=1 cutoffs into a p=2 file.
+#[test]
+fn touchstone_with_wave_ports_is_rejected_at_order_two() {
+    let ts_dir = scratch("p2-touchstone");
+    let ts = ts_dir.join("p2.s2p");
+    let base = axial_spec("p2-touchstone", P2_MESH, &[2.5]);
+    let file = edited_base("p2-touchstone-order2", &base, |v| {
+        v["element_order"] = serde_json::json!(2);
+        v["wave_ports"] = serde_json::json!([
+            {"physical_group": "port_in", "reference_ohm": 50.0},
+            {"physical_group": "port_out", "reference_ohm": 50.0}
+        ]);
+    });
+    let out = geode(&[
+        "driven",
+        file.to_str().unwrap(),
+        "--touchstone",
+        ts.to_str().unwrap(),
+    ]);
+    let msg = error_message(&out, "driven", "invalid_spec");
+    assert!(
+        msg.contains("element_order = 2")
+            && msg.contains("--touchstone")
+            && msg.contains("wave port"),
+        "{msg}"
+    );
+    assert!(!ts.exists(), "nothing is written");
+    // A lumped-port spec at order 2 still writes its Touchstone file.
+    let dir = scratch("p2-touchstone-lumped");
+    let mesh = two_port_box::write(&dir);
+    let mut v = two_port_box::spec(
+        &mesh,
+        serde_json::json!({ "unit": "ghz", "values": [1.0] }),
+        None,
+    );
+    v["element_order"] = serde_json::json!(2);
+    let file = ScratchFile::write_in(dir, "spec.json", v.to_string());
+    let ts_dir = scratch("p2-touchstone-lumped-out");
+    let ts = ts_dir.join("lumped.s2p");
+    let out = geode(&[
+        "driven",
+        file.to_str().unwrap(),
+        "--touchstone",
+        ts.to_str().unwrap(),
+    ]);
+    let v = json(&out);
+    assert_eq!(v["mesh"]["element_order"], 2);
+    assert!(ts.is_file(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn outdir_with_wave_ports_is_rejected_at_order_two() {
+    let dir = scratch("p2-wave-outdir");
+    let outdir = dir.join("fields");
+    let base = axial_spec("p2-wave-outdir", P2_MESH, &[2.5]);
+    let file = edited_base("p2-wave-outdir-order2", &base, |v| {
+        v["element_order"] = serde_json::json!(2);
+    });
+    let out = geode(&[
+        "driven",
+        file.to_str().unwrap(),
+        "--outdir",
+        outdir.to_str().unwrap(),
+    ]);
+    let msg = error_message(&out, "driven", "invalid_spec");
+    assert!(
+        msg.contains("element_order = 2") && msg.contains("--outdir"),
+        "{msg}"
+    );
+    assert!(!outdir.exists());
+}
+
+/// The degeneracy warnings come from the face modes of the run's element
+/// order (issue #2007): on the `2 × 2` face of a unit-square guide the p=2
+/// modes 5 and 6 are an ambiguous pair that the p=1 modes do not flag.
+#[test]
+fn degeneracy_warnings_follow_the_element_order() {
+    let g = extruded_rect_waveguide_mesh(2, 2, 1, 1.0, 1.0, 0.5);
+    for (order, k0, warned) in [(1, 2.0, false), (2, 9.5, true)] {
+        let base = guide_spec(&format!("degeneracy-base-p{order}"), &g, &[k0]);
+        let file = edited_base(&format!("degeneracy-p{order}"), &base, |v| {
+            v["element_order"] = serde_json::json!(order);
+            for w in v["wave_ports"].as_array_mut().unwrap() {
+                w["n_modes"] = serde_json::json!(6);
+            }
+        });
+        for cmd in ["check", "driven"] {
+            // Order 1 only needs `check`: its six-mode sweep is not at issue.
+            if order == 1 && cmd == "driven" {
+                continue;
+            }
+            let v = json(&geode(&[cmd, file.to_str().unwrap()]));
+            let ambiguous: Vec<_> = v["warnings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|w| {
+                    w["kind"]
+                        .as_str()
+                        .is_some_and(|k| k.starts_with("wave_port_degeneracy"))
+                })
+                .collect();
+            assert_eq!(!ambiguous.is_empty(), warned, "p={order} {cmd}: {v:#}");
+            if warned {
+                assert!(
+                    ambiguous
+                        .iter()
+                        .any(|w| w["wave_port"] == 0
+                            && w["kind"] == "wave_port_degeneracy_ambiguous"),
+                    "{cmd}: {v:#}"
+                );
+            }
+        }
+    }
 }

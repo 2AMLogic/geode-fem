@@ -315,14 +315,15 @@ pub struct WavePortDef {
     pub fill: PortFill,
     /// The TE-only guard's estimate of the face's lowest **TM** cutoff
     /// (geometric, rad per mesh length unit; issue #808). Wave ports carry
-    /// TE modes only, so `load` rejects any sweep frequency at or above the
-    /// filled limit [`Problem::port_tm_limit_k0`], built on
-    /// [`TmCutoffEstimate::guard_k_c`]. Set by `load` (`None` only while
-    /// it runs).
+    /// TE modes only, so at order 1 `load` rejects any sweep frequency at
+    /// or above the filled limit [`Problem::port_tm_limit_k0`], built on
+    /// [`TmCutoffEstimate::guard_k_c`]; at order 2 the same limit is a
+    /// warning (issue #2007) and the face value is the P2 one. Set by
+    /// `load` (`None` only while it runs, and for a hybrid port).
     pub tm: Option<TmCutoffEstimate>,
-    /// The coarse-axial-mesh warnings of the TE-only guard (issues #824,
-    /// #845), one per line, set by `load`: when the top sweep frequency
-    /// resolves its wavelength in the fill with
+    /// The TE-only guard's notes, one per line, set by `load`. At order 1
+    /// (issues #824, #845): when the top sweep frequency resolves its
+    /// wavelength in the fill with
     /// `k·h_n > √(TM_GUARD_MARGIN/TM_GUARD_AXIAL_COEFF)` along the guide
     /// (`h_n` the largest axial extent of a tet of the guide within three
     /// TM-cutoff wavelengths of the port,
@@ -330,8 +331,12 @@ pub struct WavePortDef {
     /// its margin; when a coarser section of the guide beyond that window
     /// can carry a TM mode below the top sweep frequency, its evanescent
     /// leak at the port exceeds `TM_FAR_LEAK_WARN`. Each message says how
-    /// far to refine. `geode check` / `driven` print each line on stderr
-    /// and echo them in `wave_ports[].tm_warning`.
+    /// far to refine. At order 2 (issue #2007) they are the guard's
+    /// warn-only notes instead: a sweep at or above the TM limit, and
+    /// [`TmCutoffEstimate::p2_resolution_warning`]. `geode check` /
+    /// `driven` print each line on stderr and echo them in
+    /// `wave_ports[].tm_warning`; at order 2 they are also in the
+    /// report's `warnings[]` ([`Problem::tm_guard_warnings`]).
     pub tm_warning: Option<String>,
     /// `--touchstone` reference impedance in ohms (issue #775); validated
     /// finite and `> 0` when given, required only by `--touchstone`.
@@ -1152,7 +1157,8 @@ impl Problem {
     }
 
     /// Print the load-time warnings (issues #824, #845: a wave port's
-    /// coarse axial mesh) on stderr, one `warning: …` line each.
+    /// coarse axial mesh; issue #2007: the order-2 TM guard) on stderr, one
+    /// `warning: …` line each.
     pub fn print_load_warnings(&self) {
         for w in &self.wave_ports {
             for m in w.tm_warning.iter().flat_map(|m| m.lines()) {
@@ -1161,14 +1167,42 @@ impl Problem {
         }
     }
 
+    /// The TE-only guard's notes at `element_order = 2` (issue #2007) as
+    /// report warnings, one `tm_guard` entry per line of a geometric
+    /// port's [`WavePortDef::tm_warning`]: a sweep at or above the port's
+    /// TM limit, which the order-1 guard rejects, and the library's p=2
+    /// resolution note. The guard is warn-only at order 2 (the #905 / #958
+    /// ruling), so the notes belong in `warnings[]`. Empty at order 1,
+    /// where the guard's notes stay in `wave_ports[].tm_warning` and its
+    /// limit is an error. Already printed by [`Self::print_load_warnings`].
+    pub fn tm_guard_warnings(&self) -> Vec<crate::report::WarningResult> {
+        if self.hcurl_space.is_none() {
+            return Vec::new();
+        }
+        self.wave_ports
+            .iter()
+            .enumerate()
+            .filter_map(|(i, w)| {
+                let lines = w.tm.as_ref().and(w.tm_warning.as_deref())?;
+                Some(lines.lines().map(move |m| crate::report::WarningResult {
+                    kind: "tm_guard",
+                    wave_port: Some(i),
+                    physical_group: Some(w.surface.name.clone()),
+                    message: m.to_string(),
+                }))
+            })
+            .flatten()
+            .collect()
+    }
+
     /// The TE-only guard's filled TM limit `k₀` of wave port `w` (issue
     /// #808) with a dispersive fill at its reference frequency (as
     /// [`Problem::port_medium`]): [`TmCutoffEstimate::guard_k_c`]` /
     /// √(Re ε_n·μ_t)`, i.e. the guard margin (`TM_GUARD_MARGIN`, widened
     /// on a coarse axial mesh at the port, issue #824) below the
     /// estimated filled TM cutoff. `None` when the face carries no TM mode (no free `E_z`
-    /// node); `load` has already rejected a fill without a TM cutoff and
-    /// any sweep reaching the limit.
+    /// node); `load` has already rejected a fill without a TM cutoff and,
+    /// at order 1, any sweep reaching the limit (a warning at order 2).
     pub fn port_tm_limit_k0(&self, w: &WavePortDef) -> Option<f64> {
         let k_c = w.tm?.guard_k_c();
         if !k_c.is_finite() {
@@ -1225,7 +1259,7 @@ impl Problem {
                 let re: Vec<f64> = self.eps.iter().map(|e| e.re).collect();
                 HybridPortFace::from_volume(mesh, faces, &re)
             }
-            .and_then(|f| f.with_interior_pec(&self.edges, &self.pec_mask))
+            .and_then(|f| f.with_interior_pec(&self.edges, &self.pec_mask_p1))
             .map_err(|e| {
                 invalid(format!(
                     "wave port `{}`: hybrid port face (rebuilt for the sensitivity check): {e}",
@@ -1699,14 +1733,20 @@ pub fn load_parsed(
         eps_diag: &eps_diag,
         mu_diag: &mu_diag,
         mu_r: &mu_r,
+        sigma_tet: &sigma_tet,
         dispersion: &dispersion,
         frequencies: &frequencies,
         upml: &upml,
         upml_of_tet: &upml_of_tet,
     };
     let conductor_edges = conductor_edge_set(&pec, &leontovich);
-    let mut wave_ports =
-        resolve_wave_ports(&spec.wave_ports, &tags.wave, &port_materials, &surface)?;
+    let mut wave_ports = resolve_wave_ports(
+        &spec.wave_ports,
+        spec.element_order,
+        &tags.wave,
+        &port_materials,
+        &surface,
+    )?;
 
     // ---- capacitance conductors --------------------------------------
     let capacitance = match &spec.capacitance {
@@ -1802,13 +1842,17 @@ pub fn load_parsed(
         element_order,
         hcurl_space,
     } = build_pec_mask(&spec, &tagged, &pec, inductance.as_ref())?;
+    // The port routing reads the PEC set per edge: the order-1 edge mask,
+    // which is `pec_mask` itself at order 1 (the p=2 mask at order 2 is
+    // over the space's DOFs; its edge entries say the same thing, issue
+    // #2007).
     route_wave_ports(
         &spec,
         &mut wave_ports,
         &port_materials,
         &silver_muller,
         &edges,
-        &pec_mask,
+        &pec_mask_p1,
         &conductor_edges,
     )?;
     if let SolverSpec::Iterative {

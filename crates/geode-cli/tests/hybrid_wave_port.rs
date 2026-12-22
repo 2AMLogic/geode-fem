@@ -41,6 +41,12 @@
 //! 7. Djordjevic–Sarkar substrate: the dispersive hybrid sweep (face `ε(ω)`
 //!    from the volume per frequency).
 //! 8. The remaining rejections are `invalid_spec` with their reason.
+//! 9. Element order 2 (issue #2007): the slab-loaded guide at
+//!    `element_order = 2` runs the library's order-2 hybrid path (`β`
+//!    within 1e-4 of the oracle, S equal to `solve_wave_port_spec_sweep_on_space`
+//!    on the same mesh); a lossy / conducting hybrid face is `invalid_spec`
+//!    naming the feature; `geode check` routes as at order 1 and names its
+//!    order-2 preview; the p=2 accuracy estimate (release tier).
 //!
 //! Run: `cargo test -p geode-cli --test hybrid_wave_port` (release tier:
 //! `cargo test -p geode-cli --release --test hybrid_wave_port -- --ignored`).
@@ -132,6 +138,12 @@ fn write_slab_guide(dir: &Path, (nx, ny, nz): (usize, usize, usize)) -> PathBuf 
         g.mesh.tets.iter().partition(|t| {
             t.iter().map(|&n| g.mesh.nodes[n as usize][0]).sum::<f64>() / 4.0 < A / 2.0
         });
+    let mid_offset = ((nz / 2) * (nx + 1) * (ny + 1)) as u32;
+    let mid_faces: Vec<_> = g
+        .port1_faces
+        .iter()
+        .map(|tri| tri.map(|n| n + mid_offset))
+        .collect();
     let text = msh::write_msh_volumes(
         &g.mesh.nodes,
         &[(1, "left", &left), (2, "right", &right)],
@@ -139,6 +151,7 @@ fn write_slab_guide(dir: &Path, (nx, ny, nz): (usize, usize, usize)) -> PathBuf 
             (11, "port_in", &g.port1_faces),
             (12, "port_out", &g.port2_faces),
             (13, "walls", &g.sidewall_faces),
+            (14, "sheet", &mid_faces),
         ],
     );
     let path = dir.join("slab.msh");
@@ -1240,5 +1253,453 @@ fn triaxial_face() -> StripFaceMesh {
         xs: xs.clone(),
         ys: xs,
         mesh,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 9. Element order 2 (Epic #836 Phase 5a, issue #2007)
+// ---------------------------------------------------------------------------
+
+/// [`slab_spec`] at `element_order = 2`, `edit`ed.
+fn slab_spec_p2(
+    name: &str,
+    cells: (usize, usize, usize),
+    edit: impl FnOnce(&mut Value),
+) -> ScratchFile {
+    slab_spec(name, cells, |v| {
+        v["element_order"] = json!(2);
+        edit(v);
+    })
+}
+
+/// The CLI's order-2 hybrid S-matrix equals `solve_wave_port_spec_sweep_on_space`
+/// on the same mesh, p=2 space, PEC mask and hybrid faces (the order-1 edge
+/// mask applied to each face, as the CLI routes it), with the sweep options
+/// the report echoes: the CLI adds no numerics of its own at p=2.
+#[cfg(not(any(feature = "wgpu", feature = "cuda", feature = "metal")))]
+fn assert_hybrid_p2_library_parity(v: &Value, eps_slab: f64) {
+    use geode_core::assembly::hcurl_space::HcurlSpace;
+    use geode_core::driven::ports::{
+        HybridPortFace, HybridWavePort, HybridWavePortOpts, WavePortSpec,
+        solve_wave_port_spec_sweep_on_space,
+    };
+    use geode_core::driven::solve::{DrivenBcs, DrivenMaterials, SolverMode};
+    use geode_core::elements::ElementOrder;
+    use geode_core::mesh::{pec_interior_mask_from_triangles, read_tagged_tet_mesh};
+
+    type B = burn::backend::NdArray<f64, i32>;
+    let tagged =
+        read_tagged_tet_mesh(&std::fs::read(v["mesh"]["path"].as_str().unwrap()).unwrap()).unwrap();
+    let mesh = &tagged.mesh;
+    let left = tagged.physical_group_tag(3, "left").unwrap();
+    let re: Vec<f64> = tagged
+        .tet_physical_tags
+        .iter()
+        .map(|&t| if t == left { eps_slab } else { 1.0 })
+        .collect();
+    let tri = |name: &str| tagged.triangles_with_tag(tagged.physical_group_tag(2, name).unwrap());
+    let walls = tri("walls");
+    let edges = mesh.edges();
+    let edge_mask = pec_interior_mask_from_triangles(&edges, &[walls.as_slice()]);
+    let space = HcurlSpace::build(mesh, ElementOrder::P2);
+    let mask = space.pec_interior_mask(mesh, &[walls.as_slice()]).unwrap();
+    let opts = HybridWavePortOpts {
+        n_termination_evanescent: v["wave_ports"][0]["hybrid"]["n_termination_evanescent"]
+            .as_u64()
+            .unwrap() as usize,
+        accuracy: None,
+        ..HybridWavePortOpts::default()
+    };
+    let ports: Vec<WavePortSpec> = ["port_in", "port_out"]
+        .iter()
+        .map(|n| {
+            let face = HybridPortFace::from_volume(mesh, &tri(n), &re)
+                .unwrap()
+                .with_interior_pec(&edges, &edge_mask)
+                .unwrap();
+            WavePortSpec::from(HybridWavePort::new(face, vec![C::new(1.0, 0.0)]).with_opts(opts))
+        })
+        .collect();
+    let eps: Vec<C> = re.iter().map(|&e| C::new(e, 0.0)).collect();
+    let omegas: Vec<f64> = v["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| f64_at(&r["k0"]))
+        .collect();
+    let out = solve_wave_port_spec_sweep_on_space::<B>(
+        &space,
+        mesh,
+        DrivenMaterials::Scalar(&eps),
+        None,
+        &DrivenBcs {
+            pec_interior_mask: &mask,
+        },
+        &ports,
+        &[],
+        &omegas,
+        SolverMode::Direct,
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        out.hybrid.len(),
+        2,
+        "the p=2 path reports both hybrid ports"
+    );
+    for (r, pt) in v["results"].as_array().unwrap().iter().zip(&out.points) {
+        let (s, _) = s_matrix(r);
+        assert_eq!(s.len(), pt.s.len());
+        for (k, (c, l)) in s.iter().zip(pt.s.iter()).enumerate() {
+            assert!((c - l).norm() < 1e-12, "S[{k}]: CLI {c} vs library {l}");
+        }
+    }
+}
+
+#[cfg(any(feature = "wgpu", feature = "cuda", feature = "metal"))]
+fn assert_hybrid_p2_library_parity(_: &Value, _: f64) {}
+
+/// The order-2 slab-loaded guide of the order-2 goldens: `(8, 4, 2)` cells
+/// (64: small enough for the default test tier) over two frequencies (the
+/// first tracked step), `edit`ed.
+fn slab_p2_spec(name: &str, edit: impl FnOnce(&mut Value)) -> ScratchFile {
+    let k0s = json!({ "unit": "k0", "values": [1.6, 1.8] });
+    slab_spec_p2(name, (8, 4, 2), |v| {
+        v["frequencies"] = k0s.clone();
+        edit(v);
+    })
+}
+
+#[test]
+fn mixed_hybrid_port_error_names_the_underreported_port_at_order_two() {
+    let spec = slab_spec_p2("mixed-port-name", (8, 4, 4), |v| {
+        v["ports"] = json!([{
+            "physical_group": "sheet", "e_hat": [0.0, 1.0, 0.0],
+            "resistance_ohm": 250.0, "width": A, "length": B_DIM
+        }]);
+        v["frequencies"]["values"] = json!([2.3]);
+        for port in v["wave_ports"].as_array_mut().unwrap() {
+            port["hybrid"] = json!({ "accuracy": false });
+        }
+        v["wave_ports"][0]["n_modes"] = json!(2);
+    });
+    for cmd in ["check", "driven"] {
+        let msg = error_message(&geode(&[cmd, spec.to_str().unwrap()]), cmd, "invalid_spec");
+        assert!(
+            msg.contains("wave port `port_out`") && msg.contains("only 1 reported channel"),
+            "{msg}"
+        );
+    }
+    let mut fixed: Value = serde_json::from_slice(&std::fs::read(&*spec).unwrap()).unwrap();
+    fixed["wave_ports"][1]["n_modes"] = json!(2);
+    std::fs::write(&*spec, serde_json::to_vec(&fixed).unwrap()).unwrap();
+    for cmd in ["check", "driven"] {
+        json_ok(&geode(&[cmd, spec.to_str().unwrap()]));
+    }
+}
+
+/// The slab-loaded guide at `element_order = 2`: `geode driven` runs the
+/// order-2 hybrid path (`solve_wave_port_spec_sweep_on_space`, the p=2
+/// face pencil): exit 0, the report states order 2 and the p=2 DOF count,
+/// the ports are hybrid with their p=2 modes (`β` within 2 % of the
+/// closed-form oracle, tracked across the sweep), the straight section is
+/// matched and lossless (`|S21| ≈ 1`, `|S11|` small), S is reciprocal and
+/// passive, and the S equals the library's on the same mesh (issue #2007).
+/// Order 1 of the same spec keeps its own report. The accuracy estimate is
+/// off here (its `h/4` p=2 face solves are the release tier, below).
+#[test]
+fn slab_loaded_guide_at_order_two_runs_the_library_on_space_sweep() {
+    // Bound: the scratch dir holds the mesh the parity check re-reads.
+    let spec = slab_p2_spec("slab-p2", |v| {
+        for k in 0..2 {
+            v["wave_ports"][k]["hybrid"] = json!({ "accuracy": false });
+        }
+    });
+    let v = json_ok(&geode(&["driven", spec.to_str().unwrap()]));
+    assert_eq!(v["kind"], "driven");
+    assert_eq!(v["mesh"]["element_order"], 2);
+    let n_edges = v["mesh"]["n_edges"].as_u64().unwrap();
+    let n_dofs = v["mesh"]["n_dofs"].as_u64().unwrap();
+    assert!(
+        n_dofs > 2 * n_edges && n_dofs.is_multiple_of(2),
+        "{n_dofs} vs {n_edges}"
+    );
+    assert!(v["accuracy"].is_null(), "no |ΔS| estimate for wave ports");
+    for wp in v["wave_ports"].as_array().unwrap() {
+        assert_eq!(wp["route"], "hybrid");
+        assert_eq!(wp["hybrid"]["reason"], "inhomogeneous");
+        assert!(
+            wp["hybrid"]["frequencies"].is_null(),
+            "per-frequency data are in results[]"
+        );
+    }
+    assert!(v["wave_ports"][0]["hybrid"]["accuracy_threshold"].is_null());
+    for row in v["results"].as_array().unwrap() {
+        let k0 = f64_at(&row["k0"]);
+        let (s, n) = s_matrix(row);
+        assert_eq!(n, 2);
+        let max = s.iter().map(|z| z.norm()).fold(0.0, f64::max);
+        assert!((s[1] - s[2]).norm() < 1e-8 * max, "reciprocity");
+        assert!(
+            s[0].norm() < 0.1 && s[3].norm() < 0.1,
+            "|S11| {}",
+            s[0].norm()
+        );
+        assert!(
+            (s[2].norm() - 1.0).abs() < 0.1 && (s[1].norm() - 1.0).abs() < 0.1,
+            "|S21| {} |S12| {}",
+            s[2].norm(),
+            s[1].norm()
+        );
+        let sigma = touchstone_support::sigma_max_2x2(&s);
+        assert!(sigma <= 1.0 + 1e-8, "k0 = {k0}: σ_max = {sigma}");
+        assert!(row["sigma_max"].is_null(), "lossless: no passivity row");
+        for ch in row["wave_channels"].as_array().unwrap() {
+            let beta = cx(&ch["beta"]);
+            let want = oracle_beta(k0);
+            let rel = (beta.re - want).abs() / want;
+            println!(
+                "p=2 k0 = {k0}: port {} β = {:.6} oracle {want:.6} (rel {rel:.2e})",
+                ch["port"], beta.re,
+            );
+            assert!(rel <= 2e-2, "β vs oracle {rel}");
+            assert_eq!(beta.im, 0.0);
+            assert_eq!(ch["normalization"], "power");
+            if k0 > 1.6 {
+                assert!(f64_at(&ch["hybrid"]["track_overlap"]) > 0.99, "{ch:#}");
+            }
+            assert!(ch["hybrid"]["accuracy"].is_null(), "estimate off");
+            assert!(
+                ch["hybrid"]["line"].is_null(),
+                "a waveguide mode: no line impedance"
+            );
+        }
+    }
+    assert!(
+        v["wave_ports"][0]["hybrid"]["worst_track_overlap"]
+            .as_f64()
+            .is_some_and(|o| o > 0.99)
+    );
+    assert_hybrid_p2_library_parity(&v, EPS_SLAB);
+
+    // Order 1 of the same spec: order 1, its own DOF count, the same route.
+    let p1 = json_ok(&geode(&[
+        "driven",
+        slab_spec("slab-p1", (8, 4, 2), |v| {
+            v["frequencies"] = json!({ "unit": "k0", "values": [1.6, 1.8] });
+            for k in 0..2 {
+                v["wave_ports"][k]["hybrid"] = json!({ "accuracy": false });
+            }
+        })
+        .to_str()
+        .unwrap(),
+    ]));
+    assert_eq!(p1["mesh"]["element_order"], 1);
+    assert_eq!(p1["mesh"]["n_dofs"], n_edges);
+    assert_eq!(p1["wave_ports"][0]["hybrid"]["reason"], "inhomogeneous");
+}
+
+/// The p=2 **accuracy estimate** of a hybrid port (release tier: the `h/2`
+/// and `h/4` p=2 face pencils are minutes in debug): with the default
+/// estimate on, every channel carries `hybrid.accuracy` (small on this
+/// face: the p=2 `β` is within 1e-4 of the oracle above) and the port its
+/// `observed_rates`; the run is otherwise the default-tier test's.
+#[test]
+#[ignore = "release tier (minutes in debug): run with --release -- --ignored"]
+fn slab_loaded_guide_at_order_two_reports_the_p2_accuracy_estimate() {
+    let spec = slab_p2_spec("slab-p2-accuracy", |_| {});
+    let v = json_ok(&geode(&["driven", spec.to_str().unwrap()]));
+    assert_eq!(v["mesh"]["element_order"], 2);
+    let h = &v["wave_ports"][0]["hybrid"];
+    assert_eq!(h["accuracy_threshold"], 0.005, "the default threshold");
+    assert!(h["observed_rates"].as_array().is_some_and(|r| r.len() == 1));
+    for row in v["results"].as_array().unwrap() {
+        let k0 = f64_at(&row["k0"]);
+        for ch in row["wave_channels"].as_array().unwrap() {
+            let est = f64_at(&ch["hybrid"]["accuracy"]);
+            let beta = cx(&ch["beta"]).re;
+            let truth = (beta - oracle_beta(k0)).abs() / oracle_beta(k0);
+            println!(
+                "p=2 k0 = {k0}: port {} β = {beta:.6}, estimate {est:.2e}, error {truth:.2e}",
+                ch["port"]
+            );
+            assert!(est > 0.0 && est < 1e-3, "estimate {est}");
+        }
+    }
+}
+
+/// A **lossy** hybrid port face at order 2 is `invalid_spec`, in `check`
+/// and in `driven`, naming `element_order = 2`, the lossy face and the
+/// issue that carries the order-2 lossy pencil (never solved at order 1);
+/// the same spec at order 1 is admitted. The same holds for a hybrid face
+/// on a conducting volume, which the library routes through its per-ω
+/// complex path.
+#[test]
+fn a_lossy_or_conducting_hybrid_face_is_rejected_at_order_two() {
+    let cases: [(&str, Value); 2] = [
+        (
+            "lossy",
+            json!({ "physical_group": "left", "eps_r": [EPS_SLAB, -0.05] }),
+        ),
+        (
+            "conducting",
+            json!({ "physical_group": "left", "eps_r": [EPS_SLAB, 0.0], "conductivity_s_m": 1.0 }),
+        ),
+    ];
+    for (name, material) in cases {
+        let edit = |v: &mut Value| {
+            v["materials"] = json!([material.clone()]);
+        };
+        for cmd in ["check", "driven"] {
+            let msg = error_message(
+                &geode(&[
+                    cmd,
+                    slab_spec_p2(&format!("slab-p2-{name}-{cmd}"), (8, 4, 2), edit)
+                        .to_str()
+                        .unwrap(),
+                ]),
+                cmd,
+                "invalid_spec",
+            );
+            assert!(
+                msg.contains("element_order = 2 is not supported with")
+                    && msg.contains("wave port")
+                    && msg.contains("`port_in`")
+                    && msg.contains("#1905"),
+                "{name}: {msg}"
+            );
+            if name == "conducting" {
+                assert!(msg.contains("use a non-conducting port face"), "{msg}");
+                assert!(!msg.contains("element_order = 1"), "{msg}");
+            } else {
+                assert!(msg.contains("use element_order = 1"), "{msg}");
+            }
+        }
+        // Order 1: the lossy / conducting hybrid path runs, `check` admits it.
+        json_ok(&geode(&[
+            "check",
+            slab_spec(&format!("slab-p1-{name}"), (8, 4, 2), edit)
+                .to_str()
+                .unwrap(),
+        ]));
+    }
+}
+
+/// Order-2 previews preserve hybrid routing across interior PEC sheets.
+#[test]
+fn check_at_order_two_keeps_the_hybrid_routing() {
+    // A homogeneous stripline: the interior conductor alone routes it.
+    let dir = scratch("check-stripline-p2");
+    let mut geo = ShieldedStripFace::microstrip(8.0, 5.0, 2.5, 1.0, 2.2);
+    geo.eps_above = 2.2;
+    let face = geo.build(&coarse());
+    let mesh = write_strip_section(&dir, &face, 2, 2.0);
+    let spec = strip_spec(dir, &mesh, [2.2, 0.0], &[2.0], |v| {
+        v["element_order"] = json!(2);
+        v["wave_ports"][0]["hybrid"] = json!({ "accuracy": false });
+        v["wave_ports"][1]["hybrid"] = json!({ "accuracy": false });
+    });
+    let out = geode(&["check", spec.to_str().unwrap()]);
+    let v = json_ok(&out);
+    assert_eq!(v["mesh"]["element_order"], 2);
+    let h = &v["wave_ports"][0]["hybrid"];
+    assert_eq!(v["wave_ports"][0]["route"], "hybrid");
+    assert_eq!(
+        h["reason"], "interior_conductor",
+        "the sheet is seen through the edge mask"
+    );
+    assert_eq!(h["conductors"].as_array().unwrap().len(), 1);
+    assert_eq!(h["physical_groups"], json!(["substrate"]));
+    // The preview itself is filled using the order-2 face pencil.
+    let pts = h["frequencies"].as_array().unwrap();
+    assert_eq!(pts.len(), 1);
+    assert_eq!(pts[0]["n_propagating"], 1);
+    assert!(pts[0]["channels"][0]["hybrid"]["z_line_ohm"].is_array());
+    // The microstrip: inhomogeneous + interior conductor.
+    let dir = scratch("check-microstrip-p2");
+    let w = hj_50_ohm_width();
+    let face = ShieldedStripFace::microstrip(8.0, 5.0, 1.0, w, EPS_SUB).build(&coarse());
+    let mesh = write_strip_section(&dir, &face, 2, 2.0);
+    let spec = strip_spec(dir, &mesh, [EPS_SUB, 0.0], &[2.0], |v| {
+        v["element_order"] = json!(2);
+        v["wave_ports"][0]["hybrid"] = json!({ "accuracy": false });
+        v["wave_ports"][1]["hybrid"] = json!({ "accuracy": false });
+    });
+    let v = json_ok(&geode(&["check", spec.to_str().unwrap()]));
+    assert_eq!(
+        v["wave_ports"][0]["hybrid"]["reason"],
+        "inhomogeneous_with_interior_conductor"
+    );
+    assert_eq!(
+        v["wave_ports"][1]["hybrid"]["reason"],
+        "inhomogeneous_with_interior_conductor"
+    );
+}
+
+#[test]
+fn conducting_geometric_faces_are_rejected_at_order_two() {
+    for right_sigma in [0.0, 0.1] {
+        let spec = slab_spec_p2("conducting-p2", (2, 1, 2), |v| {
+            v["materials"] = json!([
+                {"physical_group": "left", "eps_r": [1.0, 0.0], "conductivity_s_m": 0.1},
+                {"physical_group": "right", "eps_r": [1.0, 0.0], "conductivity_s_m": right_sigma}
+            ]);
+            v["frequencies"]["values"] = json!([2.0]);
+        });
+        for cmd in ["check", "driven"] {
+            let msg = error_message(&geode(&[cmd, spec.to_str().unwrap()]), cmd, "invalid_spec");
+            assert!(
+                msg.contains("conducting fill")
+                    && msg.contains("port_in")
+                    && msg.contains("use a non-conducting port face")
+                    && !msg.contains("element_order = 1"),
+                "{msg}"
+            );
+        }
+    }
+}
+
+#[test]
+fn hybrid_capacity_and_completeness_follow_order_two() {
+    for termination in [None, Some(4)] {
+        let spec = slab_spec_p2("capacity-p2", (2, 1, 2), |v| {
+            v["frequencies"]["values"] = json!([1.6]);
+            for w in v["wave_ports"].as_array_mut().unwrap() {
+                w["hybrid"] = json!({"accuracy": false});
+                if let Some(n) = termination {
+                    w["hybrid"]["n_termination_evanescent"] = json!(n);
+                }
+            }
+        });
+        let check = json_ok(&geode(&["check", spec.to_str().unwrap()]));
+        let driven = json_ok(&geode(&["driven", spec.to_str().unwrap()]));
+        for report in [&check, &driven] {
+            for w in report["wave_ports"].as_array().unwrap() {
+                // The order-2 pencil's unknowns (p=1 would be 3 and 0).
+                assert_eq!(w["hybrid"]["n_free_edges"], 14);
+                assert_eq!(w["hybrid"]["n_free_nodes"], 3);
+                assert_eq!(w["hybrid"]["n_termination_evanescent"], 4);
+                assert_eq!(w["hybrid"]["n_termination_evanescent_clamped"], false);
+            }
+        }
+        for (i, w) in check["wave_ports"].as_array().unwrap().iter().enumerate() {
+            let preview = cx(&w["hybrid"]["frequencies"][0]["channels"][0]["beta"]);
+            let solved = cx(&driven["results"][0]["wave_channels"][i]["beta"]);
+            assert!((preview - solved).norm() < 1e-12);
+        }
+        assert_hybrid_p2_library_parity(&driven, EPS_SLAB);
+    }
+    let spec = slab_spec_p2("completeness-p2", (2, 1, 2), |v| {
+        v["frequencies"]["values"] = json!([2.3]);
+        for w in v["wave_ports"].as_array_mut().unwrap() {
+            w["hybrid"] = json!({"accuracy": false, "n_termination_evanescent": 2});
+        }
+    });
+    for cmd in ["check", "driven"] {
+        let msg = error_message(&geode(&[cmd, spec.to_str().unwrap()]), cmd, "invalid_spec");
+        assert!(
+            msg.contains("propagating mode(s) but only 1 reported"),
+            "{msg}"
+        );
     }
 }

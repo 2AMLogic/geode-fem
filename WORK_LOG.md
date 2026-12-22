@@ -11,6 +11,11 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ### 2026-12-21
 
+- **PR #2011**: refactor: reuse the assembled mesh for Design A volume reports
+- **PR #2018**: refactor: share scalar physical-group resolution across CLI loaders
+- **PR #2010**: feat(cli): eps_r_diag component gradients in driven sensitivities
+- **Issue #2005** (closed): Reuse the assembled mesh for Design A’s volume-ratio report
+- **Issue #2013** (closed): Share physical-group resolution between tetrahedral and axisymmetric CLI loaders
 - **PR #2014**: docs: reproduce the Design A re-solves in a fresh run directory
 - **PR #2012**: perf: validate generated mesh surfaces in one pass over tet faces
 - **PR #2002**: docs: refresh the roadmap to 2026-12-21
@@ -835,15 +840,4 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 - **Issue #1247** (closed): fix(security): update Ratatui core to remove vulnerable LRU
 - **Issue #1239** (closed): Replace the Gmsh lexical backend while preserving numeric input compatibility
 - **Issue #1236** (closed): Patch current TLS and RustSec lockfile findings
-
-### 2026-10-22
-
-- **PR #1234**: Papers: v1 Zenodo release versions (antenna v10, transmon v21, motor v19)
-- **PR #1233**: Transmon paper v20: coauthor clarity revision
-- **PR #1232**: Cargo.lock: bump rustls-webpki and webpki-roots (patch)
-- **PR #1230**: Transmon paper v19: reader-clarity revision and coauthor
-- **PR #1229**: Motor paper v18: reader-clarity revision and coauthor
-- **PR #1228**: Antenna paper v9: address reader feedback (terminology, geometry diagram, ISM claim)
-- **PR #1227**: Motor paper v17: v16 audit fixes, complete raw-trace archive (audit 0 critical)
-- **PR #1226**: Motor paper v11–v16: FD-SLSQP ablations (cold + warm), reviews 42/40
 

@@ -2,6 +2,17 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-22
+
+- **PR #1234**: Papers: v1 Zenodo release versions (antenna v10, transmon v21, motor v19)
+- **PR #1233**: Transmon paper v20: coauthor clarity revision
+- **PR #1232**: Cargo.lock: bump rustls-webpki and webpki-roots (patch)
+- **PR #1230**: Transmon paper v19: reader-clarity revision and coauthor
+- **PR #1229**: Motor paper v18: reader-clarity revision and coauthor
+- **PR #1228**: Antenna paper v9: address reader feedback (terminology, geometry diagram, ISM claim)
+- **PR #1227**: Motor paper v17: v16 audit fixes, complete raw-trace archive (audit 0 critical)
+- **PR #1226**: Motor paper v11–v16: FD-SLSQP ablations (cold + warm), reviews 42/40
+
 ### 2026-10-21
 
 - **PR #1225**: Motor exp 2c: method F_w (slsqp_fd_warm), base-started FD stencils + L1 accuracy gate (#1224)

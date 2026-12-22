@@ -251,8 +251,19 @@ pub fn run(
     p.print_load_warnings();
     // Every port-face solve of the run, made once on first use and shared
     // by the Touchstone classification, the `z0` precheck, the degeneracy
-    // notes, the sweep and the sensitivity (issue #952).
+    // notes, the sweep and the sensitivity (issue #952). All p=1 face
+    // solves: the order-2 sweep builds its own port modes (issue #2007).
     let solves = PortSolves::new(&p);
+    if touchstone.is_some() && p.hcurl_space.is_some() && !p.wave_ports.is_empty() {
+        return Err(CliError::InvalidSpec(
+            "element_order = 2 is not supported with --touchstone on a wave-port spec: the \
+             file's channel classification (and a geometric wave port's renormalization) run \
+             on the order-1 port-face modes, whose cutoffs would be mixed into an order-2 \
+             file — use element_order = 1 for --touchstone, or the JSON report's modal \
+             results[].s"
+                .into(),
+        ));
+    }
     let plan = touchstone
         .map(|path| crate::touchstone::validate(&p, path, &solves))
         .transpose()?;
@@ -261,6 +272,12 @@ pub fn run(
     // face sweep, before the 3-D solve.
     if let Some(sens) = p.sensitivity.as_ref().filter(|s| s.n_port) {
         crate::s_sensitivity::line_impedance_error(&p, sens, &solves)?;
+    }
+    if outdir.is_some() && p.hcurl_space.is_some() && !p.wave_ports.is_empty() {
+        return Err(CliError::InvalidSpec(
+            "element_order = 2 is not supported with --outdir on a wave-port spec; drop --outdir"
+                .into(),
+        ));
     }
     // Wave-port specs export nothing, so there is nothing to validate.
     if outdir.is_some() && p.wave_ports.is_empty() {
@@ -299,6 +316,9 @@ pub fn run(
         (results, solver, wave_ports, warnings)
     };
     warnings.splice(0..0, preconditioner_warnings);
+    // The order-2 TM guard is warn-only: its notes are report warnings
+    // (issue #2007; empty at order 1).
+    warnings.extend(p.tm_guard_warnings());
     // `∂|S11|²/∂ε_r` per frequency (issue #739); `problem::load` admitted
     // the `sensitivity` section only for a one-lumped-port direct sweep
     // without UPML — dense, or under the `sweep.adaptive` bypass with
@@ -1111,10 +1131,12 @@ fn reduced_z(
 /// follow the library sweep (all at once without UPML, per frequency
 /// with it). With `sweep.adaptive` it runs [`adaptive_wave_sweep`]
 /// instead (issue #774).
-/// A spec with a **hybrid** wave port (issue #807) runs
-/// [`crate::hybrid::sweep`] instead (the spec sweeps that re-solve and
-/// track its modes per frequency); geometric-only specs take the path
-/// below, unchanged. The fourth element is the report-level warnings.
+/// A spec with a **hybrid** wave port (issue #807), or any wave-port spec
+/// at `element_order = 2` (issue #2007), runs [`crate::hybrid::sweep`]
+/// instead (the spec sweeps: the order-pluggable `*_on_space` entry points
+/// at order 2, and the hybrid ports' modes re-solved and tracked per
+/// frequency); geometric-only specs at order 1 take the path below,
+/// unchanged. The fourth element is the report-level warnings.
 #[allow(clippy::type_complexity)]
 pub fn wave_sweep(
     p: &Problem,
@@ -1129,7 +1151,7 @@ pub fn wave_sweep(
     ),
     CliError,
 > {
-    if p.wave_ports.iter().any(|w| w.hybrid.is_some()) {
+    if p.wave_ports.iter().any(|w| w.hybrid.is_some()) || p.hcurl_space.is_some() {
         return crate::hybrid::sweep(p, opts, solves);
     }
     if opts.jobs > 1 {
@@ -1408,16 +1430,6 @@ pub(crate) fn passivity_warnings(results: &[FrequencyResult]) -> Vec<WarningResu
     vec![w]
 }
 
-/// Element order of the CLI's geometric wave-port face solves: `geode driven`
-/// has no element-order field yet (Epic #836 Phase 5a), so every geometric
-/// port's modes are the p=1 ones of [`PortFaceProjection::wave_port`]. The
-/// degeneracy notes (issue #923) are computed at this order, so the gap they
-/// quote is the gap of the modes the report carries (`wave_ports[].modes`).
-/// The decision itself compares the face's p=1 and p=2 solves whichever
-/// order the port runs at, so a p=2 port of the same face gets the same
-/// kinds for the same pairs (`degeneracy_kinds_do_not_depend_on_the_order`).
-pub(crate) const GEOMETRIC_PORT_ORDER: ElementOrder = ElementOrder::P1;
-
 /// Report `kind` of the ambiguous-ratio degeneracy note (issue #923).
 pub(crate) const DEGENERACY_AMBIGUOUS: &str = "wave_port_degeneracy_ambiguous";
 /// Report `kind` of the near-degenerate distinct-pair note (issue #923).
@@ -1525,7 +1537,9 @@ fn candidate_warnings(
 /// Called once per `geode driven` run, by [`run`], which is the one place
 /// every output of the run (report, `--touchstone`, sensitivities) hangs
 /// from, and once per `geode check` run (issue #959), which reports the same
-/// warnings without the sweep. Warnings only: the cluster decision is the
+/// warnings without the sweep. The candidates are those of the run's element
+/// order (issue #2007): the p=2 face modes of an order-2 run can flag a pair
+/// the p=1 modes do not. Warnings only: the cluster decision is the
 /// library's, and nothing reads these to change S, the Touchstone file or
 /// the exit status.
 ///
@@ -1549,7 +1563,7 @@ pub(crate) fn wave_port_degeneracy_warnings(
         }
         // The shared solves are the ports' own, at p=1.
         let shared = solves
-            .filter(|_| GEOMETRIC_PORT_ORDER == ElementOrder::P1)
+            .filter(|_| p.element_order == ElementOrder::P1)
             .and_then(|s| s.candidates(index).ok());
         let ws = match shared {
             Some(candidates) => {
@@ -1560,7 +1574,7 @@ pub(crate) fn wave_port_degeneracy_warnings(
                 &w.surface.name,
                 &w.projection,
                 w.a_inc.len(),
-                GEOMETRIC_PORT_ORDER,
+                p.element_order,
             ),
         };
         match ws {
@@ -2166,16 +2180,14 @@ mod tests {
         }
     }
 
-    /// Issue #923, the order choice ([`GEOMETRIC_PORT_ORDER`]): the CLI's
-    /// ports are p=1, and the notes of a p=2 solve of the same face are of
-    /// the same kinds for the same pair — the decision compares the p=1 and
-    /// p=2 gaps whichever order asks. Only the quoted gap is the asking
-    /// order's. Measured kinds on the Gmsh `2 × 0.9` faces: ambiguous at
+    /// Issue #923: on these faces the notes of a p=1 and a p=2 solve are of
+    /// the same kinds for the same pair; the quoted gap is the asking
+    /// order's. That is a property of these fixtures, not of every face, so
+    /// the CLI asks at the run's element order (issue #2007). Measured kinds on the Gmsh `2 × 0.9` faces: ambiguous at
     /// `lc` 0.30, ambiguous and near-degenerate at 0.22, near-degenerate at
     /// 0.18.
     #[test]
-    fn degeneracy_kinds_do_not_depend_on_the_order() {
-        assert_eq!(GEOMETRIC_PORT_ORDER, ElementOrder::P1);
+    fn degeneracy_kinds_agree_across_orders_on_the_guide_fixtures() {
         for (fixture, want) in [
             ("guide_box_lc030.msh", vec![DEGENERACY_AMBIGUOUS]),
             (
