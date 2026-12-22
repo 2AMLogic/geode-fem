@@ -449,7 +449,7 @@ fn dispersion_direction(
 }
 
 /// The spec's wave ports as library [`WavePortSpec`]s, exactly as the
-/// shipped sweep builds them (geometric ports at their constant fill, hybrid
+/// shipped sweep builds them (geometric ports at their reference fill, hybrid
 /// ports with the accuracy estimate off — it is a diagnostic, not part of S).
 /// Geometric ports are the run's shared face solves (issue #952).
 fn wave_specs(p: &Problem, solves: &PortSolves<'_>) -> Result<Vec<WavePortSpec>, CliError> {
@@ -482,8 +482,9 @@ pub(crate) fn library_sweep(
     port_modes: bool,
     solves: &PortSolves<'_>,
 ) -> Result<SSensitivitySweep, CliError> {
+    let mut wave = wave_specs(p, solves)?;
     if p.dispersion.is_empty() {
-        return library_sweep_at(p, &p.eps, design, omegas, port_modes, solves);
+        return library_sweep_at(p, &p.eps, design, omegas, port_modes, &wave);
     }
     // A dispersive material makes ε a function of ω: the library sweeps one
     // fixed ε, so every frequency is its own sweep at the forward's own
@@ -492,8 +493,14 @@ pub(crate) fn library_sweep(
     let hz_per_k0 = p.frequencies.first().map_or(1.0, |f| f.hz / f.k0);
     let mut out: Option<SSensitivitySweep> = None;
     for &omega in omegas {
-        let eps = p.eps_at(omega * hz_per_k0);
-        let one = library_sweep_at(p, &eps, design, &[omega], port_modes, solves)?;
+        let hz = omega * hz_per_k0;
+        let eps = p.eps_at(hz);
+        for (port, def) in wave.iter_mut().zip(&p.wave_ports) {
+            if let WavePortSpec::Geometric(port) = port {
+                port.medium = p.port_medium_at(def, hz);
+            }
+        }
+        let one = library_sweep_at(p, &eps, design, &[omega], port_modes, &wave)?;
         match &mut out {
             None => out = Some(one),
             Some(acc) => acc.points.extend(one.points),
@@ -511,12 +518,11 @@ fn library_sweep_at(
     design: &SDesign,
     omegas: &[f64],
     port_modes: bool,
-    solves: &PortSolves<'_>,
+    wave: &[WavePortSpec],
 ) -> Result<SSensitivitySweep, CliError> {
     let mesh = &p.tagged.mesh;
     let lumped = crate::driven::lumped_ports(p);
     let walls = crate::driven::impedance_walls(p);
-    let wave = wave_specs(p, solves)?;
     let bcs = DrivenBcs {
         pec_interior_mask: &p.pec_mask,
     };
@@ -537,7 +543,7 @@ fn library_sweep_at(
         sigma_tet: p.sigma(),
         bcs: &bcs,
         lumped: &lumped,
-        wave: &wave,
+        wave,
         surfaces: &walls,
     };
     let opts = SSensitivityOptions {
