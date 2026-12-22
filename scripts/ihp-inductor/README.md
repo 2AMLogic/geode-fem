@@ -15,7 +15,9 @@ the previous run's generated files from `--out` (`layout.json`, `dof.txt`,
 reports, logs), so a rerun in the same directory never reuses them. The
 summary names the IHP repository chain only when the input matches the pinned
 sha256; any other `--gds` records its own path and hash. Tests:
-`python3 scripts/ihp-inductor/test_run_flow.py` (needs `klayout`).
+`python3 scripts/ihp-inductor/test_run_flow.py`: the `RunFlowWithStubTools`
+cases need only `python3` (`cargo test -p geode-cli` runs them); the `RunFlow`
+cases convert with the real KLayout and need `klayout`.
 
 ## Inputs
 
