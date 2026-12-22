@@ -1411,8 +1411,11 @@ pub fn p2_support(analysis: Analysis) -> P2Support {
 /// there is no name to resolve. `resolve_sensitivity` returns early for
 /// those kinds, and the column stays `Option<i32>` to carry the
 /// distinction.
+///
+/// `scalar` is the column set the meridian loader resolves too
+/// ([`ScalarGroupTags`]); the rest are 3-D only.
 struct GroupTags {
-    material: Vec<i32>,
+    scalar: ScalarGroupTags<i32>,
     pec: Vec<i32>,
     leontovich: Vec<i32>,
     port: Vec<i32>,
@@ -1421,12 +1424,6 @@ struct GroupTags {
     periodic: Vec<[i32; 2]>,
     upml: Vec<i32>,
     floquet: Vec<i32>,
-    capacitance_terminal: Vec<i32>,
-    capacitance_ground: Vec<i32>,
-    conduction_terminal: Vec<i32>,
-    eqs_terminal: Vec<i32>,
-    eqs_floating: Vec<i32>,
-    eqs_sample: Vec<i32>,
     heat_region: Vec<i32>,
     heat_fixed: Vec<i32>,
     heat_terminal: Vec<i32>,
@@ -1446,23 +1443,6 @@ struct MaterialTables {
     dispersion: Vec<DispersiveRegion>,
     regions: Vec<Region>,
     sigma_by_tag: BTreeMap<i32, f64>,
-}
-
-/// Per-tet SI conductivity (S/m), zero outside every conducting region.
-///
-/// Both the conduction and the EQS phase assemble from this; a spec
-/// describes one analysis, so only ever one of them calls it.
-fn sigma_si_per_tet(tet_physical_tags: &[i32], sigma_by_tag: &BTreeMap<i32, f64>) -> Vec<f64> {
-    sigma_si_per_tag(tet_physical_tags, sigma_by_tag)
-}
-
-/// Per-element SI conductivity (S/m) from the element's physical tag: the
-/// listed value, `0` for an unlisted (insulating) region.
-fn sigma_si_per_tag(element_tags: &[i32], sigma_by_tag: &BTreeMap<i32, f64>) -> Vec<f64> {
-    element_tags
-        .iter()
-        .map(|t| sigma_by_tag.get(t).copied().unwrap_or(0.0))
-        .collect()
 }
 
 /// The PEC mask and, at order 2, the H(curl) space it is taken over.
@@ -1686,7 +1666,7 @@ pub fn load_parsed(
         dispersion,
         regions,
         sigma_by_tag,
-    } = resolve_materials(&spec, &tags.material, &tagged, &frequencies, lu)?;
+    } = resolve_materials(&spec, &tags.scalar.material, &tagged, &frequencies, lu)?;
 
     // ---- boundary conditions -----------------------------------------
     let pec = spec
@@ -1748,69 +1728,19 @@ pub fn load_parsed(
         &surface,
     )?;
 
-    // ---- capacitance conductors --------------------------------------
-    let capacitance = match &spec.capacitance {
-        Some(c) => Some(resolve_capacitance(
-            c,
-            &tags.capacitance_terminal,
-            &tags.capacitance_ground,
-            &surface,
-        )?),
-        None => None,
-    };
-
-    // ---- conduction terminals ----------------------------------------
-    let conduction = match &spec.conduction {
-        Some(c) => {
-            let sigma = sigma_si_per_tet(&tagged.tet_physical_tags, &sigma_by_tag);
-            Some(resolve_conduction(
-                c,
-                &tags.conduction_terminal,
-                sigma,
-                &surface,
-            )?)
-        }
-        None => None,
-    };
-
-    // ---- eqs terminals / floating conductors ---------------------------
-    let eqs = match &spec.eqs {
-        Some(e) => {
-            let eps_f_m: Vec<f64> = eps
-                .iter()
-                .map(|x| x.re * geode_core::assembly::electrostatic::EPS_0)
-                .collect();
-            let sigma = sigma_si_per_tet(&tagged.tet_physical_tags, &sigma_by_tag);
-            let regions: Vec<EqsRegionTarget> = spec
-                .materials
-                .iter()
-                .zip(&tags.material)
-                .map(|(m, tag)| {
-                    let tag = *tag;
-                    EqsRegionTarget {
-                        name: m.physical_group.clone(),
-                        tets: tagged
-                            .tet_physical_tags
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(i, t)| (*t == tag).then_some(i))
-                            .collect(),
-                    }
-                })
-                .collect();
-            Some(resolve_eqs(
-                e,
-                &tags.eqs_terminal,
-                &tags.eqs_floating,
-                &tags.eqs_sample,
-                eps_f_m,
-                sigma,
-                regions,
-                &surface,
-            )?)
-        }
-        None => None,
-    };
+    // ---- capacitance / conduction / eqs targets ----------------------
+    let ScalarTargets {
+        capacitance,
+        conduction,
+        eqs,
+    } = resolve_scalar_targets(
+        &spec,
+        &tags.scalar,
+        &tagged.tet_physical_tags,
+        &eps,
+        &sigma_by_tag,
+        &surface,
+    )?;
 
     // ---- thermal / self-heating regions and surfaces -----------------
     let thermal = match &spec.thermal {
@@ -1955,20 +1885,12 @@ fn load_axisymmetric_problem(
     // Resolve every named physical group (dim 2 = material regions,
     // dim 1 = boundary curves) through the scalar traversal the 3-D loader
     // shares, collecting all misses in one error.
-    let ScalarGroupTags {
-        material: material_tags,
-        capacitance_terminal: cap_terminal_tags,
-        capacitance_ground: cap_ground_tags,
-        conduction_terminal: conduction_tags,
-        eqs_terminal: eqs_terminal_tags,
-        eqs_floating: eqs_floating_tags,
-        eqs_sample: eqs_sample_tags,
-    } = resolve_axisymmetric_group_tags(&spec, &tagged_tri)?;
+    let scalar = resolve_axisymmetric_group_tags(&spec, &tagged_tri)?;
 
     // Resolve per-triangle materials (dim-2 physical groups; unlisted default to vacuum).
     let mut eps_by_tag: BTreeMap<i32, c64> = BTreeMap::new();
     let mut sigma_by_tag: BTreeMap<i32, f64> = BTreeMap::new();
-    for (m, &tag) in spec.materials.iter().zip(&material_tags) {
+    for (m, &tag) in spec.materials.iter().zip(&scalar.material) {
         if let Some(s) = m.conductivity_s_m.filter(|&s| s > 0.0) {
             sigma_by_tag.insert(tag, s);
         }
@@ -2051,63 +1973,18 @@ fn load_axisymmetric_problem(
         })
     };
 
-    let capacitance = match &spec.capacitance {
-        Some(c) => Some(resolve_capacitance(
-            c,
-            &cap_terminal_tags,
-            &cap_ground_tags,
-            &boundary,
-        )?),
-        None => None,
-    };
-
-    // ---- eqs terminals / floating conductors ---------------------------
-    let eqs = match &spec.eqs {
-        Some(e) => {
-            let eps_f_m: Vec<f64> = eps
-                .iter()
-                .map(|x| x.re * geode_core::assembly::electrostatic::EPS_0)
-                .collect();
-            let sigma = sigma_si_per_tag(&tagged_tri.tri_physical_tags, &sigma_by_tag);
-            let regions: Vec<EqsRegionTarget> = spec
-                .materials
-                .iter()
-                .zip(&material_tags)
-                .map(|(m, &tag)| EqsRegionTarget {
-                    name: m.physical_group.clone(),
-                    tets: tagged_tri
-                        .tri_physical_tags
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, t)| (*t == tag).then_some(i))
-                        .collect(),
-                })
-                .collect();
-            Some(resolve_eqs(
-                e,
-                &eqs_terminal_tags,
-                &eqs_floating_tags,
-                &eqs_sample_tags,
-                eps_f_m,
-                sigma,
-                regions,
-                &boundary,
-            )?)
-        }
-        None => None,
-    };
-
-    let conduction = match &spec.conduction {
-        Some(c) => {
-            let sigma = tagged_tri
-                .tri_physical_tags
-                .iter()
-                .map(|tag| sigma_by_tag.get(tag).copied().unwrap_or(0.0))
-                .collect();
-            Some(resolve_conduction(c, &conduction_tags, sigma, &boundary)?)
-        }
-        None => None,
-    };
+    let ScalarTargets {
+        capacitance,
+        conduction,
+        eqs,
+    } = resolve_scalar_targets(
+        &spec,
+        &scalar,
+        &tagged_tri.tri_physical_tags,
+        &eps,
+        &sigma_by_tag,
+        &boundary,
+    )?;
 
     let edges = tagged_tri.mesh.edges();
     let resolved_solver = spec.solver;
