@@ -28,7 +28,7 @@ const T0: f64 = 300.0;
 mod cli_support;
 #[path = "support/static_spec.rs"]
 mod static_spec;
-use cli_support::geode;
+use cli_support::{geode, run_report as run};
 
 fn bar_mesh() -> TetMesh {
     let mut mesh = cube_tet_mesh(8, 1.0);
@@ -36,32 +36,6 @@ fn bar_mesh() -> TetMesh {
         *p = [p[0] * LX, p[1] * LY, p[2] * LZ];
     }
     mesh
-}
-
-/// Write the bar mesh; returns its path.
-fn write_bar(dir: &Path, mesh: &TetMesh) -> std::path::PathBuf {
-    let face_at = |x: f64| -> Vec<[u32; 3]> {
-        mesh.boundary_faces()
-            .into_iter()
-            .filter(|f| {
-                f.iter()
-                    .all(|&n| (mesh.nodes[n as usize][0] - x).abs() < 1e-12)
-            })
-            .collect()
-    };
-    let (left, right) = (face_at(0.0), face_at(LX));
-    assert!(!left.is_empty() && !right.is_empty());
-    let text = msh::write_msh_volumes(
-        &mesh.nodes,
-        &[(1, "bar", mesh.tets.as_slice())],
-        &[
-            (11, "left", left.as_slice()),
-            (12, "right", right.as_slice()),
-        ],
-    );
-    let path = dir.join("bar.msh");
-    std::fs::write(&path, text).unwrap();
-    path
 }
 
 fn spec(mesh: &Path, section: &str, body: Value) -> Value {
@@ -79,19 +53,6 @@ fn fixed_ends() -> Value {
     ])
 }
 
-/// Run `geode <cmd>`; the report on success, the error message otherwise.
-fn run(dir: &Path, cmd: &str, name: &str, spec: &Value) -> Result<Value, String> {
-    let path = dir.join(format!("{name}.json"));
-    std::fs::write(&path, serde_json::to_vec_pretty(spec).unwrap()).unwrap();
-    let out = geode(&[cmd, path.to_str().unwrap()]);
-    let v: Value = serde_json::from_slice(&out.stdout).expect("JSON report");
-    if out.status.success() {
-        Ok(v)
-    } else {
-        Err(v["error"]["message"].as_str().unwrap_or("").to_string())
-    }
-}
-
 fn f(v: &Value) -> f64 {
     v.as_f64().expect("number")
 }
@@ -100,7 +61,7 @@ fn f(v: &Value) -> f64 {
 fn heated_bar_matches_parabola_and_energy_balance() {
     let dir = Scratch::new("geode-", "thermal-bar");
     let mesh = bar_mesh();
-    let path = write_bar(&dir, &mesh);
+    let path = msh::write_uniform_bar(&dir, &mesh, LX);
     let (k, q) = (40.0, 4.0e11);
     let s = spec(
         &path,
@@ -136,7 +97,7 @@ fn heated_bar_matches_parabola_and_energy_balance() {
 #[test]
 fn missing_fixed_surface_is_a_structured_input_error() {
     let dir = Scratch::new("geode-", "thermal-missing");
-    let path = write_bar(&dir, &bar_mesh());
+    let path = msh::write_uniform_bar(&dir, &bar_mesh(), LX);
     let s = spec(
         &path,
         "thermal",
@@ -160,7 +121,7 @@ fn missing_fixed_surface_is_a_structured_input_error() {
 #[test]
 fn unlisted_region_and_wrong_subcommand_are_rejected() {
     let dir = Scratch::new("geode-", "thermal-bad");
-    let path = write_bar(&dir, &bar_mesh());
+    let path = msh::write_uniform_bar(&dir, &bar_mesh(), LX);
     let s = spec(
         &path,
         "thermal",
@@ -223,7 +184,7 @@ fn self_heating_spec(path: &Path, volts: f64, picard: Value) -> Value {
 #[test]
 fn self_heating_distinguishes_the_three_outcomes() {
     let dir = Scratch::new("geode-", "self-heating-bar");
-    let path = write_bar(&dir, &bar_mesh());
+    let path = msh::write_uniform_bar(&dir, &bar_mesh(), LX);
 
     // Mild heating: converges, peak above the prescribed end temperature.
     let r = run(

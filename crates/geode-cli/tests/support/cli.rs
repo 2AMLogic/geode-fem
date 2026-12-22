@@ -110,6 +110,18 @@ pub fn write_spec(dir: &Path, name: &str, v: &Value) -> PathBuf {
     path
 }
 
+/// Run a subcommand with a named JSON spec and return its report or error message.
+pub fn run_report(dir: &Path, cmd: &str, name: &str, spec: &Value) -> Result<Value, String> {
+    let path = write_spec(dir, &format!("{name}.json"), spec);
+    let out = geode_spec(&[cmd], &path);
+    let report = json(&out);
+    if out.status.success() {
+        Ok(report)
+    } else {
+        Err(report["error"]["message"].as_str().unwrap_or("").to_owned())
+    }
+}
+
 /// [`write_spec`] with the path returned as a `String`, for direct use as
 /// a CLI argument.
 pub fn write_spec_str(dir: &Path, name: &str, v: &Value) -> String {
