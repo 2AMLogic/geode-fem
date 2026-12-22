@@ -6,6 +6,7 @@
 //! did when each test file carried its own copy.
 #![allow(dead_code)] // each test binary uses a different subset
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -21,12 +22,12 @@ pub fn geode(args: &[&str]) -> Output {
 }
 
 /// [`geode`] with the native `spec` path as the argument right after the
-/// subcommand `args[0]`, before the trailing flags in `args[1..]` (such as
-/// `--outdir`); the path reaches the child as an OS string, never a lossy
-/// `&str`.
-pub fn geode_spec(args: &[&str], spec: &Path) -> Output {
+/// subcommand `args[0]`, before the trailing arguments in `args[1..]`
+/// (such as `--outdir <dir>`); `spec` and every argument reach the child as
+/// OS strings, never a lossy `&str`, so a `Path` may follow `--outdir`.
+pub fn geode_spec<S: AsRef<OsStr>>(args: &[S], spec: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_geode"))
-        .arg(args[0])
+        .arg(&args[0])
         .arg(spec)
         .args(&args[1..])
         .output()

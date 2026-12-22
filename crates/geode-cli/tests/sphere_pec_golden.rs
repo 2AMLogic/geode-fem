@@ -37,12 +37,15 @@
 //!    cargo test -p geode-cli --release --test sphere_pec_golden -- --ignored
 //!    ```
 
+#[path = "support/cli.rs"]
+mod cli_support;
 #[path = "support/scratch.rs"]
 mod scratch_support;
 
+use cli_support::{geode_spec, ok};
 use scratch_support::Scratch;
+use std::ffi::OsStr;
 use std::path::PathBuf;
-use std::process::Command;
 
 use geode_core::analytic::mie::merged_roots;
 use geode_core::constants::C_M_PER_S;
@@ -60,20 +63,11 @@ fn fixture() -> PathBuf {
 }
 
 fn run_eigen(outdir: Option<&std::path::Path>) -> serde_json::Value {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_geode"));
-    cmd.arg("eigen").arg(fixture());
+    let mut args = vec![OsStr::new("eigen")];
     if let Some(dir) = outdir {
-        cmd.arg("--outdir").arg(dir);
+        args.extend([OsStr::new("--outdir"), dir.as_os_str()]);
     }
-    let out = cmd.output().expect("spawn geode");
-    assert!(
-        out.status.success(),
-        "geode eigen failed ({}):\nstderr: {}\nstdout: {}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr),
-        String::from_utf8_lossy(&out.stdout)
-    );
-    serde_json::from_slice(&out.stdout).expect("report is JSON")
+    ok(&geode_spec(&args, &fixture()), "geode eigen")
 }
 
 /// `(λ, k₀)` of every reported mode.
