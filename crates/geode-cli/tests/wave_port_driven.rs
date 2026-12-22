@@ -1265,6 +1265,328 @@ fn mixed_specs_need_reference_ohm_for_touchstone_and_accept_adaptive() {
 }
 
 // ---------------------------------------------------------------------
+// Conducting fills (issue #2024)
+// ---------------------------------------------------------------------
+
+/// Conductivity (S/m) of the conducting-fill specs: `σ_nat = σ·η₀·L ≈
+/// 0.377`, i.e. `Im ε_eff = −σ_nat/k₀ ≈ −0.19` at k₀ = 2.
+const SIGMA_FILL_S_M: f64 = 0.1;
+
+/// The bar of issue #2024: a fill given as `conductivity_s_m` and as its
+/// equivalent complex `eps_r` agree in `β` and `S` to this (absolute;
+/// `|S| ≤ 1` and `β ~ k₀`).
+const SIGMA_EQUIV_TOL: f64 = 1e-8;
+
+/// The complex `eps_r` that `sigma` (S/m) is equivalent to at `k0`: the
+/// volume's own `ε_r − jσ_nat/k₀` with `σ_nat = σ·η₀·L_unit`.
+fn eps_r_of_sigma(sigma_s_m: f64, k0: f64) -> serde_json::Value {
+    let im = -(sigma_s_m * geode_core::constants::ETA_0_OHM * LENGTH_UNIT_M) / k0;
+    serde_json::json!([1.0, im])
+}
+
+/// The two-wave-port spec on the committed fixture (the issue's case:
+/// `length_unit_m = 0.01`, PEC `walls`, one mode per port) with
+/// `materials`, `edit`ed.
+fn conducting_spec(
+    name: &str,
+    k0s: &[f64],
+    materials: serde_json::Value,
+    edit: impl FnOnce(&mut serde_json::Value),
+) -> ScratchFile {
+    let dir = scratch(name);
+    let mut v = serde_json::json!({
+        "schema_version": 1,
+        "mesh": { "path": committed_waveguide_mesh().display().to_string(),
+                  "length_unit_m": LENGTH_UNIT_M },
+        "boundary_conditions": { "pec": ["walls"] },
+        "materials": materials,
+        "wave_ports": [
+            { "physical_group": "port_in" },
+            { "physical_group": "port_out" }
+        ],
+        "frequencies": { "unit": "k0", "values": k0s }
+    });
+    edit(&mut v);
+    ScratchFile::write_in(dir, "spec.json", serde_json::to_string_pretty(&v).unwrap())
+}
+
+fn sigma_material(sigma_s_m: f64) -> serde_json::Value {
+    serde_json::json!([{ "physical_group": "guide", "eps_r": [1.0, 0.0], "conductivity_s_m": sigma_s_m }])
+}
+
+/// The filled TE₁₀ `β = √(k₀²ε − k_c²)` on the solver's outgoing branch.
+fn beta_in(k0: f64, eps: faer::c64, k_c: f64) -> faer::c64 {
+    geode_core::analytic::waveguide::beta_outgoing_filled(k0, eps, 1.0, 1.0, k_c)
+}
+
+/// Asserts, row by row, that the σ run's `β` is the filled `β` of the
+/// complex `eps_r` equivalent at that row's own `k₀`, and that its `β` and
+/// S match the complex-ε runs' (one per frequency) within
+/// [`SIGMA_EQUIV_TOL`]; prints the worst differences.
+fn assert_same_as_complex_eps(
+    sigma_run: &serde_json::Value,
+    complex_runs: &[&serde_json::Value],
+    what: &str,
+) {
+    let k_c = f64_at(&sigma_run["wave_ports"][0]["modes"][0]["k_c"]);
+    let rows = sigma_run["results"].as_array().unwrap();
+    assert_eq!(
+        rows.len(),
+        complex_runs.len(),
+        "{what}: one complex-ε run per frequency"
+    );
+    let (mut worst_beta, mut worst_s) = (0.0_f64, 0.0_f64);
+    for (r, cx) in rows.iter().zip(complex_runs) {
+        let k0 = f64_at(&r["k0"]);
+        let e = eps_r_of_sigma(SIGMA_FILL_S_M, k0);
+        let eps = faer::c64::new(f64_at(&e[0]), f64_at(&e[1]));
+        assert_eq!(
+            f64_at(&cx["results"][0]["k0"]),
+            k0,
+            "{what}: frequencies match"
+        );
+        let got = faer::c64::new(
+            f64_at(&r["wave_channels"][0]["beta"][0]),
+            f64_at(&r["wave_channels"][0]["beta"][1]),
+        );
+        assert!(
+            (got - beta_in(k0, eps, k_c)).norm() < 1e-12,
+            "{what}: k0 = {k0}: β {got} vs the filled β"
+        );
+        let (s, _) = s_matrix(r);
+        let (sc, _) = s_matrix(&cx["results"][0]);
+        let beta_cx = faer::c64::new(
+            f64_at(&cx["results"][0]["wave_channels"][0]["beta"][0]),
+            f64_at(&cx["results"][0]["wave_channels"][0]["beta"][1]),
+        );
+        worst_beta = worst_beta.max((got - beta_cx).norm());
+        for (a, b) in s.iter().zip(&sc) {
+            worst_s = worst_s.max((a - b).norm());
+        }
+    }
+    eprintln!("{what}: σ vs complex ε → max |Δβ| = {worst_beta:.2e}, max |ΔS| = {worst_s:.2e}");
+    assert!(
+        worst_beta < SIGMA_EQUIV_TOL,
+        "{what}: |Δβ| = {worst_beta:.2e}"
+    );
+    assert!(worst_s < SIGMA_EQUIV_TOL, "{what}: |ΔS| = {worst_s:.2e}");
+}
+
+#[test]
+fn conducting_fill_matches_the_equivalent_complex_eps() {
+    // (a) The issue's reproduction: k₀ = 2 (the complex-ε row's
+    // β = 1.276813 − 0.295055j) and a second frequency, each against the
+    // complex `eps_r` of its own k₀. Before the fix the port returned the
+    // vacuum β = 1.242253 at k₀ = 2 (|S11| 0.17 against 0.0042).
+    let k0s = [2.0, 2.5];
+    let sigma_run = json(&geode(&[
+        "driven",
+        conducting_spec(
+            "conducting-sigma",
+            &k0s,
+            sigma_material(SIGMA_FILL_S_M),
+            |_| {},
+        )
+        .to_str()
+        .unwrap(),
+    ]));
+    let complex_runs: Vec<serde_json::Value> = k0s
+        .iter()
+        .map(|&k0| {
+            let materials = serde_json::json!([{ "physical_group": "guide", "eps_r": eps_r_of_sigma(SIGMA_FILL_S_M, k0) }]);
+            json(&geode(&[
+                "driven",
+                conducting_spec(&format!("conducting-eps-{k0}"), &[k0], materials, |_| {})
+                    .to_str()
+                    .unwrap(),
+            ]))
+        })
+        .collect();
+    let refs: Vec<&serde_json::Value> = complex_runs.iter().collect();
+    assert_same_as_complex_eps(&sigma_run, &refs, "dense");
+    let beta = &sigma_run["results"][0]["wave_channels"][0]["beta"];
+    assert!(
+        (f64_at(&beta[0]) - 1.276813).abs() < 1e-5 && (f64_at(&beta[1]) + 0.295055).abs() < 1e-5,
+        "β at k₀ = 2: {beta:?}"
+    );
+    // A conducting port is a lossy one: its rows carry the measured σ_max.
+    for r in sigma_run["results"].as_array().unwrap() {
+        assert!(r["sigma_max"].is_number(), "{r}");
+        assert_eq!(r["wave_channels"][0]["propagating"], true);
+    }
+    // `check` echoes the fill as the material it is written as.
+    let c = json(&geode(&[
+        "check",
+        conducting_spec(
+            "conducting-check",
+            &k0s,
+            sigma_material(SIGMA_FILL_S_M),
+            |_| {},
+        )
+        .to_str()
+        .unwrap(),
+    ]));
+    let medium = &c["wave_ports"][1]["medium"];
+    assert_eq!(medium["physical_groups"], serde_json::json!(["guide"]));
+    assert_eq!(medium["eps_r_t"], serde_json::json!([1.0, 0.0]));
+
+    // (b) `sweep.adaptive`: the port fill is `ε_t − jσ/ω` at every row's
+    // own frequency, not the first one's, and the reduced rows are the
+    // dense rows.
+    let grid = [2.0, 2.1, 2.2, 2.3, 2.4, 2.5];
+    let dense = json(&geode(&[
+        "driven",
+        conducting_spec(
+            "conducting-dense",
+            &grid,
+            sigma_material(SIGMA_FILL_S_M),
+            |_| {},
+        )
+        .to_str()
+        .unwrap(),
+    ]));
+    let adaptive = json(&geode(&[
+        "driven",
+        conducting_spec(
+            "conducting-adaptive",
+            &grid,
+            sigma_material(SIGMA_FILL_S_M),
+            |v| {
+                v["sweep"] = serde_json::json!({ "adaptive": {} });
+            },
+        )
+        .to_str()
+        .unwrap(),
+    ]));
+    let stats = &adaptive["solver"]["adaptive"];
+    assert!(
+        stats["n_interpolated"].as_u64().unwrap() > 0,
+        "rows went through the ROM: {stats}"
+    );
+    let k_c = f64_at(&adaptive["wave_ports"][0]["modes"][0]["k_c"]);
+    let (mut worst_beta, mut worst_s) = (0.0_f64, 0.0_f64);
+    for (ra, rd) in adaptive["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(dense["results"].as_array().unwrap())
+    {
+        let k0 = f64_at(&ra["k0"]);
+        let e = eps_r_of_sigma(SIGMA_FILL_S_M, k0);
+        let eps = faer::c64::new(f64_at(&e[0]), f64_at(&e[1]));
+        let b = &ra["wave_channels"][0]["beta"];
+        let got = faer::c64::new(f64_at(&b[0]), f64_at(&b[1]));
+        assert!(
+            (got - beta_in(k0, eps, k_c)).norm() < 1e-12,
+            "adaptive k0 = {k0}: β {got}"
+        );
+        worst_beta = worst_beta.max((got - beta_in(k0, eps, k_c)).norm());
+        assert!(ra["residual_rel"].as_f64().unwrap() <= 1e-6);
+        let (sa, _) = s_matrix(ra);
+        let (sd, _) = s_matrix(rd);
+        for (a, d) in sa.iter().zip(&sd) {
+            worst_s = worst_s.max((a - d).norm());
+        }
+    }
+    eprintln!("adaptive vs dense: max |Δβ| = {worst_beta:.2e}, max |ΔS| = {worst_s:.2e}");
+    assert!(
+        worst_s <= 1e-6,
+        "adaptive rows are the dense rows: |ΔS| = {worst_s:.2e}"
+    );
+}
+
+#[test]
+fn a_port_face_whose_tets_differ_only_in_sigma_takes_the_hybrid_path() {
+    // `left` conducts, `right` does not: the same ε on every tet, so the
+    // face used to read as one fill and took a single tet's material.
+    let k0 = 2.0;
+    let conducting = serde_json::json!({ "physical_group": "left", "eps_r": [1.0, 0.0], "conductivity_s_m": SIGMA_FILL_S_M });
+    let split = |name: &str, materials: serde_json::Value| {
+        split_spec(name, |v| {
+            v["materials"] = materials;
+            v["frequencies"] = serde_json::json!({ "unit": "k0", "values": [k0] });
+        })
+    };
+    let check = |name: &str, materials: serde_json::Value| {
+        json(&geode(&["check", split(name, materials).to_str().unwrap()]))
+    };
+    let plain = serde_json::json!({ "physical_group": "right", "eps_r": [1.0, 0.0] });
+    for (name, materials, port) in [
+        ("sigma-split", serde_json::json!([conducting, plain]), 0),
+        (
+            "sigma-split-swapped",
+            serde_json::json!([{ "physical_group": "left", "eps_r": [1.0, 0.0] },
+                   { "physical_group": "right", "eps_r": [1.0, 0.0], "conductivity_s_m": SIGMA_FILL_S_M }]),
+            1,
+        ),
+    ] {
+        let c = check(name, materials);
+        let wp = &c["wave_ports"][port];
+        assert_eq!(wp["route"], "hybrid");
+        assert_eq!(wp["hybrid"]["reason"], "inhomogeneous");
+        assert_eq!(wp["hybrid"]["lossy"], true);
+        assert!(wp["medium"].is_null(), "no single medium: {}", wp["medium"]);
+    }
+
+    // The hybrid face sees each tet's own `ε − jσ/ω`: the same β and S as
+    // the complex-ε description of the split guide.
+    let sigma_run = json(&geode(&[
+        "driven",
+        split("sigma-split-driven", serde_json::json!([conducting, plain]))
+            .to_str()
+            .unwrap(),
+    ]));
+    let complex_run = json(&geode(&[
+        "driven",
+        split_spec("eps-split-driven", |v| {
+            v["materials"] = serde_json::json!([
+                { "physical_group": "left", "eps_r": eps_r_of_sigma(SIGMA_FILL_S_M, k0) },
+                { "physical_group": "right", "eps_r": [1.0, 0.0] }
+            ]);
+            v["frequencies"] = serde_json::json!({ "unit": "k0", "values": [k0] });
+        })
+        .to_str()
+        .unwrap(),
+    ]));
+    let r = &sigma_run["results"][0];
+    assert!(
+        r["sigma_max"].is_number(),
+        "a conducting hybrid face is lossy: {r}"
+    );
+    let row_err = |a: &serde_json::Value, b: &serde_json::Value| -> f64 {
+        let c = |v: &serde_json::Value| faer::c64::new(f64_at(&v[0]), f64_at(&v[1]));
+        let (sa, _) = s_matrix(a);
+        let (sb, _) = s_matrix(b);
+        sa.iter()
+            .zip(&sb)
+            .map(|(x, y)| (x - y).norm())
+            .chain(std::iter::once(
+                (c(&a["wave_channels"][0]["beta"]) - c(&b["wave_channels"][0]["beta"])).norm(),
+            ))
+            .fold(0.0, f64::max)
+    };
+    let err = row_err(r, &complex_run["results"][0]);
+    eprintln!("σ-split hybrid vs complex-ε hybrid: max |Δ| = {err:.2e}");
+    assert!(err < SIGMA_EQUIV_TOL, "hybrid σ vs complex ε: {err:.2e}");
+
+    // ... while the same σ on both groups is one fill by value.
+    let c = check(
+        "sigma-same",
+        serde_json::json!([
+            { "physical_group": "left", "eps_r": [1.0, 0.0], "conductivity_s_m": SIGMA_FILL_S_M },
+            { "physical_group": "right", "eps_r": [1.0, 0.0], "conductivity_s_m": SIGMA_FILL_S_M }
+        ]),
+    );
+    let wp = &c["wave_ports"][0];
+    assert_eq!(wp["route"], "geometric");
+    assert_eq!(
+        wp["medium"]["physical_groups"],
+        serde_json::json!(["left", "right"])
+    );
+    assert_eq!(wp["medium"]["eps_r_t"], serde_json::json!([1.0, 0.0]));
+}
+
+// ---------------------------------------------------------------------
 // Vacuum parity with the pre-#777 solver (issue #777)
 // ---------------------------------------------------------------------
 

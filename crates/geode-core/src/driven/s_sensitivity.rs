@@ -85,7 +85,9 @@
 //!   `α_qp` (the power weights). Each has a mutation tripwire in the tests.
 //!   The derivative is taken on the outgoing branch; for a lossless
 //!   propagating fill the `ε″` derivative is the one-sided (passive,
-//!   `ε″ ≥ 0`) one, since `ε″ < 0` flips the branch.
+//!   `ε″ ≥ 0`) one, since `ε″ < 0` flips the branch. A conducting fill
+//!   (issue #2024) has `ε_t(ω) = ε_t − jσ/ω`, so its region's `σ` column
+//!   adds `∂y/∂σ = (−j/ω)·k₀²/(2β)`.
 //! * **Shape** ([`ShapeDesign`]): node-motion velocity columns `∂X/∂θ_i`
 //!   (e.g. [`crate::shape::FreeformBoundaryMorph`], or rigid translations of
 //!   **named** surface groups with named pinned groups,
@@ -991,8 +993,9 @@ pub struct SDesign {
     /// Per wave port (index into [`SNetwork::wave`]): the material region
     /// whose `ε` fills its guide, if any. A bound port's
     /// [`crate::driven::ports::PortMedium::eps_t`] must equal that region's
-    /// `ε` (it follows the region, as the CLI's port medium does, #777).
-    /// Shorter than `wave` means unbound for the rest.
+    /// `ε` and its `sigma` the region's `σ` of [`SNetwork::sigma_tet`] on
+    /// the face tets (it follows the region, as the CLI's port medium
+    /// does, #777 / #2024). Shorter than `wave` means unbound for the rest.
     ///
     /// For a bound, lossless (`ε″ = 0`) propagating port the `ε″` derivative
     /// is the one-sided passive-side derivative (see
@@ -2243,6 +2246,17 @@ impl<'n> Prepared<'n> {
                                         m.names[r], port.medium.eps_t, eps[t]
                                     )));
                                 }
+                                let sigma = net
+                                    .sigma_tet
+                                    .map_or(0.0, |s| s.get(t).copied().unwrap_or(0.0));
+                                if sigma != port.medium.sigma {
+                                    return Err(SSensitivityError::InvalidDesign(format!(
+                                        "wave port {p} is bound to region `{}`, but its medium \
+                                         σ = {} differs from face tet {t}'s σ = {} — the port \
+                                         medium must follow the region",
+                                        m.names[r], port.medium.sigma, sigma
+                                    )));
+                                }
                             }
                         }
                         (Some(_), None) => {
@@ -2641,7 +2655,8 @@ impl<'n> Prepared<'n> {
         }
         // ∂y_c/∂θ: a filled port bound to region R, ∂y/∂ε_t = k₀²/(2β)
         // (y = β/μ_t, β² = k₀²ε_tμ_t − (μ_t/μ_n)k_c², μ_t = μ_n = 1 here),
-        // ∂ε_t/∂ε′ = 1, ∂ε_t/∂ε″ = −j.
+        // ∂ε_t/∂ε′ = 1, ∂ε_t/∂ε″ = −j and — a conducting fill, whose
+        // ε_t(ω) = ε_t − jσ/ω — ∂ε_t/∂σ = −j/ω.
         let drop_mode_y = self.opts.fault == Some(SensitivityFault::DropModeAdmittance);
         let dy: Vec<Vec<c64>> = chans
             .iter()
@@ -2664,6 +2679,9 @@ impl<'n> Prepared<'n> {
                             }
                             (Some(r), SParam::EpsDoublePrime { region }) if r == region => {
                                 c64::new(omega * omega, 0.0) / (ch.beta * 2.0) * c64::new(0.0, -1.0)
+                            }
+                            (Some(r), SParam::Sigma { region }) if r == region => {
+                                c64::new(0.0, -omega) / (ch.beta * 2.0)
                             }
                             (Some(r), SParam::EpsDirection { column })
                                 if r == self.directions[column].region =>

@@ -1349,12 +1349,17 @@ pub(crate) fn normalization(beta: c64) -> &'static str {
 }
 
 /// Whether some wave port is lossy at `hz` (issue #807): a geometric
-/// port's fill has `Im ε_t ≠ 0` there, or a hybrid port's face is lossy /
-/// dispersive. Its rows then report the measured `σ_max(S)`.
+/// port's fill has `Im ε_t ≠ 0` there or conducts (`σ > 0`: its `ε_t −
+/// jσ/ω` is lossy at every frequency, issue #2024), or a hybrid port's
+/// face is lossy / dispersive. Its rows then report the measured
+/// `σ_max(S)`.
 fn lossy_wave_ports(p: &Problem, hz: f64) -> bool {
     p.wave_ports.iter().any(|w| match &w.hybrid {
         Some(h) => h.lossy,
-        None => p.port_medium_at(w, hz).eps_t.im != 0.0,
+        None => {
+            let m = p.port_medium_at(w, hz);
+            m.eps_t.im != 0.0 || m.sigma != 0.0
+        }
     })
 }
 

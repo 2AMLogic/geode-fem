@@ -853,6 +853,7 @@ mod wave {
             eps_t: c64::new(eps_t, 0.0),
             mu_t,
             mu_n,
+            sigma: 0.0,
         };
         let wave = [
             wave_port(&g.mesh, &g.port1_faces, 0.0, 1).with_medium(medium),
