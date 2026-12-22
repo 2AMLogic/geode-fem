@@ -4,7 +4,7 @@ Backlog snapshot generated from the current GitHub label state by the Loom Guide
 Everything between the markers below is regenerated; do not edit it by hand.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T00:01:43Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T04:29:24Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -46,10 +46,6 @@ Issues currently being built (`loom:building`).
 - **#1259**: [#841 P2a] Material physics gradients — tan δ, dispersive-model (DS/Debye/Drude) and anisotropic ε/μ parameters
 - **#1299**: mshio: error Display dumps unbounded hex of remaining input
 - **#2006**: Design A driver: MMA loop at p=2 from a recorded design, with a per-iteration checkpoint
-- **#2007**: CLI: run wave_ports specs at element_order = 2 (#836 Phase 5a, unblocked by Phase 3b)
-- **#2019**: Share dielectric material construction across geode mesh starter specs
-- **#2020**: Share scalar target construction across both CLI mesh geometries
-- **#2024**: Geometric wave ports ignore conductivity in the order-1 port medium
 
 ## PRs Awaiting Review
 
@@ -57,9 +53,6 @@ PRs waiting on Judge (`loom:review-requested`).
 
 - **#1313**: fix: cap hex dump in mshio parse error Display *(held)*
 - **#1648**: docs: cover every feature merged since v0.9.0 in CHANGELOG [Unreleased] *(held)*
-- **#2016**: feat: restartable MMA Design A driver at p=2 with journaled solves
-- **#2022**: feat: add diagonal permeability columns to the S-matrix sensitivity
-- **#2023**: refactor: share scalar target construction between the CLI mesh loaders
 
 ## Approved (Awaiting Merge)
 
@@ -67,7 +60,6 @@ PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-me
 
 - **#1996**: Bump Repo Skills 0.29.20 -> 0.29.29 *(held: champion merge-risk hold)*
 - **#2000**: build(deps): bump jsonschema from 0.63.2 to 0.64.1 *(held: champion critical-file hold)*
-- **#2021**: refactor: share dielectric materials across mesh starter specs — closes #2019
 
 ## Proposed
 
@@ -86,11 +78,11 @@ Issues carrying `loom:curated`.
 - **#1626**: Bring CHANGELOG [Unreleased] up to date with features merged since v0.9.0 *(curated)*
 - **#1929**: capability: Palace at the vendored pin on a fleet host, blocks the #1581 cross-check *(curated)* *(held)*
 - **#2006**: Design A driver: MMA loop at p=2 from a recorded design, with a per-iteration checkpoint *(curated)*
-- **#2024**: Geometric wave ports ignore conductivity in the order-1 port medium *(curated)*
 
 ## Proposed (Architect / Hermit)
 
-_None._
+- **#2030**: Reuse shared CLI helpers in the sphere and UPML eigen tests *(hermit)*
+- **#2031**: Consolidate IHP inductor driver test fixtures in the Python suite *(hermit)*
 
 ## Epics
 
@@ -108,11 +100,11 @@ _None._
 | Very important | 1 |
 | Important | 4 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 7 |
+| In Progress (`loom:building`) | 3 |
 | Held, no other bucket | 9 |
-| PRs awaiting review | 5 |
-| Approved PRs awaiting merge | 3 |
-| Curated | 14 |
-| Architect / Hermit proposals | 0 |
+| PRs awaiting review | 2 |
+| Approved PRs awaiting merge | 2 |
+| Curated | 13 |
+| Architect / Hermit proposals | 2 |
 | Active epics | 5 |
 <!-- guide:plan-body:end -->
