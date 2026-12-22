@@ -77,6 +77,17 @@
 //!   slot of a [`DrivenMaterials::DiagTensor`] material. The forward may be
 //!   `Scalar` (the isotropic point) or `DiagTensor`; shape columns on a
 //!   `DiagTensor` volume use the tensor Dual kernel (`ν = I`).
+//! * **Diagonal permeability** ([`MuDirection`], Phase 2a): `μ_xx`, `μ_yy`,
+//!   `μ_zz` of a region are separate columns of the curl-curl weight. With
+//!   `ν = μ⁻¹` per component, `∂ν_aa/∂μ_aa = −1/μ_aa² = −ν_aa²`, so
+//!   `∂A_base/∂μ_aa = −ν_aa²·K_R^{aa}` with `K_R^{aa}` the region's
+//!   single-component curl weight — the same `λᵀ(∂A)x` contraction, with
+//!   no ω factor and zero extra solves. The forward carries `ν` as an
+//!   **unstretched diagonal** [`DrivenMaterials::MatchedUpml`] material (a
+//!   real diagonal `nu_tensor`; `ν = I` on a `Scalar` / `DiagTensor` forward
+//!   is the `μ = 1` point), and the derivative is taken at the forward's own
+//!   `ν`. Shape columns on such a volume use the tensor Dual kernel at the
+//!   tet's own `ν`.
 //! * **Filled port** ([`SDesign::port_fill`]): a geometric wave port whose
 //!   [`crate::driven::ports::PortMedium`] follows a design region. With
 //!   `β² = k₀²ε_tμ_t − (μ_t/μ_n)k_c²` and `y = β/μ_t`,
@@ -189,12 +200,16 @@
 //!   and a `port_fill` binding on a hybrid port are
 //!   [`SSensitivityError::InvalidDesign`] (Phase 3b, issue #872; every other
 //!   touched hybrid face is differentiated);
-//! * [`DrivenMaterials::MatchedUpml`] volumes (and `μ_xx/yy/zz` columns, which
-//!   need its curl-weight tensor), a [`DrivenMaterials::DiagTensor`] volume
-//!   with a port fill bound to a region, a diagonal-component
-//!   [`EpsDirection::axis`] on a region that fills a port, and anisotropic
-//!   (`μ ≠ 1`) fills of a bound port (Phase 2a; a `DiagTensor` volume with
-//!   `ε_xx/yy/zz` columns and shape columns is differentiated since #1259);
+//! * a [`DrivenMaterials::MatchedUpml`] volume that is **stretched** (a
+//!   complex `ν`, the actual UPML) or off-diagonal, a [`DrivenMaterials::DiagTensor`]
+//!   or unstretched `MatchedUpml` volume with a port fill bound to a region,
+//!   a diagonal-component [`EpsDirection::axis`] or [`MuDirection`] on a
+//!   region that fills a geometric port, and anisotropic (`μ ≠ 1`) fills of a
+//!   bound port (a `DiagTensor` volume, and an unstretched diagonal
+//!   `MatchedUpml` volume with
+//!   `ε_xx/yy/zz`, `μ_xx/yy/zz` and shape columns, is differentiated since
+//!   #1259); a [`MuDirection`] on a region a hybrid port face reads (the 2-D
+//!   pencil takes `μ = 1`);
 //!   `∂/∂σ` is Phase 2a (σ is allowed in the forward);
 //!   a dispersive (per-ω `ε(ω)`) volume is not an input here (the network
 //!   takes one fixed scalar `ε`): Phase 2a;
@@ -241,6 +256,12 @@ const PHASE_2A: &str =
 const PHASE_2A_HYBRID_FACE: &str = "Epic #841 Phase 2a follow-on: per-ω complex material \
                                     directions on a touched hybrid port face (the 2-D pencil \
                                     takes constant ε directions today)";
+const PHASE_2A_HYBRID_FACE_MU: &str = "Epic #841 Phase 2a follow-on: a permeability component on a \
+                                       touched hybrid port face (the 2-D pencil takes μ = 1 \
+                                       today)";
+const STRETCHED_TENSOR: &str = "an Epic #841 follow-on: material gradients through a stretched UPML \
+                                (a complex ν) or an off-diagonal tensor; Phase 2a differentiates \
+                                the unstretched diagonal material only";
 const PHASE_3B_GEOMETRIC: &str = "Epic #841 Phase 3b moves hybrid port faces only: a geometric \
                                   wave port's modes are fixed user-supplied edge profiles";
 const PHASE_3B_PAIR: &str = "Epic #841 Phase 3b differentiates simple face modes only: a \
@@ -349,6 +370,44 @@ pub struct MaterialDesign {
     /// carry a per-tet `σ` ([`SNetwork::sigma_tet`]) for it to matter.
     pub sigma: bool,
     directions: Vec<EpsDirection>,
+    mu_directions: Vec<MuDirection>,
+}
+
+/// A material parameter given by one **diagonal permeability component**
+/// `μ_aa` of a design region (Epic #841 Phase 2a, issue #1259): `μ_xx`,
+/// `μ_yy` and `μ_zz` are separate parameters, each with
+/// `∂A_base/∂μ_aa = (∂ν_aa/∂μ_aa)·K_R^{aa} = −ν_aa²·K_R^{aa}` (`ν = μ⁻¹`,
+/// `K_R^{aa}` the region's single-component curl weight), so the column
+/// costs zero extra solves like the `ε` ones.
+///
+/// The derivative is taken at the forward's own `ν`: an unstretched
+/// diagonal [`DrivenMaterials::MatchedUpml`] material carries it (a real
+/// diagonal `nu_tensor`), and a [`DrivenMaterials::Scalar`] or
+/// [`DrivenMaterials::DiagTensor`] forward is the `μ = 1` point.
+#[derive(Debug, Clone)]
+pub struct MuDirection {
+    /// The region the parameter acts on.
+    pub region: usize,
+    /// Display name.
+    pub name: String,
+    axis: usize,
+}
+
+impl MuDirection {
+    /// The permeability component `axis` (0, 1, 2 for x, y, z) of `region`
+    /// as a parameter.
+    pub fn new(region: usize, name: impl Into<String>, axis: usize) -> Self {
+        Self {
+            region,
+            name: name.into(),
+            axis,
+        }
+    }
+
+    /// The diagonal component (0, 1, 2 for x, y, z).
+    pub fn axis(&self) -> usize {
+        self.axis
+    }
 }
 
 /// A material parameter given by its **complex permittivity direction**
@@ -482,6 +541,7 @@ impl MaterialDesign {
             eps_dprime: true,
             sigma: false,
             directions: Vec::new(),
+            mu_directions: Vec::new(),
         })
     }
 
@@ -569,8 +629,47 @@ impl MaterialDesign {
         &self.directions
     }
 
+    /// This design with permeability-component parameters ([`MuDirection`],
+    /// `μ_xx` / `μ_yy` / `μ_zz` of a region; appended after the
+    /// [`EpsDirection`] columns, in order).
+    ///
+    /// # Errors
+    ///
+    /// [`SSensitivityError::InvalidDesign`] if a direction names a region
+    /// that does not exist or a component other than 0, 1 or 2.
+    pub fn with_mu_directions(
+        mut self,
+        directions: Vec<MuDirection>,
+    ) -> Result<Self, SSensitivityError> {
+        if let Some(d) = directions.iter().find(|d| d.region >= self.names.len()) {
+            return Err(SSensitivityError::InvalidDesign(format!(
+                "material parameter `{}` names region {}, but the design has {}",
+                d.name,
+                d.region,
+                self.names.len()
+            )));
+        }
+        if let Some(d) = directions.iter().find(|d| d.axis > 2) {
+            return Err(SSensitivityError::InvalidDesign(format!(
+                "material parameter `{}` names diagonal component {}; expected 0, 1 or 2",
+                d.name, d.axis
+            )));
+        }
+        self.mu_directions = directions;
+        Ok(self)
+    }
+
+    /// The permeability-component parameters.
+    pub fn mu_directions(&self) -> &[MuDirection] {
+        &self.mu_directions
+    }
+
     fn has_params(&self) -> bool {
-        self.eps_prime || self.eps_dprime || self.sigma || !self.directions.is_empty()
+        self.eps_prime
+            || self.eps_dprime
+            || self.sigma
+            || !self.directions.is_empty()
+            || !self.mu_directions.is_empty()
     }
 
     /// Number of regions.
@@ -996,6 +1095,8 @@ pub struct SDesign {
     /// `ε` and its `sigma` the region's `σ` of [`SNetwork::sigma_tet`] on
     /// the face tets (it follows the region, as the CLI's port medium
     /// does, #777 / #2024). Shorter than `wave` means unbound for the rest.
+    /// Permeability directions on a bound region are unsupported even at
+    /// `μ = 1`.
     ///
     /// For a bound, lossless (`ε″ = 0`) propagating port the `ε″` derivative
     /// is the one-sided passive-side derivative (see
@@ -1014,7 +1115,8 @@ pub struct SDesign {
 
 /// One design parameter, in the flat order of the gradient tables: every
 /// region's `ε′` (if selected), then every region's `ε″` (if selected),
-/// then the shape columns.
+/// then every region's `σ`, then the [`EpsDirection`] columns, the
+/// [`MuDirection`] columns, the shape columns and the wall parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SParam {
     /// `ε′` of material region `region`.
@@ -1050,6 +1152,13 @@ pub enum SParam {
     /// `ε′`/`ε″` columns.
     EpsDirection {
         /// Index into [`MaterialDesign::directions`].
+        column: usize,
+    },
+    /// Permeability component `column` ([`MaterialDesign::mu_directions`]):
+    /// `μ_aa` of its region, `∂A_base = −ν_aa² K_R^{aa}` (Epic #841 Phase
+    /// 2a). Ordered after the [`SParam::EpsDirection`] columns.
+    MuDirection {
+        /// Index into [`MaterialDesign::mu_directions`].
         column: usize,
     },
     /// Shape column `column`.
@@ -1091,7 +1200,9 @@ pub struct SNetwork<'a> {
     pub space: &'a HcurlSpace,
     /// The volume mesh.
     pub mesh: &'a TetMesh,
-    /// Volume materials ([`DrivenMaterials::Scalar`] only).
+    /// Volume materials: [`DrivenMaterials::Scalar`],
+    /// [`DrivenMaterials::DiagTensor`], or an unstretched diagonal
+    /// [`DrivenMaterials::MatchedUpml`] (module docs: the fences).
     pub materials: DrivenMaterials<'a>,
     /// Optional per-tet conductivity (allowed; not a parameter).
     pub sigma_tet: Option<&'a [f64]>,
@@ -1135,6 +1246,9 @@ pub enum SensitivityFault {
     FlipSigmaSign,
     /// Volumetric conductivity: drop the `j` of `∂A/∂σ = jωM` (use `ωM`).
     DropSigmaJ,
+    /// Permeability component (issue #1259): flip the sign of
+    /// `∂A/∂μ_aa = −ν_aa² K^{aa}` (use `+ν_aa² K^{aa}`, i.e. `∂ν/∂μ = +1/μ²`).
+    FlipMuSign,
     /// Drop the moving-impedance-wall term `c_Γ ∂S_Γ/∂X` of the shape columns
     /// (Epic #841 Phase 2b, issue #1328).
     DropMovingWall,
@@ -1534,8 +1648,9 @@ struct HybAt<'s> {
     d_beta_sq: Vec<c64>,
 }
 
-/// One region's indicator mass on the operator's interior pattern.
-struct RegionMass {
+/// One region's indicator operator on the operator's interior pattern: its
+/// mass, a single-component mass, or a single-component curl weight.
+struct RegionOp {
     rows: Vec<usize>,
     cols: Vec<usize>,
     vals: Vec<c64>,
@@ -1551,14 +1666,22 @@ struct Prepared<'n> {
     port_mode_counts: Vec<usize>,
     params: Vec<SParam>,
     eps: Vec<c64>,
-    /// Per-tet diagonal ε of a [`DrivenMaterials::DiagTensor`] forward
-    /// (`eps` is then empty and every scalar-ε use is fenced).
+    /// Per-tet diagonal ε of a tensor forward ([`DrivenMaterials::DiagTensor`]
+    /// or [`DrivenMaterials::MatchedUpml`]; `eps` is then empty and every
+    /// scalar-ε use is fenced).
     eps_diag: Option<Vec<[c64; 3]>>,
-    region_masses: Vec<RegionMass>,
+    /// Per-tet diagonal `ν = μ⁻¹` of an unstretched diagonal
+    /// [`DrivenMaterials::MatchedUpml`] forward (`None`: `ν = I`).
+    nu_diag: Option<Vec<[f64; 3]>>,
+    region_masses: Vec<RegionOp>,
     /// `[region][axis]` masses of the single-component directions
     /// (empty when no direction names an axis).
-    axis_masses: Vec<[Option<RegionMass>; 3]>,
+    axis_masses: Vec<[Option<RegionOp>; 3]>,
+    /// `[region][axis]` curl weights `ν_aa²·K^{aa}` of the permeability
+    /// components (empty when there is none).
+    curl_weights: Vec<[Option<RegionOp>; 3]>,
     directions: Vec<EpsDirection>,
+    mu_directions: Vec<MuDirection>,
     /// Interior-remapped `S_Γ` triplets of every impedance wall that has a
     /// wall-parameter column (`None` for the others).
     wall_masses: Vec<Option<Vec<(usize, usize, f64)>>>,
@@ -1665,6 +1788,22 @@ fn tets_on_faces(face_tets: &HashMap<[u32; 3], Vec<usize>>, faces: &[[u32; 3]]) 
     out.sort_unstable();
     out.dedup();
     out
+}
+
+/// `lᵀ W r` for every `(l, r)` pair, `W` a region operator's triplets on
+/// the interior pattern (`W r` formed once per pair).
+fn region_pairs(op: &RegionOp, lefts: &[&[c64]], rights: &[&[c64]]) -> Vec<c64> {
+    lefts
+        .iter()
+        .zip(rights)
+        .map(|(l, r)| {
+            let mut wr = vec![c64::new(0.0, 0.0); l.len()];
+            for ((&row, &col), &v) in op.rows.iter().zip(&op.cols).zip(&op.vals) {
+                wr[row] += v * r[col];
+            }
+            dot_t(l, &wr)
+        })
+        .collect()
 }
 
 /// The face design a 3-D design induces on hybrid port `p` (issue #872),
@@ -1832,6 +1971,20 @@ fn hybrid_face_design(
                 }
                 None
             }
+            SParam::MuDirection { column } => {
+                let d = &material
+                    .expect("μ direction implies a design")
+                    .mu_directions[column];
+                if region_name[d.region].is_some() {
+                    return Err(unsupported(
+                        format!("permeability component `{}` on a hybrid port face", d.name),
+                        PHASE_2A_HYBRID_FACE_MU,
+                        "use ε′/ε″ columns for regions the hybrid port face reads, or keep the \
+                         μ parameter off the face",
+                    ));
+                }
+                None
+            }
             // Walls do not touch the 2-D port-face design.
             SParam::Wall { .. } => None,
             SParam::Shape { column } => match &vel2[column] {
@@ -1900,15 +2053,51 @@ impl<'n> Prepared<'n> {
                 "use an ElementOrder::P1 space",
             ));
         }
-        let (eps, eps_diag): (&[c64], Option<&[[c64; 3]]>) = match net.materials {
+        // The unstretched diagonal tensor material — a diagonal ε and a real
+        // diagonal ν = μ⁻¹ on every tet, what a `mu_r_diag` forward ships —
+        // is differentiated since #1259 (as `eps_diag` + `nu_diag`); an
+        // actual UPML stretch (complex ν) and off-diagonal tensors stay typed.
+        let off_diagonal =
+            |w: &[[c64; 3]; 3]| (0..3).any(|a| (0..3).any(|b| a != b && w[a][b] != zero));
+        let mut nu_diag: Option<Vec<[f64; 3]>> = None;
+        let (eps, eps_diag): (&[c64], Option<Vec<[c64; 3]>>) = match net.materials {
             DrivenMaterials::Scalar(eps) => (eps, None),
-            DrivenMaterials::DiagTensor(d) => (&[], Some(d)),
-            DrivenMaterials::MatchedUpml { .. } => {
-                return Err(unsupported(
-                    "MatchedUpml volume materials",
-                    PHASE_2A,
-                    "use DrivenMaterials::Scalar or DiagTensor",
-                ));
+            DrivenMaterials::DiagTensor(d) => (&[], Some(d.to_vec())),
+            DrivenMaterials::MatchedUpml {
+                epsilon_tensor,
+                nu_tensor,
+            } => {
+                if let Some(t) = epsilon_tensor.iter().position(off_diagonal) {
+                    return Err(unsupported(
+                        format!("an off-diagonal permittivity tensor on tet {t}"),
+                        STRETCHED_TENSOR,
+                        "differentiate a diagonal tensor material (a zero off-diagonal ε)",
+                    ));
+                }
+                for (t, nu) in nu_tensor.iter().enumerate() {
+                    if off_diagonal(nu) {
+                        return Err(unsupported(
+                            format!("an off-diagonal inverse-permeability tensor on tet {t}"),
+                            STRETCHED_TENSOR,
+                            "differentiate a diagonal tensor material (a zero off-diagonal ν)",
+                        ));
+                    }
+                    if let Some(a) = (0..3).find(|&a| nu[a][a].im != 0.0) {
+                        return Err(unsupported(
+                            format!(
+                                "a stretched UPML (complex ν = {} on diagonal component {a}) on \
+                                 tet {t}",
+                                nu[a][a]
+                            ),
+                            STRETCHED_TENSOR,
+                            "keep the absorbing shell out of the differentiated design, or \
+                             use DrivenMaterials::Scalar or DiagTensor",
+                        ));
+                    }
+                }
+                let diag = |w: &[[c64; 3]; 3]| [w[0][0], w[1][1], w[2][2]];
+                nu_diag = Some(nu_tensor.iter().map(|nu| diag(nu).map(|v| v.re)).collect());
+                (&[], Some(epsilon_tensor.iter().map(diag).collect()))
             }
         };
         if net.lumped.is_empty() && net.wave.is_empty() {
@@ -1996,6 +2185,7 @@ impl<'n> Prepared<'n> {
                 params.extend((0..m.n_regions()).map(|region| SParam::Sigma { region }));
             }
             params.extend((0..m.directions.len()).map(|column| SParam::EpsDirection { column }));
+            params.extend((0..m.mu_directions.len()).map(|column| SParam::MuDirection { column }));
         }
         let shape_cols = design.shape.as_ref().map_or(0, ShapeDesign::n_columns);
         params.extend((0..shape_cols).map(|column| SParam::Shape { column }));
@@ -2212,7 +2402,14 @@ impl<'n> Prepared<'n> {
                             }
                             if eps_diag.is_some() {
                                 return Err(unsupported(
-                                    format!("bound wave port {p} on a DiagTensor volume"),
+                                    format!(
+                                        "bound wave port {p} on a {} volume",
+                                        if nu_diag.is_some() {
+                                            "MatchedUpml (tensor)"
+                                        } else {
+                                            "DiagTensor"
+                                        }
+                                    ),
                                     PHASE_2A,
                                     "the bound port medium is a scalar ε; use \
                                      DrivenMaterials::Scalar when binding a port fill",
@@ -2227,6 +2424,18 @@ impl<'n> Prepared<'n> {
                                     ),
                                     PHASE_2A,
                                     "bind only isotropic dielectric fills (μ = 1)",
+                                ));
+                            }
+                            if let Some(d) = m.mu_directions.iter().find(|d| d.region == r) {
+                                return Err(unsupported(
+                                    format!(
+                                        "permeability direction `{}` on the region bound to wave \
+                                         port {p}",
+                                        d.name
+                                    ),
+                                    PHASE_2A,
+                                    "remove the permeability direction from the bound region; \
+                                     the port admittance derivative only supports dielectric fills",
                                 ));
                             }
                             let tets = tets_on_faces(&face_tets, &port.faces);
@@ -2318,7 +2527,7 @@ impl<'n> Prepared<'n> {
                     DrivenSource::Constant(&zero_source),
                     device,
                 )?;
-                region_masses.push(RegionMass {
+                region_masses.push(RegionOp {
                     rows: op_r.rows().to_vec(),
                     cols: op_r.cols().to_vec(),
                     vals: op_r.m_vals().to_vec(),
@@ -2329,7 +2538,7 @@ impl<'n> Prepared<'n> {
         // Single-component (ε_xx / ε_yy / ε_zz) masses: the region indicator
         // routed into one slot of a DiagTensor material, assembled through
         // the same operator path as the isotropic region mass.
-        let mut axis_masses: Vec<[Option<RegionMass>; 3]> = Vec::new();
+        let mut axis_masses: Vec<[Option<RegionOp>; 3]> = Vec::new();
         if let Some(m) = material
             && m.directions.iter().any(|d| d.axis.is_some())
         {
@@ -2364,10 +2573,62 @@ impl<'n> Prepared<'n> {
                         DrivenSource::Constant(&zero_source),
                         device,
                     )?;
-                    axis_masses[r][a] = Some(RegionMass {
+                    axis_masses[r][a] = Some(RegionOp {
                         rows: op_r.rows().to_vec(),
                         cols: op_r.cols().to_vec(),
                         vals: op_r.m_vals().to_vec(),
+                    });
+                }
+            }
+        }
+
+        // Curl weights of the permeability components: `ν_aa²` routed into
+        // one diagonal slot of a ν tensor on the region's tets (at the
+        // forward's own `ν`; `I` for a Scalar / DiagTensor forward), so the
+        // assembled stiffness is `Σ_t ν_aa(t)² K_t^{aa}` and
+        // `∂A/∂μ_aa = −ν_aa² K^{aa}` is one contraction.
+        let nu_of = |t: usize| nu_diag.as_ref().map_or([1.0; 3], |nu| nu[t]);
+        let mut curl_weights: Vec<[Option<RegionOp>; 3]> = material.map_or_else(Vec::new, |m| {
+            (0..m.n_regions()).map(|_| [None, None, None]).collect()
+        });
+        if let Some(m) = material.filter(|m| !m.mu_directions.is_empty()) {
+            let mut wanted = vec![[false; 3]; m.n_regions()];
+            for d in &m.mu_directions {
+                wanted[d.region][d.axis] = true;
+            }
+            for (r, want) in wanted.iter().enumerate() {
+                for a in (0..3).filter(|&a| want[a]) {
+                    let nu_w: Vec<[[c64; 3]; 3]> = m
+                        .region_of_tet
+                        .iter()
+                        .enumerate()
+                        .map(|(t, &reg)| {
+                            let mut w = [[zero; 3]; 3];
+                            if reg == Some(r) {
+                                w[a][a] = c64::new(nu_of(t)[a].powi(2), 0.0);
+                            }
+                            w
+                        })
+                        .collect();
+                    let no_eps = vec![[[zero; 3]; 3]; mesh.n_tets()];
+                    let op_r = DrivenOperator::assemble_with_space::<B>(
+                        net.space,
+                        mesh,
+                        DrivenMaterials::MatchedUpml {
+                            epsilon_tensor: &no_eps,
+                            nu_tensor: &nu_w,
+                        },
+                        None,
+                        net.bcs,
+                        &[],
+                        &[],
+                        DrivenSource::Constant(&zero_source),
+                        device,
+                    )?;
+                    curl_weights[r][a] = Some(RegionOp {
+                        rows: op_r.rows().to_vec(),
+                        cols: op_r.cols().to_vec(),
+                        vals: op_r.k_vals().to_vec(),
                     });
                 }
             }
@@ -2422,10 +2683,15 @@ impl<'n> Prepared<'n> {
             port_mode_counts,
             params,
             eps: eps.to_vec(),
-            eps_diag: eps_diag.map(<[_]>::to_vec),
+            eps_diag,
+            nu_diag,
             region_masses,
             axis_masses,
+            curl_weights,
             directions: material.map(|m| m.directions.clone()).unwrap_or_default(),
+            mu_directions: material
+                .map(|m| m.mu_directions.clone())
+                .unwrap_or_default(),
             wall_masses,
             shape,
         })
@@ -3192,21 +3458,20 @@ impl<'n> Prepared<'n> {
             if axis_z.contains_key(&(d.region, a)) {
                 continue;
             }
-            let rm = self.axis_masses[d.region][a]
+            let op = self.axis_masses[d.region][a]
                 .as_ref()
                 .expect("axis mass prepared for every axis direction");
-            let z = lefts
-                .iter()
-                .zip(rights)
-                .map(|(l, r)| {
-                    let mut mr = vec![zero; n_int];
-                    for ((&row, &col), &v) in rm.rows.iter().zip(&rm.cols).zip(&rm.vals) {
-                        mr[row] += v * r[col];
-                    }
-                    dot_t(l, &mr)
-                })
-                .collect();
-            axis_z.insert((d.region, a), z);
+            axis_z.insert((d.region, a), region_pairs(op, lefts, rights));
+        }
+        let mut curl_z: HashMap<(usize, usize), Vec<c64>> = HashMap::new();
+        for d in &self.mu_directions {
+            if curl_z.contains_key(&(d.region, d.axis)) {
+                continue;
+            }
+            let op = self.curl_weights[d.region][d.axis]
+                .as_ref()
+                .expect("curl weight prepared for every permeability component");
+            curl_z.insert((d.region, d.axis), region_pairs(op, lefts, rights));
         }
         for (i, prm) in self.params.iter().enumerate() {
             match *prm {
@@ -3240,6 +3505,19 @@ impl<'n> Prepared<'n> {
                     };
                     for (o, &z) in out[i].iter_mut().zip(zs) {
                         *o = z * scale;
+                    }
+                }
+                SParam::MuDirection { column } => {
+                    // ∂A/∂μ_aa = (∂ν_aa/∂μ_aa) K^{aa} = −ν_aa² K^{aa}, the
+                    // ν_aa² already in the curl weight (fault: flipped sign).
+                    let d = &self.mu_directions[column];
+                    let sign = if self.opts.fault == Some(SensitivityFault::FlipMuSign) {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    for (o, &z) in out[i].iter_mut().zip(&curl_z[&(d.region, d.axis)]) {
+                        *o = z * sign;
                     }
                 }
                 SParam::Shape { .. } => {}
@@ -3304,7 +3582,9 @@ impl<'n> Prepared<'n> {
                 let sig_t = sigma.map_or(0.0, |s| s[t]);
                 let eps_t = self.eps.get(t).copied().unwrap_or(zero);
                 let mass_coeff = eps_t * (-omega2) + iomega * sig_t;
-                // DiagTensor forward: ε = diag(ε_x, ε_y, ε_z), ν = I.
+                // Tensor forward: ε = diag(ε_x, ε_y, ε_z), and ν = diag(ν_x,
+                // ν_y, ν_z) the tet's own (an unstretched MatchedUpml
+                // material; I for a DiagTensor forward).
                 let diag_t = self.eps_diag.as_ref().map(|d| d[t]);
                 for a in 0..4 {
                     let node = tet[a] as usize;
@@ -3319,10 +3599,15 @@ impl<'n> Prepared<'n> {
                         dc[a][axis] = Dual::var(base[a][axis]);
                         let (dk, dm, _) = nedelec_local_dual(&dc);
                         let da: [[c64; 6]; 6] = if let Some(d) = diag_t {
-                            // ε-mass from the tensor Dual kernel (ν = I, so
-                            // the curl-curl part is the scalar one); the σ
-                            // damping keeps the unit mass.
-                            let w_nu = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+                            // ε-mass and curl-curl from the tensor Dual kernel
+                            // at the tet's own ν (I for a DiagTensor forward);
+                            // the σ damping keeps the unit mass.
+                            let nu_t = self.nu_diag.as_ref().map_or([1.0; 3], |nu| nu[t]);
+                            let w_nu = [
+                                [nu_t[0], 0.0, 0.0],
+                                [0.0, nu_t[1], 0.0],
+                                [0.0, 0.0, nu_t[2]],
+                            ];
                             let zero_w = [[0.0; 3]; 3];
                             let diag = |f: fn(c64) -> f64| {
                                 [
@@ -3331,13 +3616,16 @@ impl<'n> Prepared<'n> {
                                     [0.0, 0.0, f(d[2])],
                                 ]
                             };
-                            let (_, dm_re) = nedelec_local_dual_tensor(&dc, &w_nu, &diag(|z| z.re));
+                            // ν is real (the stretched material is fenced),
+                            // so one call carries the curl-curl derivative.
+                            let (dk_nu, dm_re) =
+                                nedelec_local_dual_tensor(&dc, &w_nu, &diag(|z| z.re));
                             let (_, dm_im) =
                                 nedelec_local_dual_tensor(&dc, &zero_w, &diag(|z| z.im));
                             std::array::from_fn(|i| {
                                 std::array::from_fn(|jj| {
                                     let dme = c64::new(dm_re[i][jj].du, dm_im[i][jj].du);
-                                    c64::new(dk[i][jj].du, 0.0)
+                                    c64::new(dk_nu[i][jj].du, 0.0)
                                         + dme * (-omega2)
                                         + iomega * sig_t * dm[i][jj].du
                                 })
