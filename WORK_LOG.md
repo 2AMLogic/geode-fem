@@ -11,6 +11,10 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ### 2026-12-22
 
+- **PR #2028**: feat: differentiate dispersive geometric wave-port fills
+- **PR #2035**: test: route sphere and UPML eigen suites through shared CLI helpers
+- **Issue #1259** (closed): [#841 P2a] Material physics gradients — tan δ, dispersive-model (DS/Debye/Drude) and anisotropic ε/μ parameters
+- **Issue #2030** (closed): Reuse shared CLI helpers in the sphere and UPML eigen tests
 - **PR #2029**: fix: give geometric wave ports the fill's conductivity
 - **PR #2027**: test: share geode launch and report helpers across material goldens
 - **PR #2022**: feat: add diagonal permeability columns to the S-matrix sensitivity
