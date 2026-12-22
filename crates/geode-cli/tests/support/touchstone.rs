@@ -313,3 +313,11 @@ pub fn assert_wave_round_trip(
     }
     parsed
 }
+
+/// Largest singular value from the larger eigenvalue of S†S.
+pub fn sigma_max_2x2(s: &[C]) -> f64 {
+    let p = s[0].norm_sqr() + s[2].norm_sqr();
+    let r = s[1].norm_sqr() + s[3].norm_sqr();
+    let q = s[0].conj() * s[1] + s[2].conj() * s[3];
+    (0.5 * (p + r + (p - r).hypot(2.0 * q.norm()))).sqrt()
+}

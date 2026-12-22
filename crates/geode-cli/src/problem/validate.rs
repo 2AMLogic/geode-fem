@@ -203,7 +203,8 @@ fn adaptive_unsupported(what: &str) -> CliError {
 /// Reject every `element_order = 2` combination the CLI cannot honour, with
 /// a message naming the feature and the unblocking issue / phase. Order 2
 /// is never silently solved at order 1 (the #804 rule). Runs before the mesh
-/// is read; a no-op at order 1.
+/// is read; a no-op at order 1. What depends on the mesh is rejected once it
+/// is read: a lossy hybrid port face ([`validate_hybrid_routes`]).
 pub fn validate_element_order(spec: &ProblemSpec) -> Result<(), CliError> {
     if spec.element_order != crate::spec::ElementOrderSpec::P2 {
         return Ok(());
@@ -246,21 +247,11 @@ pub fn validate_element_order(spec: &ProblemSpec) -> Result<(), CliError> {
             "per-frequency order-2 assembly is not wired to the CLI",
         );
     }
-    if analysis == Analysis::Driven {
-        if !spec.wave_ports.is_empty() {
-            return no(
-                "`wave_ports`",
-                "the wave-port sweep is not wired to the order-2 CLI path (the library runs \
-                 geometric and hybrid wave ports at order 2 through the \
-                 `*_spec_sweep_on_space` entry points)",
-            );
-        }
-        if spec.sweep.as_ref().is_some_and(|s| s.adaptive.is_some()) {
-            return no(
-                "`sweep.adaptive`",
-                "the order-2 reduced-order sweep is not wired to the CLI",
-            );
-        }
+    if analysis == Analysis::Driven && spec.sweep.as_ref().is_some_and(|s| s.adaptive.is_some()) {
+        return no(
+            "`sweep.adaptive`",
+            "the order-2 reduced-order sweep is not wired to the CLI",
+        );
     }
     Ok(())
 }
@@ -483,6 +474,34 @@ pub(super) fn validate_hybrid_routes(
                     w.surface.name, w.surface.name
                 )));
             }
+        }
+    }
+    // Order 2 (issue #2007): the library's p=2 spec sweep refuses a hybrid
+    // face that reads a complex ε — lossy, dispersive or on a conducting
+    // tet (`DrivenError::UnsupportedAtOrder`, issue #1905). Rejected here,
+    // once the routes are known, so `check` and `driven` agree and no 3-D
+    // assembly runs first.
+    if spec.element_order == crate::spec::ElementOrderSpec::P2 {
+        let complex = |h: &HybridPortDef| {
+            h.lossy
+                || h.face
+                    .tet_of_tri
+                    .iter()
+                    .flatten()
+                    .any(|&t| m.sigma_tet.get(t).is_some_and(|&s| s != 0.0))
+        };
+        if let Some(w) = wave_ports
+            .iter()
+            .find(|w| w.hybrid.as_ref().is_some_and(complex))
+        {
+            return Err(invalid(format!(
+                "element_order = 2 is not supported with the hybrid wave port `{}`: its face is \
+                 on a lossy, dispersive or conducting fill (Im ε_r ≠ 0 or σ > 0 on a face tet), \
+                 and the complex-symmetric order-2 port pencil of such a face is not wired to \
+                 the CLI (issue #1905); use element_order = 1, or a lossless non-conducting \
+                 fill at the port face",
+                w.surface.name
+            )));
         }
     }
     if let Some(a) = &spec.adaptive_mesh {

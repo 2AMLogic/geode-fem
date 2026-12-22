@@ -682,7 +682,7 @@ pub fn waveguide_mode_reduce_on_space(
     Ok(out)
 }
 
-fn check_space(space: &HcurlSpace, mesh: &TetMesh) -> Result<(), DrivenError> {
+pub(super) fn check_space(space: &HcurlSpace, mesh: &TetMesh) -> Result<(), DrivenError> {
     if space.n_nodes() == mesh.n_nodes() && space.n_tets() == mesh.n_tets() {
         Ok(())
     } else {

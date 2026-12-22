@@ -40,6 +40,9 @@ pub fn run(spec_path: &Path, provenance: Provenance) -> Result<CheckReport, CliE
     }
     let (wave_ports, hybrid_warnings) = wave_port_previews(&p)?;
     warnings.extend(hybrid_warnings);
+    // The order-2 TM guard is warn-only: its notes are report warnings
+    // (issue #2007; empty at order 1).
+    warnings.extend(p.tm_guard_warnings());
     Ok(CheckReport {
         provenance,
         kind: "check",
@@ -190,7 +193,8 @@ fn check_warnings(p: &Problem) -> Vec<crate::report::WarningResult> {
 /// modes, `ε_eff`, line impedances, tracking, accuracy and warnings —
 /// without the 3-D solve ([`crate::hybrid::face_sweep`]). Geometric ports
 /// stay `modes: null`: their face solves feed only the degeneracy warnings
-/// ([`check_warnings`], issue #959), not the summary.
+/// ([`check_warnings`], issue #959), not the summary. The hybrid preview
+/// uses the selected element order.
 fn wave_port_previews(
     p: &Problem,
 ) -> Result<(Vec<WavePortSummary>, Vec<crate::report::WarningResult>), CliError> {
@@ -201,7 +205,7 @@ fn wave_port_previews(
     for (i, (s, w)) in summaries.iter_mut().zip(&p.wave_ports).enumerate() {
         if let Some(h) = &w.hybrid {
             let sweep = crate::hybrid::face_sweep(p, i, true)?;
-            let mut summary = crate::hybrid::summary(w, h, Some(&sweep.report));
+            let mut summary = crate::hybrid::summary(w, h, Some(&sweep.report), p.element_order);
             summary.frequencies = crate::hybrid::point_summaries(p, h, &sweep.report, channel0);
             s.hybrid = Some(summary);
             core.extend(sweep.warnings);
@@ -696,7 +700,7 @@ pub fn wave_port_summaries(p: &Problem) -> Vec<WavePortSummary> {
             hybrid: w
                 .hybrid
                 .as_ref()
-                .map(|h| crate::hybrid::summary(w, h, None)),
+                .map(|h| crate::hybrid::summary(w, h, None, p.element_order)),
         })
         .collect()
 }
