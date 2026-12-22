@@ -315,14 +315,15 @@ pub struct WavePortDef {
     pub fill: PortFill,
     /// The TE-only guard's estimate of the face's lowest **TM** cutoff
     /// (geometric, rad per mesh length unit; issue #808). Wave ports carry
-    /// TE modes only, so `load` rejects any sweep frequency at or above the
-    /// filled limit [`Problem::port_tm_limit_k0`], built on
-    /// [`TmCutoffEstimate::guard_k_c`]. Set by `load` (`None` only while
-    /// it runs).
+    /// TE modes only, so at order 1 `load` rejects any sweep frequency at
+    /// or above the filled limit [`Problem::port_tm_limit_k0`], built on
+    /// [`TmCutoffEstimate::guard_k_c`]; at order 2 the same limit is a
+    /// warning (issue #2007) and the face value is the P2 one. Set by
+    /// `load` (`None` only while it runs, and for a hybrid port).
     pub tm: Option<TmCutoffEstimate>,
-    /// The coarse-axial-mesh warnings of the TE-only guard (issues #824,
-    /// #845), one per line, set by `load`: when the top sweep frequency
-    /// resolves its wavelength in the fill with
+    /// The TE-only guard's notes, one per line, set by `load`. At order 1
+    /// (issues #824, #845): when the top sweep frequency resolves its
+    /// wavelength in the fill with
     /// `k·h_n > √(TM_GUARD_MARGIN/TM_GUARD_AXIAL_COEFF)` along the guide
     /// (`h_n` the largest axial extent of a tet of the guide within three
     /// TM-cutoff wavelengths of the port,
@@ -330,8 +331,12 @@ pub struct WavePortDef {
     /// its margin; when a coarser section of the guide beyond that window
     /// can carry a TM mode below the top sweep frequency, its evanescent
     /// leak at the port exceeds `TM_FAR_LEAK_WARN`. Each message says how
-    /// far to refine. `geode check` / `driven` print each line on stderr
-    /// and echo them in `wave_ports[].tm_warning`.
+    /// far to refine. At order 2 (issue #2007) they are the guard's
+    /// warn-only notes instead: a sweep at or above the TM limit, and
+    /// [`TmCutoffEstimate::p2_resolution_warning`]. `geode check` /
+    /// `driven` print each line on stderr and echo them in
+    /// `wave_ports[].tm_warning`; at order 2 they are also in the
+    /// report's `warnings[]` ([`Problem::tm_guard_warnings`]).
     pub tm_warning: Option<String>,
     /// `--touchstone` reference impedance in ohms (issue #775); validated
     /// finite and `> 0` when given, required only by `--touchstone`.
@@ -1152,7 +1157,8 @@ impl Problem {
     }
 
     /// Print the load-time warnings (issues #824, #845: a wave port's
-    /// coarse axial mesh) on stderr, one `warning: …` line each.
+    /// coarse axial mesh; issue #2007: the order-2 TM guard) on stderr, one
+    /// `warning: …` line each.
     pub fn print_load_warnings(&self) {
         for w in &self.wave_ports {
             for m in w.tm_warning.iter().flat_map(|m| m.lines()) {
@@ -1161,14 +1167,42 @@ impl Problem {
         }
     }
 
+    /// The TE-only guard's notes at `element_order = 2` (issue #2007) as
+    /// report warnings, one `tm_guard` entry per line of a geometric
+    /// port's [`WavePortDef::tm_warning`]: a sweep at or above the port's
+    /// TM limit, which the order-1 guard rejects, and the library's p=2
+    /// resolution note. The guard is warn-only at order 2 (the #905 / #958
+    /// ruling), so the notes belong in `warnings[]`. Empty at order 1,
+    /// where the guard's notes stay in `wave_ports[].tm_warning` and its
+    /// limit is an error. Already printed by [`Self::print_load_warnings`].
+    pub fn tm_guard_warnings(&self) -> Vec<crate::report::WarningResult> {
+        if self.hcurl_space.is_none() {
+            return Vec::new();
+        }
+        self.wave_ports
+            .iter()
+            .enumerate()
+            .filter_map(|(i, w)| {
+                let lines = w.tm.as_ref().and(w.tm_warning.as_deref())?;
+                Some(lines.lines().map(move |m| crate::report::WarningResult {
+                    kind: "tm_guard",
+                    wave_port: Some(i),
+                    physical_group: Some(w.surface.name.clone()),
+                    message: m.to_string(),
+                }))
+            })
+            .flatten()
+            .collect()
+    }
+
     /// The TE-only guard's filled TM limit `k₀` of wave port `w` (issue
     /// #808) with a dispersive fill at its reference frequency (as
     /// [`Problem::port_medium`]): [`TmCutoffEstimate::guard_k_c`]` /
     /// √(Re ε_n·μ_t)`, i.e. the guard margin (`TM_GUARD_MARGIN`, widened
     /// on a coarse axial mesh at the port, issue #824) below the
     /// estimated filled TM cutoff. `None` when the face carries no TM mode (no free `E_z`
-    /// node); `load` has already rejected a fill without a TM cutoff and
-    /// any sweep reaching the limit.
+    /// node); `load` has already rejected a fill without a TM cutoff and,
+    /// at order 1, any sweep reaching the limit (a warning at order 2).
     pub fn port_tm_limit_k0(&self, w: &WavePortDef) -> Option<f64> {
         let k_c = w.tm?.guard_k_c();
         if !k_c.is_finite() {
@@ -1225,7 +1259,7 @@ impl Problem {
                 let re: Vec<f64> = self.eps.iter().map(|e| e.re).collect();
                 HybridPortFace::from_volume(mesh, faces, &re)
             }
-            .and_then(|f| f.with_interior_pec(&self.edges, &self.pec_mask))
+            .and_then(|f| f.with_interior_pec(&self.edges, &self.pec_mask_p1))
             .map_err(|e| {
                 invalid(format!(
                     "wave port `{}`: hybrid port face (rebuilt for the sensitivity check): {e}",
@@ -1377,8 +1411,11 @@ pub fn p2_support(analysis: Analysis) -> P2Support {
 /// there is no name to resolve. `resolve_sensitivity` returns early for
 /// those kinds, and the column stays `Option<i32>` to carry the
 /// distinction.
+///
+/// `scalar` is the column set the meridian loader resolves too
+/// ([`ScalarGroupTags`]); the rest are 3-D only.
 struct GroupTags {
-    material: Vec<i32>,
+    scalar: ScalarGroupTags<i32>,
     pec: Vec<i32>,
     leontovich: Vec<i32>,
     port: Vec<i32>,
@@ -1387,12 +1424,6 @@ struct GroupTags {
     periodic: Vec<[i32; 2]>,
     upml: Vec<i32>,
     floquet: Vec<i32>,
-    capacitance_terminal: Vec<i32>,
-    capacitance_ground: Vec<i32>,
-    conduction_terminal: Vec<i32>,
-    eqs_terminal: Vec<i32>,
-    eqs_floating: Vec<i32>,
-    eqs_sample: Vec<i32>,
     heat_region: Vec<i32>,
     heat_fixed: Vec<i32>,
     heat_terminal: Vec<i32>,
@@ -1412,23 +1443,6 @@ struct MaterialTables {
     dispersion: Vec<DispersiveRegion>,
     regions: Vec<Region>,
     sigma_by_tag: BTreeMap<i32, f64>,
-}
-
-/// Per-tet SI conductivity (S/m), zero outside every conducting region.
-///
-/// Both the conduction and the EQS phase assemble from this; a spec
-/// describes one analysis, so only ever one of them calls it.
-fn sigma_si_per_tet(tet_physical_tags: &[i32], sigma_by_tag: &BTreeMap<i32, f64>) -> Vec<f64> {
-    sigma_si_per_tag(tet_physical_tags, sigma_by_tag)
-}
-
-/// Per-element SI conductivity (S/m) from the element's physical tag: the
-/// listed value, `0` for an unlisted (insulating) region.
-fn sigma_si_per_tag(element_tags: &[i32], sigma_by_tag: &BTreeMap<i32, f64>) -> Vec<f64> {
-    element_tags
-        .iter()
-        .map(|t| sigma_by_tag.get(t).copied().unwrap_or(0.0))
-        .collect()
 }
 
 /// The PEC mask and, at order 2, the H(curl) space it is taken over.
@@ -1652,7 +1666,7 @@ pub fn load_parsed(
         dispersion,
         regions,
         sigma_by_tag,
-    } = resolve_materials(&spec, &tags.material, &tagged, &frequencies, lu)?;
+    } = resolve_materials(&spec, &tags.scalar.material, &tagged, &frequencies, lu)?;
 
     // ---- boundary conditions -----------------------------------------
     let pec = spec
@@ -1699,78 +1713,34 @@ pub fn load_parsed(
         eps_diag: &eps_diag,
         mu_diag: &mu_diag,
         mu_r: &mu_r,
+        sigma_tet: &sigma_tet,
         dispersion: &dispersion,
         frequencies: &frequencies,
         upml: &upml,
         upml_of_tet: &upml_of_tet,
     };
     let conductor_edges = conductor_edge_set(&pec, &leontovich);
-    let mut wave_ports =
-        resolve_wave_ports(&spec.wave_ports, &tags.wave, &port_materials, &surface)?;
+    let mut wave_ports = resolve_wave_ports(
+        &spec.wave_ports,
+        spec.element_order,
+        &tags.wave,
+        &port_materials,
+        &surface,
+    )?;
 
-    // ---- capacitance conductors --------------------------------------
-    let capacitance = match &spec.capacitance {
-        Some(c) => Some(resolve_capacitance(
-            c,
-            &tags.capacitance_terminal,
-            &tags.capacitance_ground,
-            &surface,
-        )?),
-        None => None,
-    };
-
-    // ---- conduction terminals ----------------------------------------
-    let conduction = match &spec.conduction {
-        Some(c) => {
-            let sigma = sigma_si_per_tet(&tagged.tet_physical_tags, &sigma_by_tag);
-            Some(resolve_conduction(
-                c,
-                &tags.conduction_terminal,
-                sigma,
-                &surface,
-            )?)
-        }
-        None => None,
-    };
-
-    // ---- eqs terminals / floating conductors ---------------------------
-    let eqs = match &spec.eqs {
-        Some(e) => {
-            let eps_f_m: Vec<f64> = eps
-                .iter()
-                .map(|x| x.re * geode_core::assembly::electrostatic::EPS_0)
-                .collect();
-            let sigma = sigma_si_per_tet(&tagged.tet_physical_tags, &sigma_by_tag);
-            let regions: Vec<EqsRegionTarget> = spec
-                .materials
-                .iter()
-                .zip(&tags.material)
-                .map(|(m, tag)| {
-                    let tag = *tag;
-                    EqsRegionTarget {
-                        name: m.physical_group.clone(),
-                        tets: tagged
-                            .tet_physical_tags
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(i, t)| (*t == tag).then_some(i))
-                            .collect(),
-                    }
-                })
-                .collect();
-            Some(resolve_eqs(
-                e,
-                &tags.eqs_terminal,
-                &tags.eqs_floating,
-                &tags.eqs_sample,
-                eps_f_m,
-                sigma,
-                regions,
-                &surface,
-            )?)
-        }
-        None => None,
-    };
+    // ---- capacitance / conduction / eqs targets ----------------------
+    let ScalarTargets {
+        capacitance,
+        conduction,
+        eqs,
+    } = resolve_scalar_targets(
+        &spec,
+        &tags.scalar,
+        &tagged.tet_physical_tags,
+        &eps,
+        &sigma_by_tag,
+        &surface,
+    )?;
 
     // ---- thermal / self-heating regions and surfaces -----------------
     let thermal = match &spec.thermal {
@@ -1802,13 +1772,17 @@ pub fn load_parsed(
         element_order,
         hcurl_space,
     } = build_pec_mask(&spec, &tagged, &pec, inductance.as_ref())?;
+    // The port routing reads the PEC set per edge: the order-1 edge mask,
+    // which is `pec_mask` itself at order 1 (the p=2 mask at order 2 is
+    // over the space's DOFs; its edge entries say the same thing, issue
+    // #2007).
     route_wave_ports(
         &spec,
         &mut wave_ports,
         &port_materials,
         &silver_muller,
         &edges,
-        &pec_mask,
+        &pec_mask_p1,
         &conductor_edges,
     )?;
     if let SolverSpec::Iterative {
@@ -1911,20 +1885,12 @@ fn load_axisymmetric_problem(
     // Resolve every named physical group (dim 2 = material regions,
     // dim 1 = boundary curves) through the scalar traversal the 3-D loader
     // shares, collecting all misses in one error.
-    let ScalarGroupTags {
-        material: material_tags,
-        capacitance_terminal: cap_terminal_tags,
-        capacitance_ground: cap_ground_tags,
-        conduction_terminal: conduction_tags,
-        eqs_terminal: eqs_terminal_tags,
-        eqs_floating: eqs_floating_tags,
-        eqs_sample: eqs_sample_tags,
-    } = resolve_axisymmetric_group_tags(&spec, &tagged_tri)?;
+    let scalar = resolve_axisymmetric_group_tags(&spec, &tagged_tri)?;
 
     // Resolve per-triangle materials (dim-2 physical groups; unlisted default to vacuum).
     let mut eps_by_tag: BTreeMap<i32, c64> = BTreeMap::new();
     let mut sigma_by_tag: BTreeMap<i32, f64> = BTreeMap::new();
-    for (m, &tag) in spec.materials.iter().zip(&material_tags) {
+    for (m, &tag) in spec.materials.iter().zip(&scalar.material) {
         if let Some(s) = m.conductivity_s_m.filter(|&s| s > 0.0) {
             sigma_by_tag.insert(tag, s);
         }
@@ -2007,63 +1973,18 @@ fn load_axisymmetric_problem(
         })
     };
 
-    let capacitance = match &spec.capacitance {
-        Some(c) => Some(resolve_capacitance(
-            c,
-            &cap_terminal_tags,
-            &cap_ground_tags,
-            &boundary,
-        )?),
-        None => None,
-    };
-
-    // ---- eqs terminals / floating conductors ---------------------------
-    let eqs = match &spec.eqs {
-        Some(e) => {
-            let eps_f_m: Vec<f64> = eps
-                .iter()
-                .map(|x| x.re * geode_core::assembly::electrostatic::EPS_0)
-                .collect();
-            let sigma = sigma_si_per_tag(&tagged_tri.tri_physical_tags, &sigma_by_tag);
-            let regions: Vec<EqsRegionTarget> = spec
-                .materials
-                .iter()
-                .zip(&material_tags)
-                .map(|(m, &tag)| EqsRegionTarget {
-                    name: m.physical_group.clone(),
-                    tets: tagged_tri
-                        .tri_physical_tags
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, t)| (*t == tag).then_some(i))
-                        .collect(),
-                })
-                .collect();
-            Some(resolve_eqs(
-                e,
-                &eqs_terminal_tags,
-                &eqs_floating_tags,
-                &eqs_sample_tags,
-                eps_f_m,
-                sigma,
-                regions,
-                &boundary,
-            )?)
-        }
-        None => None,
-    };
-
-    let conduction = match &spec.conduction {
-        Some(c) => {
-            let sigma = tagged_tri
-                .tri_physical_tags
-                .iter()
-                .map(|tag| sigma_by_tag.get(tag).copied().unwrap_or(0.0))
-                .collect();
-            Some(resolve_conduction(c, &conduction_tags, sigma, &boundary)?)
-        }
-        None => None,
-    };
+    let ScalarTargets {
+        capacitance,
+        conduction,
+        eqs,
+    } = resolve_scalar_targets(
+        &spec,
+        &scalar,
+        &tagged_tri.tri_physical_tags,
+        &eps,
+        &sigma_by_tag,
+        &boundary,
+    )?;
 
     let edges = tagged_tri.mesh.edges();
     let resolved_solver = spec.solver;

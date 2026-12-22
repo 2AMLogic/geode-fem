@@ -575,7 +575,8 @@ when the feed section is lengthened, against 3.6e-3 below TM₁₁
 [adaptive](#adaptive-sweep-parallel-frequencies-and-progress-issue-708))
 with a sweep frequency at or above a wave port's **TM limit**. The
 message names the port, the limit and the first offending frequency in
-Hz.
+Hz. At `element_order = 2` the limit is warn-only instead (see
+[Element order](#element-order-element_order-issue-1265)).
 
 The limit sits at least 5 % below an estimate of the TM cutoff. The estimate
 starts from the lowest Dirichlet eigenvalue `k_c^TM` of the P1
@@ -792,11 +793,10 @@ confirming solve at the other order failed, so the pair was kept
 distinct) and `wave_port_degeneracy_unavailable` (the check itself
 failed on a run whose sweep succeeded).
 
-The CLI's geometric ports are p=1 (there is no element-order field
-yet), so the gap a message quotes is the p=1 gap of the modes in the
-report. The decision compares the same p=1 and p=2 face solves
-whichever order a port runs at, so a p=2 port of the same face would
-get the same warnings for the same pairs. `geode check` reports the
+For geometric ports, the selected `element_order` determines which
+mode gaps are candidates and which gap the warning quotes. A candidate
+is checked at the other order, so the two orders can flag different
+pairs. `geode check` reports the
 same warnings (issue #959): the same kinds, ports and messages, in the
 same place in `warnings[]` (after `preconditioner_fallback`, before the
 hybrid ports' warnings) and on stderr, without the sweep. A
@@ -806,7 +806,7 @@ skipped: they have their own cluster diagnostics
 (`multiplicity_uncertified`, `cluster_split`,
 `non_canonical_cluster_basis`).
 
-In `driven` the check costs nothing extra (issue #952): each geometric
+At order 1 in `driven`, the check costs nothing extra (issue #952): each geometric
 port's face is solved once per run (one raw mode solve, plus the
 confirming p=2 solve when the face has a candidate pair), and the
 degeneracy notes, the `--touchstone` classification, the sensitivity's
@@ -2340,9 +2340,11 @@ with `dispersion`; `mu_r_diag` together with `mu_r ≠ 1`; a gain
 component (`im > 0`) or a non-positive / non-finite `μ` component;
 `eps_r_diag` in an inductance spec and `mu_r_diag` in a capacitance spec
 (no such term); and a **`sensitivity` section** on a spec with a
-`mu_r_diag` material (no gradient differentiates a permeability
-component yet) or, outside `driven`, with an `eps_r_diag` material (the
-capacitance and eigen adjoints differentiate a scalar per-region `ε_r`).
+`mu_r_diag` material (the library's N-port adjoint has the
+`mu_xx` / `mu_yy` / `mu_zz` curl-weight columns, but no CLI sensitivity
+parameter reaches them yet) or, outside `driven`, with an `eps_r_diag`
+material (the capacitance and eigen adjoints differentiate a scalar
+per-region `ε_r`).
 
 **Sensitivities** (issue #1259). A `driven` `sensitivity` differentiates
 the diagonal components of an `eps_r_diag` group: one `kind: "eps_r"`
@@ -3008,15 +3010,35 @@ mesh). Omitting it or writing `1` gives output identical to before. Any
 other value (`3`, `"2"`) is a `spec_parse` error naming the field.
 
 Order 2 runs for **`eigen`** specs (lossless and lossy, isotropic or
-diagonal-anisotropic) and **`driven`** specs with lumped ports, the direct
-solver and a dense sweep. Everything else is rejected with `invalid_spec`
-naming the feature, never solved at order 1: `extract`, `capacitance`,
-`inductance`, `wave_ports` (the wave-port sweep is not wired to the order-2
-CLI path; the library runs order-2 geometric and hybrid wave ports through
-its `*_spec_sweep_on_space` entry points), `sensitivity` (Phase 4),
+diagonal-anisotropic) and **`driven`** specs with lumped ports, geometric
+wave ports or hybrid wave ports (issue #2007), the direct solver and a
+dense sweep. A wave-port spec at order 2 runs the library's order-pluggable
+entry points (`solve_wave_port_spec_sweep_on_space` /
+`solve_mixed_port_spec_sweep_on_space`) on the order-2 space: geometric
+ports through the p=2 face modes, hybrid ports through the p=2 face pencil,
+so `wave_ports[].modes` (cutoffs), `results[].wave_channels[]` (`β`, line
+impedances, accuracy) and S are the order-2 ones. Everything else is
+rejected with `invalid_spec` naming the feature, never solved at order 1:
+`extract`, `capacitance`, `inductance`, `sensitivity` (Phase 4),
 `absorbing_regions`, dispersive materials, `solver.mode = "iterative"`
-(matrix-free / AMS), `sweep.adaptive` and `--outdir`. The single support
-table is `problem::p2_support` / `validate_element_order`.
+(matrix-free / AMS), `sweep.adaptive` and `--outdir`; and, with wave ports,
+any conducting port face or a hybrid port face on a lossy or dispersive fill
+once the mesh is read (the order-2 lossy port pencil is issue #1905) and `--touchstone`
+(its channel classification runs on the order-1 face modes). The single
+support table is `problem::p2_support` / `validate_element_order`.
+
+**The TE-only TM guard is warn-only at order 2** (the #905 / #958 ruling). A
+sweep at or above a geometric port's TM limit — rejected at order 1 — runs,
+and every line of `wave_ports[].tm_warning` is also a `tm_guard` entry of
+`warnings[]` (`wave_port` set), in `check` and `driven`. The face value is
+the P2 one (`tm_k_c_face`), under the same margin law, and the library's p=2
+resolution note takes the place of the order-1 axial-mesh notes; the p=1
+axial notes stay what they were at order 1. The limit is conservative, so
+crossing it is a risk of an unterminated TM mode, not proof that one
+propagates or that S is in error. The geometric ports' degeneracy warnings
+come from the face modes of the selected order. The hybrid port-face preview of
+`geode check` uses the selected order's face pencil, mode capacity and
+channel-completeness validation, matching `geode driven`.
 
 The report's `mesh` block records `element_order` and `n_dofs` (global DOFs
 before PEC elimination); `n_interior` is the order-2 system size. At order 2
