@@ -40,7 +40,6 @@
 mod scratch_support;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use scratch_support::Scratch;
 use serde_json::{Value, json};
@@ -53,29 +52,10 @@ const F_HI: f64 = 1e12;
 
 #[path = "support/cli.rs"]
 mod cli_support;
-use cli_support::spec_from;
-
-fn run(args: &[&str], spec: &Path) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_geode"))
-        .arg(args[0])
-        .arg(spec)
-        .args(&args[1..])
-        .output()
-        .expect("spawn geode")
-}
+use cli_support::{geode_spec, ok_status, spec_from};
 
 fn geode(args: &[&str], spec: &Path) -> Value {
-    let out = run(args, spec);
-    assert!(
-        out.status.success(),
-        "geode {args:?} failed ({}):\nstderr: {}\nstdout: {}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr),
-        String::from_utf8_lossy(&out.stdout)
-    );
-    let v: Value = serde_json::from_slice(&out.stdout).expect("report is JSON");
-    assert_eq!(v["status"], "ok");
-    v
+    ok_status(&geode_spec(args, spec), &format!("geode {args:?}"))
 }
 
 /// The material entry named `group`.
@@ -632,7 +612,7 @@ fn drude_negative_re_eps_with_ams_is_invalid_spec() {
     };
     let below = ams("below.json", json!([1.0, 5.0, 10.0, 20.0]));
     for cmd in ["check", "driven"] {
-        let out = run(&[cmd], &below);
+        let out = geode_spec(&[cmd], &below);
         assert!(!out.status.success(), "{cmd} accepted");
         let v: Value = serde_json::from_slice(&out.stdout).expect("error report is JSON");
         assert_eq!(v["error"]["code"], "invalid_spec", "{cmd}: {v}");
@@ -664,7 +644,7 @@ fn drude_negative_re_eps_with_default_preconditioner_falls_back_to_jacobi_with_a
         v["solver"] = json!({ "mode": "iterative" });
         v["frequencies"] = json!({ "unit": "ghz", "values": [1.0, 5.0, 10.0, 20.0] });
     });
-    let out = run(&["check"], &spec);
+    let out = geode_spec(&["check"], &spec);
     assert!(
         out.status.success(),
         "{}",
@@ -815,7 +795,7 @@ fn unsupported_combinations_are_invalid_spec() {
                 edit(v);
             },
         );
-        let out = run(&["driven"], &spec);
+        let out = geode_spec(&["driven"], &spec);
         assert!(!out.status.success(), "{name} accepted");
         let v: Value = serde_json::from_slice(&out.stdout).expect("error report is JSON");
         assert_eq!(v["error"]["code"], "invalid_spec", "{name}: {v}");
