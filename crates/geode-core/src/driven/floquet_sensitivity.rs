@@ -44,7 +44,8 @@
 //! * **Material** ([`MaterialDesign`]): `ε = ε′ − jε″` per region,
 //!   `∂A/∂ε′_R = −ω²M_R`, `∂A/∂ε″_R = +jω²M_R`. A region may not contain a
 //!   tet that holds a port face: the port medium is a separate, fixed
-//!   `ε_r` ([`FloquetSensitivityError::MaterialTouchesPort`]).
+//!   `ε_r` ([`FloquetSensitivityError::MaterialTouchesPort`]). Requests for
+//!   permeability directions return [`FloquetSensitivityError::InvalidDesign`].
 //! * **Shape** ([`ShapeDesign`]): node-motion velocity columns `∂X/∂θ_i`.
 //!   `∂A/∂X` is the exact forward-mode dual-number Nédélec element kernel of
 //!   [`crate::driven::shape`] (`∂K + (−ω²ε + jωσ) ∂M`), with per-tet `ε`
@@ -651,6 +652,13 @@ impl<'a> Prepared<'a> {
 
         let mut params = Vec::new();
         if let Some(m) = &design.material {
+            if let Some(direction) = m.mu_directions().first() {
+                return Err(invalid(format!(
+                    "Floquet sensitivities do not support permeability direction `{}`; \
+                     remove it from the material design",
+                    direction.name
+                )));
+            }
             if m.region_of_tet().len() != n_tets {
                 return Err(invalid(format!(
                     "the material design labels {} tets, the mesh has {n_tets}",

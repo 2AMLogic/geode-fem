@@ -201,9 +201,10 @@
 //! * a [`DrivenMaterials::MatchedUpml`] volume that is **stretched** (a
 //!   complex `ν`, the actual UPML) or off-diagonal, a [`DrivenMaterials::DiagTensor`]
 //!   or unstretched `MatchedUpml` volume with a port fill bound to a region,
-//!   a diagonal-component [`EpsDirection::axis`] on a region that fills a
-//!   port, and anisotropic (`μ ≠ 1`) fills of a bound port (a `DiagTensor`
-//!   volume, and an unstretched diagonal `MatchedUpml` volume with
+//!   a diagonal-component [`EpsDirection::axis`] or [`MuDirection`] on a
+//!   region that fills a geometric port, and anisotropic (`μ ≠ 1`) fills of a
+//!   bound port (a `DiagTensor` volume, and an unstretched diagonal
+//!   `MatchedUpml` volume with
 //!   `ε_xx/yy/zz`, `μ_xx/yy/zz` and shape columns, is differentiated since
 //!   #1259); a [`MuDirection`] on a region a hybrid port face reads (the 2-D
 //!   pencil takes `μ = 1`);
@@ -1090,7 +1091,8 @@ pub struct SDesign {
     /// whose `ε` fills its guide, if any. A bound port's
     /// [`crate::driven::ports::PortMedium::eps_t`] must equal that region's
     /// `ε` (it follows the region, as the CLI's port medium does, #777).
-    /// Shorter than `wave` means unbound for the rest.
+    /// Shorter than `wave` means unbound for the rest. Permeability
+    /// directions on a bound region are unsupported even at `μ = 1`.
     ///
     /// For a bound, lossless (`ε″ = 0`) propagating port the `ε″` derivative
     /// is the one-sided passive-side derivative (see
@@ -2418,6 +2420,18 @@ impl<'n> Prepared<'n> {
                                     ),
                                     PHASE_2A,
                                     "bind only isotropic dielectric fills (μ = 1)",
+                                ));
+                            }
+                            if let Some(d) = m.mu_directions.iter().find(|d| d.region == r) {
+                                return Err(unsupported(
+                                    format!(
+                                        "permeability direction `{}` on the region bound to wave \
+                                         port {p}",
+                                        d.name
+                                    ),
+                                    PHASE_2A,
+                                    "remove the permeability direction from the bound region; \
+                                     the port admittance derivative only supports dielectric fills",
                                 ));
                             }
                             let tets = tets_on_faces(&face_tets, &port.faces);

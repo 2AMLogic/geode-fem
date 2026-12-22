@@ -2224,6 +2224,31 @@ fn scope_fences_are_loud_typed_errors() {
     };
     expect_unsupported(run(&net_m, &bound, &opts()), "Phase 2a");
 
+    // The permeability direction is unsupported even at a unit-μ base point.
+    let unit_mu = [
+        WavePortSpec::from(
+            w1.clone()
+                .with_medium(PortMedium::isotropic(c64::new(2.0, 0.0), 1.0)),
+        ),
+        WavePortSpec::from(w2.clone()),
+    ];
+    let net_unit_mu = SNetwork {
+        wave: &unit_mu,
+        ..net_m
+    };
+    let bound_mu = SDesign {
+        material: Some(
+            bound
+                .material
+                .clone()
+                .unwrap()
+                .with_mu_directions(vec![MuDirection::new(0, "mu_zz", 2)])
+                .unwrap(),
+        ),
+        ..bound.clone()
+    };
+    expect_unsupported(run(&net_unit_mu, &bound_mu, &opts()), "Phase 2a");
+
     // A region on a port face without a binding, and a binding whose medium
     // does not follow the region: InvalidDesign.
     let vac = [
