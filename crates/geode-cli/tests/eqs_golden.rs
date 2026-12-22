@@ -30,7 +30,7 @@ const EPS_R: [f64; 2] = [4.0, 2.0];
 mod cli_support;
 #[path = "support/static_spec.rs"]
 mod static_spec;
-use cli_support::geode;
+use cli_support::{geode, run_report as run};
 
 fn write_bar(dir: &Path) -> PathBuf {
     let mut mesh = cube_tet_mesh(4, 1.0);
@@ -91,18 +91,6 @@ fn spec(mesh: &Path, s1: f64, s2: f64, section: &str, body: Value) -> Value {
     });
     s[section] = body;
     s
-}
-
-fn run(dir: &Path, sub: &str, name: &str, spec: &Value) -> Result<Value, String> {
-    let path = dir.join(format!("{name}.json"));
-    std::fs::write(&path, serde_json::to_vec(spec).unwrap()).unwrap();
-    let out = geode(&[sub, path.to_str().unwrap()]);
-    let v: Value = serde_json::from_slice(&out.stdout).expect("JSON report");
-    if out.status.success() {
-        Ok(v)
-    } else {
-        Err(v["error"]["message"].as_str().unwrap_or("").to_string())
-    }
 }
 
 struct Rc {

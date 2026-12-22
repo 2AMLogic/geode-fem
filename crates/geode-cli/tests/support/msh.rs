@@ -6,6 +6,35 @@
 #![allow(dead_code)] // each test binary uses a different subset
 
 use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use geode_core::mesh::TetMesh;
+
+/// Write a bar mesh with tagged end faces at x = 0 and x = length.
+pub fn write_uniform_bar(dir: &Path, mesh: &TetMesh, length: f64) -> PathBuf {
+    let face_at = |x: f64| -> Vec<[u32; 3]> {
+        mesh.boundary_faces()
+            .into_iter()
+            .filter(|f| {
+                f.iter()
+                    .all(|&n| (mesh.nodes[n as usize][0] - x).abs() < 1e-12)
+            })
+            .collect()
+    };
+    let (left, right) = (face_at(0.0), face_at(length));
+    assert!(!left.is_empty() && !right.is_empty());
+    let text = write_msh_volumes(
+        &mesh.nodes,
+        &[(1, "bar", mesh.tets.as_slice())],
+        &[
+            (11, "left", left.as_slice()),
+            (12, "right", right.as_slice()),
+        ],
+    );
+    let path = dir.join("bar.msh");
+    std::fs::write(&path, text).unwrap();
+    path
+}
 
 /// Serialize `nodes` / `volumes` (tag, name, tets) / `surfaces` (tag, name,
 /// triangles) as Gmsh MSH 4.1 ASCII (0-based node indices in, 1-based out).
