@@ -2777,8 +2777,8 @@ mod tests {
         let seed = |path: &Path, identity: &serde_json::Value| {
             let mut journal =
                 SolveJournal::load(path, 1, 4, 2, identity, InvocationLimits::none()).unwrap();
-            journal.record_forward(&theta, 0, c64::new(0.5, 0.0), 7.0);
-            journal.record_forward(&theta, 1, c64::new(0.9, 0.0), 7.0);
+            journal.record_forward(&theta, 0, c64::new(0.5, 0.0), 100.0);
+            journal.record_forward(&theta, 1, c64::new(0.9, 0.0), 100.0);
         };
         seed(&path, &identity);
         let matching = fs::read_to_string(&path).unwrap();
@@ -2802,12 +2802,17 @@ mod tests {
             assert!(!dir.path().join(CHECKPOINT_FILE).exists());
         }
         fs::write(&path, &matching).unwrap();
+        // The cached forward pass fits the budget, but the missing adjoint
+        // (reserved from the longest recorded solve) does not.
+        let mut resume = options();
+        resume.stop_after_solves = None;
+        resume.budget_s = 60.0;
         assert!(matches!(
-            restartable_optimize(options()).unwrap(),
+            restartable_optimize(resume).unwrap(),
             Outcome::Paused {
+                reason: Pause::Budget,
                 new_solves: 0,
                 replayed: 2,
-                ..
             }
         ));
         assert_eq!(fs::read_to_string(&path).unwrap(), matching);
