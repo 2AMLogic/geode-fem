@@ -1,10 +1,10 @@
 # Work Plan
 
-Roadmap generated from the current GitHub label state by the Loom Guide role.
+Backlog snapshot generated from the current GitHub label state by the Loom Guide role. See [docs/ROADMAP.md](docs/ROADMAP.md) for project direction.
 Everything between the markers below is regenerated; do not edit it by hand.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-21T20:46:45Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T00:01:43Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -16,7 +16,7 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-_None._
+- **#1626**: Bring CHANGELOG [Unreleased] up to date with features merged since v0.9.0
 
 ## Important
 
@@ -24,7 +24,6 @@ _None._
 
 - **#1255**: [#1251 P1b] Layout schema v2 for IC stacks — holes, 45°, via nets, finite-σ shells, SG13G2 stackup import
 - **#1581**: [#1537 P4c-4] Design A: p=2 re-centre and Palace Floquet cross-check *(held)*
-- **#1626**: Bring CHANGELOG [Unreleased] up to date with features merged since v0.9.0
 - **#1928**: [#1537 P4c-5] Design A: re-centre at p=2, the #1581 forward run misses the -4.50 dB gate *(held)*
 - **#1929**: capability: Palace at the vendored pin on a fleet host, blocks the #1581 cross-check *(held)*
 
@@ -46,10 +45,11 @@ Issues currently being built (`loom:building`).
 
 - **#1259**: [#841 P2a] Material physics gradients — tan δ, dispersive-model (DS/Debye/Drude) and anisotropic ε/μ parameters
 - **#1299**: mshio: error Display dumps unbounded hex of remaining input
-- **#2005**: Reuse the assembled mesh for Design A’s volume-ratio report
 - **#2006**: Design A driver: MMA loop at p=2 from a recorded design, with a per-iteration checkpoint
 - **#2007**: CLI: run wave_ports specs at element_order = 2 (#836 Phase 5a, unblocked by Phase 3b)
-- **#2013**: Share physical-group resolution between tetrahedral and axisymmetric CLI loaders
+- **#2019**: Share dielectric material construction across geode mesh starter specs
+- **#2020**: Share scalar target construction across both CLI mesh geometries
+- **#2024**: Geometric wave ports ignore conductivity in the order-1 port medium
 
 ## PRs Awaiting Review
 
@@ -58,6 +58,8 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#1313**: fix: cap hex dump in mshio parse error Display *(held)*
 - **#1648**: docs: cover every feature merged since v0.9.0 in CHANGELOG [Unreleased] *(held)*
 - **#2016**: feat: restartable MMA Design A driver at p=2 with journaled solves
+- **#2022**: feat: add diagonal permeability columns to the S-matrix sensitivity
+- **#2023**: refactor: share scalar target construction between the CLI mesh loaders
 
 ## Approved (Awaiting Merge)
 
@@ -65,7 +67,7 @@ PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-me
 
 - **#1996**: Bump Repo Skills 0.29.20 -> 0.29.29 *(held: champion merge-risk hold)*
 - **#2000**: build(deps): bump jsonschema from 0.63.2 to 0.64.1 *(held: champion critical-file hold)*
-- **#2011**: refactor: reuse the assembled mesh for Design A volume reports — closes #2005
+- **#2021**: refactor: share dielectric materials across mesh starter specs — closes #2019
 
 ## Proposed
 
@@ -84,6 +86,7 @@ Issues carrying `loom:curated`.
 - **#1626**: Bring CHANGELOG [Unreleased] up to date with features merged since v0.9.0 *(curated)*
 - **#1929**: capability: Palace at the vendored pin on a fleet host, blocks the #1581 cross-check *(curated)* *(held)*
 - **#2006**: Design A driver: MMA loop at p=2 from a recorded design, with a per-iteration checkpoint *(curated)*
+- **#2024**: Geometric wave ports ignore conductivity in the order-1 port medium *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -102,14 +105,14 @@ _None._
 | Bucket | Count |
 |------|-------|
 | Operator merge-risk holds | 2 |
-| Very important | 0 |
-| Important | 5 |
+| Very important | 1 |
+| Important | 4 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 6 |
+| In Progress (`loom:building`) | 7 |
 | Held, no other bucket | 9 |
-| PRs awaiting review | 3 |
+| PRs awaiting review | 5 |
 | Approved PRs awaiting merge | 3 |
-| Curated | 13 |
+| Curated | 14 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 5 |
 <!-- guide:plan-body:end -->
