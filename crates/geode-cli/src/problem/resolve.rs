@@ -327,9 +327,8 @@ pub(super) fn resolve_group_tags(
     }
     lookup.finish()?;
 
-    let scalar = scalar.resolved();
     Ok(GroupTags {
-        material: scalar.material,
+        scalar: scalar.resolved(),
         pec: resolved(pec_tags),
         leontovich: resolved(leon_tags),
         port: resolved(port_tags),
@@ -338,12 +337,6 @@ pub(super) fn resolve_group_tags(
         periodic: resolved_n(periodic_tags),
         upml: resolved(upml_tags),
         floquet: resolved(floquet_tags),
-        capacitance_terminal: scalar.capacitance_terminal,
-        capacitance_ground: scalar.capacitance_ground,
-        conduction_terminal: scalar.conduction_terminal,
-        eqs_terminal: scalar.eqs_terminal,
-        eqs_floating: scalar.eqs_floating,
-        eqs_sample: scalar.eqs_sample,
         heat_region: resolved(heat_region_tags),
         heat_fixed: resolved(heat_fixed_tags),
         heat_terminal: resolved(heat_terminal_tags),
@@ -491,6 +484,97 @@ pub(super) fn resolve_materials(
         dispersion,
         regions,
         sigma_by_tag,
+    })
+}
+
+/// The scalar sections of a spec, each bound to one mesh's elements. A
+/// spec describes one analysis, so at most one of them is `Some`.
+pub(super) struct ScalarTargets {
+    pub(super) capacitance: Option<CapacitanceTarget>,
+    pub(super) conduction: Option<ConductionTarget>,
+    pub(super) eqs: Option<EqsTarget>,
+}
+
+/// Per-element SI conductivity (S/m) from the element's physical tag: the
+/// listed value, `0` for an unlisted (insulating) region.
+fn sigma_si_per_tag(element_tags: &[i32], sigma_by_tag: &BTreeMap<i32, f64>) -> Vec<f64> {
+    element_tags
+        .iter()
+        .map(|t| sigma_by_tag.get(t).copied().unwrap_or(0.0))
+        .collect()
+}
+
+/// Bind the scalar sections of `spec` once their groups resolved
+/// ([`resolve_group_tags`] on a tet mesh, [`resolve_axisymmetric_group_tags`]
+/// on a meridian mesh): the one target-construction stage of both loaders
+/// (issue #2020). `element_tags`, `eps` and `sigma_by_tag` are that mesh's
+/// per-element physical tags, relative permittivity and SI conductivity per
+/// tag; `surface` is the geometry's own boundary lookup. Each per-element
+/// array is built for the section that reads it, so a spec without that
+/// section allocates nothing here.
+pub(super) fn resolve_scalar_targets(
+    spec: &ProblemSpec,
+    tags: &ScalarGroupTags<i32>,
+    element_tags: &[i32],
+    eps: &[c64],
+    sigma_by_tag: &BTreeMap<i32, f64>,
+    surface: &dyn Fn(&str, i32, &str) -> Result<Surface, CliError>,
+) -> Result<ScalarTargets, CliError> {
+    let capacitance = match &spec.capacitance {
+        Some(c) => Some(resolve_capacitance(
+            c,
+            &tags.capacitance_terminal,
+            &tags.capacitance_ground,
+            surface,
+        )?),
+        None => None,
+    };
+    let conduction = match &spec.conduction {
+        Some(c) => Some(resolve_conduction(
+            c,
+            &tags.conduction_terminal,
+            sigma_si_per_tag(element_tags, sigma_by_tag),
+            surface,
+        )?),
+        None => None,
+    };
+    let eqs = match &spec.eqs {
+        Some(e) => {
+            let eps_f_m: Vec<f64> = eps
+                .iter()
+                .map(|x| x.re * geode_core::assembly::electrostatic::EPS_0)
+                .collect();
+            let sigma = sigma_si_per_tag(element_tags, sigma_by_tag);
+            let regions: Vec<EqsRegionTarget> = spec
+                .materials
+                .iter()
+                .zip(&tags.material)
+                .map(|(m, &tag)| EqsRegionTarget {
+                    name: m.physical_group.clone(),
+                    tets: element_tags
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, t)| (*t == tag).then_some(i))
+                        .collect(),
+                })
+                .collect();
+            Some(resolve_eqs(
+                e,
+                &tags.eqs_terminal,
+                &tags.eqs_floating,
+                &tags.eqs_sample,
+                eps_f_m,
+                sigma,
+                regions,
+                surface,
+            )?)
+        }
+        None => None,
+    };
+    Ok(ScalarTargets {
+        capacitance,
+        conduction,
+        eqs,
     })
 }
 
