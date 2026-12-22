@@ -33,10 +33,10 @@ on:
   push:
     branches: [main]
     paths:
-      - 'crates/geode-core/src/waveguide_modes.rs'
-      - 'crates/geode-core/src/lanczos.rs'
-      - 'crates/geode-core/src/eigen.rs'
-      - 'crates/geode-core/src/nedelec_assembly.rs'
+      - 'crates/geode-core/src/analytic/waveguide.rs'
+      - 'crates/geode-core/src/analytic/waveguide/**'
+      - 'crates/geode-core/src/eigen/**'
+      - 'crates/geode-core/src/assembly/**'
       - 'crates/geode-core/src/mesh/**'
       - 'crates/geode-core/tests/rect_waveguide_modes.rs'
       - 'crates/geode-core/tests/faer_qz_debug_overflow_guard.rs'
@@ -46,10 +46,10 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - 'crates/geode-core/src/waveguide_modes.rs'
-      - 'crates/geode-core/src/lanczos.rs'
-      - 'crates/geode-core/src/eigen.rs'
-      - 'crates/geode-core/src/nedelec_assembly.rs'
+      - 'crates/geode-core/src/analytic/waveguide.rs'
+      - 'crates/geode-core/src/analytic/waveguide/**'
+      - 'crates/geode-core/src/eigen/**'
+      - 'crates/geode-core/src/assembly/**'
       - 'crates/geode-core/src/mesh/**'
       - 'crates/geode-core/tests/rect_waveguide_modes.rs'
       - 'crates/geode-core/tests/faer_qz_debug_overflow_guard.rs'
