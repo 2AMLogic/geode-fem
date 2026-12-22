@@ -1254,7 +1254,8 @@ fn journal_prefix(dir: &Path, required_bytes: Option<u64>) -> Result<serde_json:
         hash.update(&buffer[..n]);
         bytes += n as u64;
     }
-    Ok(serde_json::json!({"bytes": bytes, "sha256": format!("{:x}", hash.finalize())}))
+    let digest: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    Ok(serde_json::json!({"bytes": bytes, "sha256": digest}))
 }
 
 /// The checkpoint at `dir`: the MMA checkpoint JSON and the driver's state

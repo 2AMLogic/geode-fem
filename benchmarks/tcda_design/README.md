@@ -581,6 +581,14 @@ with the uninterrupted run's record to the digit
 (`a_run_stopped_after_every_solve_resumes_to_the_uninterrupted_result`, in
 `examples/tcda_design_run.rs`).
 
+Resume requires the executable's build revision to match the revision in
+the run identity. Each checkpoint includes that identity and the length and
+SHA-256 digest of the journal prefix at the end of its iteration. Copy the
+identity, checkpoint and journal together for a worker handoff. A journal
+with additional rows can replay those solves. A missing or changed prefix
+stops the run before the probe. Runs created by the earlier prototype lack
+these bindings and require a fresh directory.
+
 Writes are durable in order. A journal line is one `write` followed by
 `sync_all`, so a kill can only lose the file's tail; that torn line is cut
 off on load and nothing before it is lost. The checkpoint is written to
