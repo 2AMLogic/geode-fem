@@ -1492,28 +1492,28 @@ fn conducting_fill_matches_the_equivalent_complex_eps() {
 fn a_port_face_whose_tets_differ_only_in_sigma_takes_the_hybrid_path() {
     // `left` conducts, `right` does not: the same ε on every tet, so the
     // face used to read as one fill and took a single tet's material.
-    let k0 = 2.0;
+    let k0s = [2.0, 2.5];
+    let k0 = k0s[0];
     let conducting = serde_json::json!({ "physical_group": "left", "eps_r": [1.0, 0.0], "conductivity_s_m": SIGMA_FILL_S_M });
     let split = |name: &str, materials: serde_json::Value| {
         split_spec(name, |v| {
             v["materials"] = materials;
-            v["frequencies"] = serde_json::json!({ "unit": "k0", "values": [k0] });
+            v["frequencies"] = serde_json::json!({ "unit": "k0", "values": k0s });
         })
     };
     let check = |name: &str, materials: serde_json::Value| {
         json(&geode(&["check", split(name, materials).to_str().unwrap()]))
     };
     let plain = serde_json::json!({ "physical_group": "right", "eps_r": [1.0, 0.0] });
-    for (name, materials, port) in [
-        ("sigma-split", serde_json::json!([conducting, plain]), 0),
-        (
-            "sigma-split-swapped",
-            serde_json::json!([{ "physical_group": "left", "eps_r": [1.0, 0.0] },
-                   { "physical_group": "right", "eps_r": [1.0, 0.0], "conductivity_s_m": SIGMA_FILL_S_M }]),
-            1,
-        ),
-    ] {
-        let c = check(name, materials);
+    let preview = check("sigma-split", serde_json::json!([conducting, plain]));
+    let swapped = check(
+        "sigma-split-swapped",
+        serde_json::json!([
+            { "physical_group": "left", "eps_r": [1.0, 0.0] },
+            { "physical_group": "right", "eps_r": [1.0, 0.0], "conductivity_s_m": SIGMA_FILL_S_M }
+        ]),
+    );
+    for (c, port) in [(&preview, 0), (&swapped, 1)] {
         let wp = &c["wave_ports"][port];
         assert_eq!(wp["route"], "hybrid");
         assert_eq!(wp["hybrid"]["reason"], "inhomogeneous");
@@ -1529,6 +1529,21 @@ fn a_port_face_whose_tets_differ_only_in_sigma_takes_the_hybrid_path() {
             .to_str()
             .unwrap(),
     ]));
+    for (i, expected_k0) in k0s.iter().enumerate() {
+        let point = &preview["wave_ports"][0]["hybrid"]["frequencies"][i];
+        let row = &sigma_run["results"][i];
+        assert_eq!(f64_at(&point["k0"]), *expected_k0);
+        assert_eq!(f64_at(&row["k0"]), *expected_k0);
+        let checked = &point["channels"][0]["beta"];
+        let driven = &row["wave_channels"][0]["beta"];
+        assert!(f64_at(&driven[1]) < 0.0);
+        for j in 0..2 {
+            assert!(
+                (f64_at(&checked[j]) - f64_at(&driven[j])).abs() < SIGMA_EQUIV_TOL,
+                "k0 = {expected_k0}: check β = {checked}, driven β = {driven}"
+            );
+        }
+    }
     let complex_run = json(&geode(&[
         "driven",
         split_spec("eps-split-driven", |v| {
