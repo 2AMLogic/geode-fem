@@ -132,16 +132,30 @@ pub fn face_sweep(p: &Problem, index: usize, accuracy: bool) -> Result<HybridFac
         port.opts.accuracy = None;
     }
     let omegas: Vec<f64> = p.frequencies.iter().map(|f| f.k0).collect();
-    let eps_at = |k0: f64| p.eps_at(hz_of(p, k0)).into_owned();
-    // A dispersive spec runs every hybrid port through the dispersive sweep
-    // (the face `ε(ω)` read from the volume), so the preview does too.
-    let dispersive: Option<&dyn Fn(f64) -> Vec<c64>> =
-        (!p.dispersion.is_empty()).then_some(&eps_at);
+    let conducting = h
+        .face
+        .tet_of_tri
+        .iter()
+        .flatten()
+        .any(|&t| p.sigma_tet.get(t).is_some_and(|&s| s != 0.0));
+    // Match the driven face material at this k0, including both dispersion
+    // and the conduction term on each tet adjacent to the face.
+    let eps_at = |k0: f64| {
+        let mut eps = p.eps_at(hz_of(p, k0)).into_owned();
+        if conducting {
+            for (e, &sigma) in eps.iter_mut().zip(&p.sigma_tet) {
+                e.im -= sigma / k0;
+            }
+        }
+        eps
+    };
+    let face_eps: Option<&dyn Fn(f64) -> Vec<c64>> =
+        (conducting || !p.dispersion.is_empty()).then_some(&eps_at);
     match p.hcurl_space.as_ref() {
         Some(space) => {
             solve_hybrid_port_face_sweep_on_space(space, &p.tagged.mesh, &port, index, &omegas)
         }
-        None => solve_hybrid_port_face_sweep(&p.tagged.mesh, &port, index, &omegas, dispersive),
+        None => solve_hybrid_port_face_sweep(&p.tagged.mesh, &port, index, &omegas, face_eps),
     }
     .map_err(|e| hybrid_error(p, 0, e))
 }

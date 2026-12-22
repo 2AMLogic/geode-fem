@@ -287,6 +287,7 @@ fn transverse_isotropic_tensor_fill_uses_mu_t_over_mu_n() {
         eps_t: c64::new(eps_t, 0.0),
         mu_t,
         mu_n,
+        sigma: 0.0,
     };
     let kc = std::f64::consts::PI / a;
     let pts = filled_straight_section(
