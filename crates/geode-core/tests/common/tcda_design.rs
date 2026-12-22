@@ -213,7 +213,7 @@ pub struct RecordedSolve {
 /// torn last line is dropped and everything before it is kept:
 ///
 /// ```text
-/// # geode-tcda-solve-journal 1 order=1 n_params=4 n_points=2
+/// # geode-tcda-solve-journal 2 order=1 n_params=4 n_points=2 identity_sha256=<digest>
 /// D 0 0.0 0.0 0.0 0.0                      # design vector, journal id 0
 /// F 0 0 -0.123 0.456 4.5                   # forward: id, point k, Γ, seconds
 /// A 0 1 0.1 -0.2 0.3 0.4 5.1               # adjoint: id, k, ∂a_k/∂θ, seconds
@@ -226,7 +226,6 @@ pub struct RecordedSolve {
 pub struct SolveJournal {
     file: fs::File,
     path: PathBuf,
-    order: u8,
     n_params: usize,
     n_points: usize,
     /// The design vectors by journal id.
@@ -297,23 +296,29 @@ impl SolveJournal {
 
     /// Opens the journal at `path`, loading what is there, for a run with
     /// `n_params` design variables, `n_points` grid points at element order
-    /// `order`, under `limits`.
+    /// `order`, bound to the full run `identity`, under `limits`.
     ///
     /// # Errors
     ///
-    /// The file is for another `order`, `n_params` or `n_points`, a line
+    /// The file is missing its identity header or belongs to another run, a line
     /// other than a torn last one is malformed, or it cannot be opened.
     pub fn load(
         path: &Path,
         order: u8,
         n_params: usize,
         n_points: usize,
+        identity: &serde_json::Value,
         limits: InvocationLimits,
     ) -> Result<Self, String> {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(identity.to_string().as_bytes());
+        let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        let header = format!(
+            "# geode-tcda-solve-journal 2 order={order} n_params={n_params} n_points={n_points} identity_sha256={digest}"
+        );
         let mut journal = Self {
             file: open_append(path)?,
             path: path.to_path_buf(),
-            order,
             n_params,
             n_points,
             designs: Vec::new(),
@@ -341,12 +346,19 @@ impl SolveJournal {
         // parse successfully, so discard any bytes after the last newline
         // before applying records or appending new ones.
         let intact_end = text.rfind('\n').map_or(0, |i| i + 1);
-        for (i, line) in text[..intact_end].lines().enumerate() {
+        let mut lines = text[..intact_end].lines();
+        if intact_end != 0 && lines.next() != Some(header.as_str()) {
+            return Err(format!(
+                "{} has a missing or mismatched run identity header; it cannot be resumed",
+                path.display()
+            ));
+        }
+        for (i, line) in lines.enumerate() {
             journal.apply_line(line).map_err(|e| {
                 format!(
                     "{} is corrupt at line {}: {e}; it cannot be resumed",
                     path.display(),
-                    i + 1
+                    i + 2
                 )
             })?;
         }
@@ -361,9 +373,7 @@ impl SolveJournal {
                 .map_err(|e| format!("truncating {}: {e}", path.display()))?;
         }
         if intact_end == 0 {
-            journal.write_line(format!(
-                "# geode-tcda-solve-journal 1 order={order} n_params={n_params} n_points={n_points}\n"
-            ))?;
+            journal.write_line(format!("{header}\n"))?;
         }
         Ok(journal)
     }
@@ -373,27 +383,6 @@ impl SolveJournal {
         let Some(tag) = f.first().copied() else {
             return Ok(());
         };
-        if tag == "#" {
-            let get = |key: &str| -> Result<usize, String> {
-                let prefix = format!("{key}=");
-                f.iter()
-                    .find_map(|t| t.strip_prefix(&prefix))
-                    .ok_or_else(|| format!("the header has no {key}"))?
-                    .parse::<usize>()
-                    .map_err(|e| format!("{key}: {e}"))
-            };
-            let (o, n, k) = (get("order")?, get("n_params")?, get("n_points")?);
-            let want = (self.order as usize, self.n_params, self.n_points);
-            return if (o, n, k) == want {
-                Ok(())
-            } else {
-                Err(format!(
-                    "the journal is for order {o}, n_params {n}, n_points {k}; this run is order {}, \
-                     n_params {}, n_points {}",
-                    self.order, self.n_params, self.n_points
-                ))
-            };
-        }
         let id = usize_field(&f, 1)?;
         let k = usize_field(&f, 2).ok();
         match tag {

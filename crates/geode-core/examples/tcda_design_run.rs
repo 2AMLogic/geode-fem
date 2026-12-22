@@ -120,7 +120,9 @@
 //!   and the gradient of every adjoint. A design whose every point is on
 //!   record is not assembled; a point asked for again at the same design is
 //!   answered from the record. A torn last line is cut off on load; nothing
-//!   before it is lost. No factorization is persisted — only its result.
+//!   before it is lost. Its header binds it to the SHA-256 of the full run
+//!   identity, checked even before the first checkpoint. No factorization
+//!   is persisted — only its result.
 //! * **`checkpoint.json`** — the optimizer's own `checkpoint_json` (full
 //!   MMA state and options, bit-exact) after initialization and after every
 //!   completed iteration, with the best feasible iterate and the logical
@@ -1494,7 +1496,8 @@ fn restartable_optimize(r: Restartable) -> Result<Outcome, String> {
     let checkpoint = load_checkpoint(&r.out_dir, &identity)?;
 
     // --------------------------------------------------------- journal
-    let journal = tcda_design::SolveJournal::load(&journal_path, degree, n, k_points, limits)?;
+    let journal =
+        tcda_design::SolveJournal::load(&journal_path, degree, n, k_points, &identity, limits)?;
     println!(
         "journal: {} forward and {} adjoint solves on record ({}); budget {}",
         journal.n_recorded(tcda_design::SolveKind::Forward),
@@ -1749,6 +1752,7 @@ fn restartable_optimize(r: Restartable) -> Result<Outcome, String> {
         degree,
         n,
         k_points,
+        &identity,
         tcda_design::InvocationLimits {
             stop_after_solves: r
                 .stop_after_solves
@@ -2751,6 +2755,64 @@ mod tests {
         assert!(load_checkpoint(dir.path(), &identity).unwrap().is_some());
     }
 
+    #[test]
+    fn a_partial_probe_requires_the_matching_journal_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let foreign = tempfile::tempdir().unwrap();
+        let options = || {
+            let mut r = tiny(dir.path().to_owned(), 1);
+            r.timing_only = true;
+            r.stop_after_solves = Some(0);
+            r
+        };
+        assert!(matches!(
+            restartable_optimize(options()).unwrap(),
+            Outcome::Paused { .. }
+        ));
+        let path = dir.path().join(SOLVES_FILE);
+        let identity: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.path().join(RUN_IDENTITY_FILE)).unwrap())
+                .unwrap();
+        let theta = [0.0; 4];
+        let seed = |path: &Path, identity: &serde_json::Value| {
+            let mut journal =
+                SolveJournal::load(path, 1, 4, 2, identity, InvocationLimits::none()).unwrap();
+            journal.record_forward(&theta, 0, c64::new(0.5, 0.0), 7.0);
+            journal.record_forward(&theta, 1, c64::new(0.9, 0.0), 7.0);
+        };
+        seed(&path, &identity);
+        let matching = fs::read_to_string(&path).unwrap();
+        let foreign_path = foreign.path().join(SOLVES_FILE);
+        let mut other = identity.clone();
+        other["source_revision"] = serde_json::json!("another-revision");
+        seed(&foreign_path, &other);
+        let foreign_journal = fs::read_to_string(&foreign_path).unwrap();
+        let rows = matching.split_once('\n').unwrap().1;
+        // A copied journal, a legacy dimensions-only header, and a missing
+        // header must all be rejected before the first checkpoint or replay.
+        for invalid in [
+            foreign_journal,
+            format!("# geode-tcda-solve-journal 1 order=1 n_params=4 n_points=2\n{rows}"),
+            rows.to_owned(),
+        ] {
+            fs::write(&path, &invalid).unwrap();
+            let err = restartable_optimize(options()).unwrap_err();
+            assert!(err.contains("run identity header"), "{err}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
+            assert!(!dir.path().join(CHECKPOINT_FILE).exists());
+        }
+        fs::write(&path, &matching).unwrap();
+        assert!(matches!(
+            restartable_optimize(options()).unwrap(),
+            Outcome::Paused {
+                new_solves: 0,
+                replayed: 2,
+                ..
+            }
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), matching);
+    }
+
     /// A budget that is spent before the first solve pauses cleanly:
     /// identity written, nothing solved, no checkpoint, no partial record.
     /// The pause is not an MMA failure — the resumed run's failed-evaluation
@@ -3102,7 +3164,9 @@ table_h_plane_db = [[-6.0]]
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(SOLVES_FILE);
         let theta = [0.0; 4];
-        let mut journal = SolveJournal::load(&path, 1, 4, 2, InvocationLimits::none()).unwrap();
+        let identity = serde_json::json!({"test": "torn row"});
+        let mut journal =
+            SolveJournal::load(&path, 1, 4, 2, &identity, InvocationLimits::none()).unwrap();
         journal.record_forward(&theta, 0, c64::new(0.5, 0.0), 2.0);
         drop(journal);
         let intact = fs::read(&path).unwrap();
@@ -3112,7 +3176,8 @@ table_h_plane_db = [[-6.0]]
             let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
             write!(file, "{truncated}").unwrap();
             drop(file);
-            let mut journal = SolveJournal::load(&path, 1, 4, 2, InvocationLimits::none()).unwrap();
+            let mut journal =
+                SolveJournal::load(&path, 1, 4, 2, &identity, InvocationLimits::none()).unwrap();
             assert_eq!(fs::read(&path).unwrap(), intact);
             assert_eq!(journal.forward(&theta, 0), Some(c64::new(0.5, 0.0)));
             assert!(journal.forward(&theta, 1).is_none());
@@ -3143,7 +3208,11 @@ table_h_plane_db = [[-6.0]]
         ));
         let theta = [0.0; 4];
         let path = dir.path().join(SOLVES_FILE);
-        let mut j = SolveJournal::load(&path, 1, 4, 2, InvocationLimits::none()).unwrap();
+        let identity =
+            serde_json::from_str(&fs::read_to_string(dir.path().join(RUN_IDENTITY_FILE)).unwrap())
+                .unwrap();
+        let mut j =
+            SolveJournal::load(&path, 1, 4, 2, &identity, InvocationLimits::none()).unwrap();
         for (k, value) in [0.1, 0.9].into_iter().enumerate() {
             j.record_forward(&theta, k, c64::new(value, 0.0), 1.0);
             j.record_adjoint(&theta, k, &[0.0; 4], [33.0, 7.0][k]);
@@ -3174,15 +3243,18 @@ table_h_plane_db = [[-6.0]]
         let theta = vec![0.1, 0.0, 1e-9, 3.0];
         let grad = vec![-1.5e-7, 0.0, 2.25, -4.0];
         let gamma = c64::new(0.123456789012345, -0.9876543210987);
+        let identity = serde_json::json!({"test": "round trip"});
         {
-            let mut j = SolveJournal::load(&path, 1, 4, 2, InvocationLimits::none()).unwrap();
+            let mut j =
+                SolveJournal::load(&path, 1, 4, 2, &identity, InvocationLimits::none()).unwrap();
             assert!(j.forward_values(&theta).is_none());
             j.record_forward(&theta, 1, gamma, 4.5);
             j.record_adjoint(&theta, 0, &grad, 5.25);
             assert_eq!(j.n_new, 2);
             assert_eq!(j.n_new_adjoint, 1);
         }
-        let mut j = SolveJournal::load(&path, 1, 4, 2, InvocationLimits::none()).unwrap();
+        let mut j =
+            SolveJournal::load(&path, 1, 4, 2, &identity, InvocationLimits::none()).unwrap();
         assert_eq!(j.forward(&theta, 1), Some(gamma));
         assert_eq!(j.adjoint(&theta, 0), Some(grad.as_slice()));
         assert!(
@@ -3199,7 +3271,7 @@ table_h_plane_db = [[-6.0]]
         );
         assert_eq!(j.design_solves(&theta, SolveKind::Forward), (2, 5.5));
         assert_eq!(j.design_solves(&theta, SolveKind::Adjoint), (1, 5.25));
-        assert!(SolveJournal::load(&path, 2, 4, 2, InvocationLimits::none()).is_err());
-        assert!(SolveJournal::load(&path, 1, 52, 2, InvocationLimits::none()).is_err());
+        assert!(SolveJournal::load(&path, 2, 4, 2, &identity, InvocationLimits::none()).is_err());
+        assert!(SolveJournal::load(&path, 1, 52, 2, &identity, InvocationLimits::none()).is_err());
     }
 }

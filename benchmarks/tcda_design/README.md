@@ -582,8 +582,10 @@ with the uninterrupted run's record to the digit
 `examples/tcda_design_run.rs`).
 
 Resume requires the executable's build revision to match the revision in
-the run identity. Each checkpoint includes that identity and the length and
-SHA-256 digest of the journal prefix at the end of its iteration. Copy the
+the run identity. The journal header contains a SHA-256 digest of the full
+run identity, checked before any replay, even before the first checkpoint.
+Each checkpoint includes that identity and the length and SHA-256 digest
+of the journal prefix at the end of its iteration. Copy the
 identity, checkpoint and journal together for a worker handoff. A journal
 with additional rows can replay those solves. A missing or changed prefix
 stops the run before the probe. Runs created by the earlier prototype lack

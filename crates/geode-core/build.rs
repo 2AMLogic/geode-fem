@@ -39,13 +39,26 @@ fn record_source_revision() {
             .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
     }
     println!("cargo:rerun-if-env-changed=GEODE_GIT_SHA");
-    for name in ["HEAD", "packed-refs"]
-        .into_iter()
-        .map(String::from)
-        .chain(git(&["symbolic-ref", "-q", "HEAD"]))
-    {
-        if let Some(path) = git(&["rev-parse", "--git-path", &name]) {
-            println!("cargo:rerun-if-changed={path}");
+    let git_path =
+        |name: &str| git(&["rev-parse", "--git-path", name]).map(std::path::PathBuf::from);
+    if let Some(head) = git_path("HEAD").filter(|p| p.exists()) {
+        println!("cargo:rerun-if-changed={}", head.display());
+    }
+    if let Some(branch) = git(&["symbolic-ref", "-q", "HEAD"]).and_then(|r| git_path(&r)) {
+        if branch.exists() {
+            // A loose ref takes precedence over a packed ref. Its removal
+            // (e.g. by pack-refs) triggers the next invocation.
+            println!("cargo:rerun-if-changed={}", branch.display());
+        } else {
+            if let Some(packed) = git_path("packed-refs").filter(|p| p.exists()) {
+                println!("cargo:rerun-if-changed={}", packed.display());
+            }
+            // Watch the nearest existing ref directory so the creation of
+            // a loose ref also triggers the script. Watching a missing
+            // file directly makes Cargo rebuild on every invocation.
+            if let Some(parent) = branch.ancestors().skip(1).find(|p| p.is_dir()) {
+                println!("cargo:rerun-if-changed={}", parent.display());
+            }
         }
     }
     let revision = git(&["rev-parse", "--verify", "HEAD"])
