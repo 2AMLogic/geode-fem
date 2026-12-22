@@ -1705,7 +1705,8 @@ sensitivity `frequencies` keeps the original `s11_mag_sq` report above.
   `eps_inf` / `omega_p_rad_s` / `gamma_rad_s` (`drude`), in the model's own
   unit. The adjoint runs per frequency at the forward's own `ε(ω)` and
   includes both the volume derivative and the port derivative when the region
-  fills a geometric port. It costs no extra solves. `--check-gradient` re-runs
+  fills a geometric port. A permittivity parameter on that face must vary the
+  whole fill. The gradient costs no extra solves. `--check-gradient` re-runs
   the shipped dispersive forward with the parameter moved. A dispersive group admits `dispersion` parameters only
   (a constant-`ε` kind on it is `invalid_spec`), and a spec with a hybrid wave port
   and a dispersive material is not differentiable yet.

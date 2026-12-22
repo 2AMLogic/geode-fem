@@ -459,6 +459,25 @@ pub(super) fn validate_hybrid_routes(
 ) -> Result<(), CliError> {
     for (w, ws) in wave_ports.iter().zip(&spec.wave_ports) {
         if w.hybrid.is_none() {
+            // Equal fills from distinct groups share a geometric port at the design
+            // point. Varying just one permittivity would reroute it to a hybrid port.
+            if !m.dispersion.is_empty()
+                && w.fill.groups.len() > 1
+                && let Some(sens) = &spec.sensitivity
+                && let Some(group) = sens
+                    .parameters
+                    .iter()
+                    .filter(|p| p.kind.is_material() && p.kind != SensitivityParameterKind::Sigma)
+                    .filter_map(|p| p.physical_group.as_ref())
+                    .find(|g| w.fill.groups.contains(g))
+            {
+                return Err(invalid(format!(
+                    "`sensitivity` on `{group}` changes only part of geometric port `{}`'s fill. \
+                     Its face would become inhomogeneous and require a hybrid port. Use one \
+                     material group across the port face or vary a group away from it",
+                    w.surface.name
+                )));
+            }
             let field = if ws.impedance_definition.is_some() {
                 Some("impedance_definition")
             } else if ws.hybrid.is_some() {

@@ -1319,6 +1319,10 @@ fn dispersive_geometric_fill_agrees_with_forward_at_each_frequency() {
         );
         let sensitivity = assert_fd_agreement(&report, name);
         assert_every_parameter_is_live(&sensitivity, name);
+        let entries = sensitivity["entries"].as_array().unwrap();
+        for i in 0..2 {
+            assert!(entries.iter().any(|e| e["index"] == json!([i])), "{name}");
+        }
         let rows = report["results"].as_array().unwrap();
         assert_eq!(rows.len(), 2);
         let fill = |row: &Value| f64_at(&row["materials"][0]["eps_r"][0]);
@@ -1327,21 +1331,38 @@ fn dispersive_geometric_fill_agrees_with_forward_at_each_frequency() {
 }
 
 #[test]
-fn dispersive_hybrid_sensitivity_names_the_unsupported_port() {
+fn dispersive_sensitivity_rejects_hybrid_and_partially_varied_port_faces() {
     let mesh = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../geode-core/tests/fixtures/microstrip_line_smoke.msh");
-    let spec = slab_spec("dispersive-hybrid", Ports::Wave, |v| {
-        v["mesh"]["path"] = json!(mesh);
-        v["boundary_conditions"]["pec"] = json!(["shield", "strip"]);
-        v["materials"] = json!([{"physical_group": "substrate", "dispersion": {
-            "model": "debye", "eps_inf": 3.0,
-            "poles": [{"delta_eps": 1.0, "tau_s": 1e-11}]}}]);
-        v["sensitivity"]["parameters"] = json!([{"kind": "dispersion",
-            "physical_group": "substrate", "model_parameter": "eps_inf"}]);
-    });
-    let msg = check_err(&spec);
-    for needle in ["dispersion", "sensitivity", "hybrid wave port", "port_in"] {
-        assert!(msg.contains(needle), "{msg}");
+    let model = json!({"model": "debye", "eps_inf": 3.0,
+        "poles": [{"delta_eps": 1.0, "tau_s": 1e-11}]});
+    for (name, pec, needles) in [
+        (
+            "hybrid",
+            json!(["shield", "strip"]),
+            ["dispersion", "hybrid wave port"],
+        ),
+        (
+            "partial-fill",
+            json!(["shield"]),
+            ["substrate", "inhomogeneous"],
+        ),
+    ] {
+        let spec = slab_spec(name, Ports::Wave, |v| {
+            v["mesh"]["path"] = json!(mesh);
+            v["boundary_conditions"]["pec"] = pec;
+            v["frequencies"]["values"] = json!([0.1]);
+            v["materials"] = json!([
+                {"physical_group": "substrate", "dispersion": model},
+                {"physical_group": "air", "dispersion": model}
+            ]);
+            v["sensitivity"]["parameters"] = json!([{"kind": "dispersion",
+                "physical_group": "substrate", "model_parameter": "eps_inf"}]);
+        });
+        let msg = check_err(&spec);
+        for needle in needles.into_iter().chain(["sensitivity", "port_in"]) {
+            assert!(msg.contains(needle), "{name}: {msg}");
+        }
     }
 }
 
