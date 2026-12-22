@@ -39,12 +39,15 @@
 //! reported as `q: null` (lossless). Measured (debug, loaded host):
 //! ~40 s per solve.
 
+#[path = "support/cli.rs"]
+mod cli_support;
 #[path = "support/scratch.rs"]
 mod scratch_support;
 
-use scratch_support::{Scratch, ScratchFile};
+use cli_support::{geode_spec, ok, spec_from};
+use scratch_support::Scratch;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use geode_core::constants::C_M_PER_S;
 
@@ -58,41 +61,25 @@ fn fixture() -> PathBuf {
 }
 
 fn run_eigen(spec: &Path, outdir: Option<&Path>) -> serde_json::Value {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_geode"));
-    cmd.arg("eigen").arg(spec);
+    let mut args = vec![OsStr::new("eigen")];
     if let Some(dir) = outdir {
-        cmd.arg("--outdir").arg(dir);
+        args.extend([OsStr::new("--outdir"), dir.as_os_str()]);
     }
-    let out = cmd.output().expect("spawn geode");
-    assert!(
-        out.status.success(),
-        "geode eigen failed ({}):\nstderr: {}\nstdout: {}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr),
-        String::from_utf8_lossy(&out.stdout)
-    );
-    serde_json::from_slice(&out.stdout).expect("report is JSON")
+    ok(&geode_spec(&args, spec), "geode eigen")
 }
 
 /// The fixture with every region's `eps_r` replaced by `ε′(1 − j tan δ)`,
-/// written to a scratch file (mesh path made absolute).
-fn spec_with_tan_delta(tan_d: f64) -> ScratchFile {
-    let raw = std::fs::read_to_string(fixture()).unwrap();
-    let mut v: serde_json::Value = serde_json::from_str(&raw).unwrap();
-    let mesh = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../geode-core/tests/fixtures/sphere.msh")
-        .canonicalize()
-        .expect("sphere mesh exists");
-    v["mesh"]["path"] = mesh.to_str().unwrap().into();
-    for m in v["materials"].as_array_mut().unwrap() {
-        m["eps_r"] = serde_json::json!([EPS_RE, -EPS_RE * tan_d]);
-    }
-    let text = serde_json::to_string_pretty(&v).unwrap();
-    ScratchFile::write(
-        "geode-cli-sphere-lossy-",
-        &tan_d.to_string(),
-        "spec.json",
-        text,
+/// written into the scratch `dir` (mesh path made absolute).
+fn spec_with_tan_delta(dir: &Path, tan_d: f64) -> PathBuf {
+    spec_from(
+        "sphere_lossy_pec_golden.json",
+        dir,
+        &format!("{tan_d}.json"),
+        |v| {
+            for m in v["materials"].as_array_mut().unwrap() {
+                m["eps_r"] = serde_json::json!([EPS_RE, -EPS_RE * tan_d]);
+            }
+        },
     )
 }
 
@@ -214,7 +201,8 @@ fn sphere_lossy_cavity_matches_exact_tan_delta_and_q() {
     // that is removed on drop (also on panic).
     let outdir_dir = Scratch::new("geode-cli-sphere-lossy-out-", "low");
     let outdir = outdir_dir.join("out");
-    let high = spec_with_tan_delta(0.1);
+    let spec_dir = Scratch::new("geode-cli-sphere-lossy-", "specs");
+    let high = spec_with_tan_delta(&spec_dir, 0.1);
 
     // Both solves concurrently (each ~40 s in debug).
     let (low_report, high_report) = std::thread::scope(|s| {
@@ -282,8 +270,9 @@ fn sphere_high_q_lossy_cavity_reports_finite_q() {
     /// Solver-level agreement with the exact `½·cot(δ/2)`; measured
     /// `≤ 8.2e-14`, so this keeps a `1e3` margin.
     const PHYS_REL_TOL: f64 = 1e-10;
-    let low = spec_with_tan_delta(5e-9);
-    let high = spec_with_tan_delta(1e-10);
+    let spec_dir = Scratch::new("geode-cli-sphere-lossy-", "high-q");
+    let low = spec_with_tan_delta(&spec_dir, 5e-9);
+    let high = spec_with_tan_delta(&spec_dir, 1e-10);
     let (low_report, high_report) = std::thread::scope(|s| {
         let h = s.spawn(|| run_eigen(&high, None));
         (
