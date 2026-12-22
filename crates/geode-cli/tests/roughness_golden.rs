@@ -34,7 +34,6 @@ mod scratch_support;
 
 use std::f64::consts::PI;
 use std::path::Path;
-use std::process::Command;
 
 use scratch_support::Scratch;
 use serde_json::{Value, json};
@@ -46,24 +45,10 @@ const HURAY: (f64, f64, f64) = (0.5e-6, 14.0, 1.0e-10);
 
 #[path = "support/cli.rs"]
 mod cli_support;
-use cli_support::spec_from;
+use cli_support::{geode_spec, ok_status, spec_from};
 
 fn geode(args: &[&str], spec: &Path) -> Value {
-    let out = Command::new(env!("CARGO_BIN_EXE_geode"))
-        .args(args)
-        .arg(spec)
-        .output()
-        .expect("spawn geode");
-    assert!(
-        out.status.success(),
-        "geode {args:?} failed ({}):\nstderr: {}\nstdout: {}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr),
-        String::from_utf8_lossy(&out.stdout)
-    );
-    let v: Value = serde_json::from_slice(&out.stdout).expect("report is JSON");
-    assert_eq!(v["status"], "ok");
-    v
+    ok_status(&geode_spec(args, spec), &format!("geode {args:?}"))
 }
 
 fn driven(spec: &Path) -> Value {
@@ -162,11 +147,7 @@ fn invalid_roughness_is_invalid_spec() {
             &format!("bad{i}.json"),
             |v| leontovich(v)["roughness"] = block.clone(),
         );
-        let out = Command::new(env!("CARGO_BIN_EXE_geode"))
-            .arg("check")
-            .arg(&spec)
-            .output()
-            .expect("spawn geode");
+        let out = geode_spec(&["check"], &spec);
         assert!(!out.status.success(), "{block} accepted");
         let v: Value = serde_json::from_slice(&out.stdout).expect("error report is JSON");
         assert_eq!(v["status"], "error");
