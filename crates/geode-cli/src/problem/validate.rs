@@ -459,6 +459,25 @@ pub(super) fn validate_hybrid_routes(
 ) -> Result<(), CliError> {
     for (w, ws) in wave_ports.iter().zip(&spec.wave_ports) {
         if w.hybrid.is_none() {
+            // Equal fills from distinct groups share a geometric port at the design
+            // point. Varying just one permittivity would reroute it to a hybrid port.
+            if !m.dispersion.is_empty()
+                && w.fill.groups.len() > 1
+                && let Some(sens) = &spec.sensitivity
+                && let Some(group) = sens
+                    .parameters
+                    .iter()
+                    .filter(|p| p.kind.is_material() && p.kind != SensitivityParameterKind::Sigma)
+                    .filter_map(|p| p.physical_group.as_ref())
+                    .find(|g| w.fill.groups.contains(g))
+            {
+                return Err(invalid(format!(
+                    "`sensitivity` on `{group}` changes only part of geometric port `{}`'s fill. \
+                     Its face would become inhomogeneous and require a hybrid port. Use one \
+                     material group across the port face or vary a group away from it",
+                    w.surface.name
+                )));
+            }
             let field = if ws.impedance_definition.is_some() {
                 Some("impedance_definition")
             } else if ws.hybrid.is_some() {
@@ -530,6 +549,12 @@ pub(super) fn validate_hybrid_routes(
     }
     let anisotropic = !m.eps_diag.is_empty() || !m.mu_diag.is_empty();
     if !m.dispersion.is_empty() {
+        if spec.sensitivity.is_some() {
+            return Err(invalid(format!(
+                "`sensitivity` with `materials[].dispersion` does not support hybrid wave port `{name}`: \
+                 its frequency-dependent face modes are not differentiated. Use geometric wave ports or lumped ports"
+            )));
+        }
         if anisotropic {
             return Err(invalid(format!(
                 "a dispersive spec with hybrid wave ports (`{name}`) needs isotropic materials: \
@@ -725,18 +750,6 @@ pub(super) fn validate_dispersion(
         return Err(invalid(format!(
             "{at} is not supported by `geode {}`: {why}",
             analysis.name()
-        )));
-    }
-    if spec.sensitivity.is_some() && !spec.wave_ports.is_empty() {
-        // Lumped ports only for now: a wave port's face solves are built at
-        // one frequency, so a dispersive fill or a dispersive volume next
-        // to a port would differentiate a different forward than the
-        // report's (Epic #841 Phase 2a, issue #1259).
-        return Err(invalid(format!(
-            "{at} cannot be combined with a `sensitivity` section on a spec with `wave_ports`: \
-             the N-port adjoint differentiates the dispersive forward per frequency for lumped \
-             ports only (a dispersive wave-port fill is the remaining part of issue #1259; use \
-             lumped `ports`, or a constant `eps_r`)"
         )));
     }
     if spec.sweep.as_ref().is_some_and(|s| s.adaptive.is_some()) {

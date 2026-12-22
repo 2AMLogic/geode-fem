@@ -499,14 +499,6 @@ fn dispersion_validation() {
             serde_json::json!({"sweep": {"adaptive": {}}}),
             "sweep.adaptive",
         ),
-        (
-            // Lumped ports differentiate a dispersive forward (#1259); a
-            // wave port's face solves are single-frequency.
-            serde_json::json!({"sensitivity": {"parameters": [
-                {"physical_group": "sub", "kind": "dispersion", "model_parameter": "eps_r"}
-            ]}, "wave_ports": [{"physical_group": "w"}]}),
-            "wave_ports",
-        ),
     ] {
         let m = msg(spec(mat(ds.clone()), extra.clone()));
         assert!(

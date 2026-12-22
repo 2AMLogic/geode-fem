@@ -983,15 +983,6 @@ fn unsupported_n_port_combinations_are_rejected_naming_the_gap() {
             &["direct", "non-goal"],
         ),
         (
-            "dispersive",
-            Box::new(|v| {
-                v["materials"] = json!([{"physical_group": "slab",
-                    "dispersion": {"model": "djordjevic_sarkar", "eps_r": 4.4,
-                                   "tan_delta": 0.02, "f_ref_hz": 1e9}}]);
-            }),
-            &["dispersion", "sensitivity", "wave_ports", "#1259"],
-        ),
-        (
             // An `eps_r_diag` group takes `eps_r` only (issue #1259): the
             // slab's `eps_r_imag` is the first kind refused.
             "anisotropic-loss-kind",
@@ -1335,6 +1326,71 @@ fn model_param(name: &str, pole: Option<usize>) -> Value {
         v["pole"] = json!(k);
     }
     v
+}
+
+#[test]
+fn dispersive_geometric_fill_agrees_with_forward_at_each_frequency() {
+    for (name, ports) in [("wave", Ports::Wave), ("mixed", Ports::Mixed)] {
+        let spec = slab_spec(name, ports, |v| {
+            // Straddle the Debye relaxation while staying below the guide's TM limit.
+            v["frequencies"]["values"] = json!([1.9, 2.6]);
+            v["materials"] = json!([{"physical_group": "guide", "dispersion": {
+                "model": "debye", "eps_inf": 1.2,
+                "poles": [{"delta_eps": 0.8, "tau_s": 1.4e-11}]}}]);
+            v["sensitivity"]["parameters"] = json!([{"kind": "dispersion",
+                "physical_group": "guide", "model_parameter": "delta_eps", "pole": 0}]);
+        });
+        let report = ok(
+            &geode(&["driven", spec.to_str().unwrap(), "--check-gradient"]),
+            name,
+        );
+        let sensitivity = assert_fd_agreement(&report, name);
+        assert_every_parameter_is_live(&sensitivity, name);
+        let entries = sensitivity["entries"].as_array().unwrap();
+        for i in 0..2 {
+            assert!(entries.iter().any(|e| e["index"] == json!([i])), "{name}");
+        }
+        let rows = report["results"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        let fill = |row: &Value| f64_at(&row["materials"][0]["eps_r"][0]);
+        assert!((fill(&rows[0]) - fill(&rows[1])).abs() > 0.04);
+    }
+}
+
+#[test]
+fn dispersive_sensitivity_rejects_hybrid_and_partially_varied_port_faces() {
+    let mesh = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../geode-core/tests/fixtures/microstrip_line_smoke.msh");
+    let model = json!({"model": "debye", "eps_inf": 3.0,
+        "poles": [{"delta_eps": 1.0, "tau_s": 1e-11}]});
+    for (name, pec, needles) in [
+        (
+            "hybrid",
+            json!(["shield", "strip"]),
+            ["dispersion", "hybrid wave port"],
+        ),
+        (
+            "partial-fill",
+            json!(["shield"]),
+            ["substrate", "inhomogeneous"],
+        ),
+    ] {
+        let spec = slab_spec(name, Ports::Wave, |v| {
+            v["mesh"]["path"] = json!(mesh);
+            v["boundary_conditions"]["pec"] = pec;
+            v["frequencies"]["values"] = json!([0.1]);
+            v["materials"] = json!([
+                {"physical_group": "substrate", "dispersion": model},
+                {"physical_group": "air", "dispersion": model}
+            ]);
+            v["sensitivity"]["parameters"] = json!([{"kind": "dispersion",
+                "physical_group": "substrate", "model_parameter": "eps_inf"}]);
+        });
+        let msg = check_err(&spec);
+        for needle in needles.into_iter().chain(["sensitivity", "port_in"]) {
+            assert!(msg.contains(needle), "{name}: {msg}");
+        }
+    }
 }
 
 #[test]
