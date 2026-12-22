@@ -229,7 +229,7 @@ Driven example (the spiral-inductor golden input,
 | `materials[].physical_group` | string | name of a **dimension-3** physical group |
 | `materials[].eps_r` | `[re, im]`, `im ≤ 0` (eigen: `re > 0`; capacitance: `im = 0`, `re > 0`; inductance: omit or `[1, 0]`); default `[1, 0]` (vacuum, for every analysis: a `materials` entry may omit `eps_r`) | complex relative permittivity, `exp(+jωt)` convention: `ε_r = ε'(1 − j·tan δ)`. `im > 0` (gain) is rejected |
 | `materials[].mu_r` | float > 0, default `1` (additive in v1, issue #714) | real relative permeability. Honoured **only by `geode inductance`**; every other analysis rejects `mu_r ≠ 1` (for a permeable region in `driven` / `extract` / `eigen` give `mu_r_diag`, three equal components for an isotropic one) |
-| `materials[].conductivity_s_m` | float `≥ 0`, S/m; omit for a non-conducting region (additive, issue #1254); `driven` / `extract` only | **volumetric conductivity**: adds the conduction term `jωσM` to the driven operator (`exp(+jωt)`, so `Im ε_eff = −σ/ω`; natural units `σ·η₀·length_unit_m`, like `leontovich[].conductivity_s_m`). Absent or `0` leaves the spec byte-identical. A Drude region with `ω_p² = σγ/ε₀`, `γ → ∞` is the same medium. `driven` `sensitivity` differentiates it (`kind: "sigma"`); `eigen` / `capacitance` / `inductance` reject `σ > 0` — see [`spiral_inductor_sigma.json`](examples/driven/README.md#explicit-conductivity-silicon-issue-1254) |
+| `materials[].conductivity_s_m` | float `≥ 0`, S/m; omit for a non-conducting region (additive, issue #1254); `driven` / `extract` only | **volumetric conductivity**: adds the conduction term `jωσM` to the driven operator (`exp(+jωt)`, so `Im ε_eff = −σ/ω`; natural units `σ·η₀·length_unit_m`, like `leontovich[].conductivity_s_m`). Absent or `0` leaves the spec byte-identical. A Drude region with `ω_p² = σγ/ε₀`, `γ → ∞` is the same medium. A geometric wave port whose face the material fills takes the same medium — `ε_t − jσ/ω` at each frequency (issue #2024) — and a port face whose tets differ in `σ` alone is inhomogeneous (hybrid path). `driven` `sensitivity` differentiates it (`kind: "sigma"`, port term included); `eigen` / `capacitance` / `inductance` reject `σ > 0` — see [`spiral_inductor_sigma.json`](examples/driven/README.md#explicit-conductivity-silicon-issue-1254) |
 | `materials[].eps_r_diag` | optional `{"xx": [re, im], "yy": …, "zz": …}`, each `im ≤ 0` (additive, issue #760) | **diagonal anisotropic** permittivity in mesh axes; replaces `eps_r` (omit it) and cannot be combined with `dispersion`. `driven` / `extract` / `eigen` (eigen: every `re > 0`) and `capacitance` (every component real, `> 0`); rejected by `inductance`. A `driven` `sensitivity` differentiates its components (`eps_r` → `<group>.eps_r_xx` / `_yy` / `_zz`, issue #1259); the other analyses reject it with `sensitivity` — see [Anisotropic materials](#anisotropic-materials-issue-760) |
 | `materials[].mu_r_diag` | optional `{"xx": μ, "yy": μ, "zz": μ}`, each finite `> 0` (additive, issue #760) | **diagonal anisotropic** real permeability in mesh axes; replaces `mu_r` (omit it). `driven` / `extract` / `eigen` and `inductance`; rejected by `capacitance` and with `sensitivity` |
 | `materials[].dispersion` | optional (additive, #757 / #761); driven / extract dense sweeps only | frequency-dependent permittivity, one of `{"model": "djordjevic_sarkar", "eps_r": ε′, "tan_delta": tan δ, "f_ref_hz": f_ref}` (optional `f_low_hz` = `1e3`, `f_high_hz` = `1e12`), `{"model": "debye", "eps_inf": ε∞, "poles": [{"delta_eps": Δε, "tau_s": τ}, …]}` or `{"model": "drude", "eps_inf": ε∞, "omega_p_rad_s": ω_p, "gamma_rad_s": γ}`; replaces `eps_r` (which must then be omitted) — see [Dispersive dielectrics](#dispersive-dielectrics-issue-757) |
@@ -837,7 +837,8 @@ face makes `check` noticeably slower.
 
 **Filled wave ports** (issue #777). The guide at a wave port may be
 filled with any **homogeneous** medium: a scalar `eps_r` (lossy or not),
-a dispersive model, or a diagonal `eps_r_diag` / `mu_r_diag` that is
+a dispersive model, a conducting material (`conductivity_s_m`, issue
+#2024), or a diagonal `eps_r_diag` / `mu_r_diag` that is
 isotropic in the port plane. The port reads its medium from the volume
 tets touching its face; `check` and `driven` echo it as
 `wave_ports[].medium`. The mode shapes and `k_c` are geometric and do not
@@ -856,13 +857,19 @@ the power normalization (`√(y_k/y_j)`, and `√(y/k₀)` in a mixed spec).
 is evaluated at the first sweep frequency for that report, and at each
 frequency for the solve. A lossy fill gives a complex `β` with `Im β <
 0` (the decaying outgoing branch); a channel is reported `propagating`
-when `Re β > |Im β|`. Vacuum ports are bit-identical to the pre-#777
+when `Re β > |Im β|`. A conducting fill is that lossy medium at each
+frequency, `ε_t = eps_r − jσ/k₀` (σ in natural units, the volume's own
+`jωσ` conduction term), so `conductivity_s_m` and the equivalent complex
+`eps_r` give the same `β` and S under the dense and the `sweep.adaptive`
+sweep alike, and such rows report `sigma_max`. Vacuum ports are
+bit-identical to the pre-#777
 solver. Rejected with `invalid_spec` (from `check` too), never silently
 treated as vacuum:
 
 - (no longer rejected, issue #807: a port face touching **more than one
   material** — by value: two groups with identical materials are one
-  fill — is routed to the
+  fill, and two that differ in `conductivity_s_m` alone are two (issue
+  #2024) — is routed to the
   [hybrid path](#hybrid-wave-ports-microstrip-stripline-inhomogeneous-faces-issue-807));
 - an anisotropic fill with **unequal in-plane components** (e.g.
   `eps_r_diag.xx ≠ yy` on a z-normal port), or with any anisotropy on a
@@ -1715,7 +1722,9 @@ sensitivity `frequencies` keeps the original `s11_mag_sq` report above.
   the same zero-extra-solve adjoint, gradient per S/m. At `σ = 0` the
   FD self-check is one-sided (a negative `σ` is gain). A `sigma` parameter on
   a region that bounds a hybrid port's face is `invalid_spec` (σ there changes
-  the port's modes).
+  the port's modes). On the region that fills a **geometric** wave port the
+  port medium follows it (`ε_t − jσ/ω`, issue #2024) and the gradient
+  includes the port term, `∂y/∂σ = −jω/(2β)`.
   On a group with `materials[].eps_r_diag` (issue #1259), one `eps_r`
   parameter is **three** report parameters — `<group>.eps_r_xx`,
   `<group>.eps_r_yy`, `<group>.eps_r_zz`, in that order (`kind` stays
@@ -3541,7 +3550,9 @@ Additive in v1 (issue #683) — always present in `check`, present in
   `n_port_edges`, `n_interior_port_edges` (the modal problem size),
   `area`, `normal`, `n_modes`, `a_inc`, `medium` (additive, issue #777:
   `physical_groups` touching the face, `eps_r_t` `[re, im]` — a
-  dispersive fill as in `regions[].eps_r` — `mu_r_t`, `mu_r_n`), and
+  dispersive fill as in `regions[].eps_r`, a conducting one as written
+  (its `conductivity_s_m` is the per-frequency `−jσ/k₀`, not part of
+  `eps_r_t`) — `mu_r_t`, `mu_r_n`), and
   `modes` — `null` in `check` (no modal solve), else one entry per mode:
   `mode`, `channel` (flat S-matrix index), `k_c` (rad / mesh unit),
   `cutoff_hz` (the filled cutoff `k_c/√(Re ε_t·μ_n)`). Additive, issue

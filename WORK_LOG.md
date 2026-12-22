@@ -9,6 +9,20 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 - [2026-10](work_log/WORK_LOG_2026-10.md)
 
+### 2026-12-22
+
+- **PR #2029**: fix: give geometric wave ports the fill's conductivity
+- **PR #2027**: test: share geode launch and report helpers across material goldens
+- **PR #2022**: feat: add diagonal permeability columns to the S-matrix sensitivity
+- **PR #2023**: refactor: share scalar target construction between the CLI mesh loaders
+- **PR #2015**: feat: run wave-port specs at element_order 2 with a warn-only TM guard
+- **PR #2021**: refactor: share dielectric materials across mesh starter specs
+- **Issue #2024** (closed): Geometric wave ports ignore conductivity in the order-1 port medium
+- **Issue #2026** (closed): Share geode subprocess and report handling in material CLI goldens
+- **Issue #2020** (closed): Share scalar target construction across both CLI mesh geometries
+- **Issue #2007** (closed): CLI: run wave_ports specs at element_order = 2 (#836 Phase 5a, unblocked by Phase 3b)
+- **Issue #2019** (closed): Share dielectric material construction across geode mesh starter specs
+
 ### 2026-12-21
 
 - **PR #2011**: refactor: reuse the assembled mesh for Design A volume reports

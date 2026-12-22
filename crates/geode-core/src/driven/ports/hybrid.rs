@@ -1228,7 +1228,9 @@ pub type DispersiveEps<'a> = &'a dyn Fn(f64) -> Vec<c64>;
 ///
 /// Geometric ([`WavePortSpec::Geometric`]) ports keep their fixed
 /// [`super::PortMedium`]: use them only on faces whose fill is not
-/// dispersive.
+/// dispersive. A conducting fill needs no per-`ω` `ε` here — the medium's
+/// own [`super::PortMedium::sigma`] gives `ε_t − jσ/ω` at every `ω`
+/// (issue #2024).
 ///
 /// # Errors
 ///

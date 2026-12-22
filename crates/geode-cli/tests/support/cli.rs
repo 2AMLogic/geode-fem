@@ -20,6 +20,19 @@ pub fn geode(args: &[&str]) -> Output {
         .expect("spawn geode")
 }
 
+/// [`geode`] with the native `spec` path as the argument right after the
+/// subcommand `args[0]`, before the trailing flags in `args[1..]` (such as
+/// `--outdir`); the path reaches the child as an OS string, never a lossy
+/// `&str`.
+pub fn geode_spec(args: &[&str], spec: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_geode"))
+        .arg(args[0])
+        .arg(spec)
+        .args(&args[1..])
+        .output()
+        .expect("spawn geode")
+}
+
 /// The `geode-cli` crate's manifest directory.
 pub fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

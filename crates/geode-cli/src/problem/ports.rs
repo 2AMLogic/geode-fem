@@ -50,11 +50,22 @@ impl PortMaterials<'_> {
             .unwrap_or([self.mu_r[t]; 3])
     }
 
+    /// Tet `t`'s natural-unit conductivity (0 on an insulating tet or a
+    /// spec without `conductivity_s_m`).
+    fn sigma_of(&self, t: usize) -> f64 {
+        self.sigma_tet.get(t).copied().unwrap_or(0.0)
+    }
+
     /// Whether tets `a` and `b` carry the same material by value (at every
-    /// sweep frequency for a dispersive one).
+    /// sweep frequency for a dispersive one): `ε`, `μ` and `σ`. Two tets
+    /// that differ in `σ` alone are not one fill — a geometric port takes
+    /// a single tet's medium, so such a face is inhomogeneous and goes to
+    /// the hybrid path, whose face sees each tet's own `ε − jσ/ω`
+    /// (issue #2024).
     fn same_material(&self, a: usize, b: usize) -> bool {
         if self.mu_diag_of(a) != self.mu_diag_of(b)
             || self.eps_diag_of(a, None) != self.eps_diag_of(b, None)
+            || self.sigma_of(a) != self.sigma_of(b)
         {
             return false;
         }
@@ -366,7 +377,10 @@ impl PortMaterials<'_> {
         let dispersive = tags
             .keys()
             .any(|tag| self.dispersion.iter().any(|d| d.tag == *tag));
-        let lossy = dispersive || tags.values().any(|&t| self.eps[t].im != 0.0);
+        let lossy = dispersive
+            || tags
+                .values()
+                .any(|&t| self.eps[t].im != 0.0 || self.sigma_of(t) != 0.0);
         let face = if lossy {
             HybridPortFace::from_volume_lossy(mesh, faces, self.eps)
         } else {
@@ -672,6 +686,7 @@ impl PortMaterials<'_> {
             eps_t: c64::new(1.0, 0.0),
             mu_t,
             mu_n: 1.0,
+            sigma: 0.0,
         };
         // Per frequency: the axial ε_n and the geometric wavenumber in the
         // fill, k₀·√(Re ε_n·μ_t) (what the TM cutoff and the axial mesh

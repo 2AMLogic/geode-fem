@@ -382,7 +382,8 @@ pub struct HybridPortDef {
     /// fill, complex `ε` (at the reference frequency for a dispersive fill)
     /// otherwise.
     pub face: HybridPortFace,
-    /// Some face triangle bounds a lossy tet (`Im ε_r ≠ 0`), or a
+    /// Some face triangle bounds a lossy tet (`Im ε_r ≠ 0`), a conducting
+    /// one (`σ > 0`: the face sees `ε − jσ/ω`, issue #2024), or a
     /// dispersive one: the complex-symmetric port pencil.
     pub lossy: bool,
     /// Some face triangle bounds a dispersive tet: the face `ε(ω)` is
@@ -1143,7 +1144,11 @@ impl Problem {
 
     /// The [`PortMedium`] filling wave port `w` at `hz` (issue #777): the
     /// fill's transverse `ε_t` (its dispersive model at `hz`, else the
-    /// constant `ε_r`), transverse `μ_t` and axial `μ_n`. A vacuum fill
+    /// constant `ε_r`), transverse `μ_t` and axial `μ_n`, and — a
+    /// conducting fill (issue #2024) — its natural-unit `σ`
+    /// ([`Problem::sigma_tet`]), which the medium turns into `ε_t − jσ/ω`
+    /// at each `ω` it is evaluated at, exactly as the volume's conduction
+    /// term does. A fill of `eps_r = 1`, `mu_r = 1` without conductivity
     /// is exactly [`PortMedium::VACUUM`].
     pub fn port_medium_at(&self, w: &WavePortDef, hz: f64) -> PortMedium {
         self.port_medium_impl(w, Some(hz))
@@ -1151,7 +1156,8 @@ impl Problem {
 
     /// [`Problem::port_medium_at`] with a dispersive fill at its
     /// reference frequency (the `ε_r` that [`Problem::eps`] and
-    /// `regions[].eps_r` hold).
+    /// `regions[].eps_r` hold); a conducting fill keeps its `σ`, so the
+    /// medium is still `ε_t − jσ/ω` at every frequency it is solved at.
     pub fn port_medium(&self, w: &WavePortDef) -> PortMedium {
         self.port_medium_impl(w, None)
     }
@@ -1230,14 +1236,21 @@ impl Problem {
             Some(m) => transverse_and_normal(m, w.fill.normal_axis),
             None => (self.mu_r[t], self.mu_r[t]),
         };
-        PortMedium { eps_t, mu_t, mu_n }
+        let sigma = self.sigma_tet.get(t).copied().unwrap_or(0.0);
+        PortMedium {
+            eps_t,
+            mu_t,
+            mu_n,
+            sigma,
+        }
     }
 
     /// Rebuild every hybrid wave port's face from the current mesh nodes and
     /// [`Problem::eps`] (issue #883): the finite-difference self-check of a
     /// sensitivity moves nodes / changes a region's `ε_r` and re-runs the
     /// shipped forward, whose hybrid faces must follow — exactly as
-    /// [`load`] builds them (lossy when a face tet is lossy or dispersive).
+    /// [`load`] builds them (lossy when a face tet is lossy, conducting or
+    /// dispersive).
     ///
     /// # Errors
     ///
@@ -1248,11 +1261,9 @@ impl Problem {
             let Some(h) = &mut w.hybrid else { continue };
             let faces = &w.surface.triangles;
             let lossy = h.dispersive
-                || h.face
-                    .tet_of_tri
-                    .iter()
-                    .flatten()
-                    .any(|&t| self.eps[t].im != 0.0);
+                || h.face.tet_of_tri.iter().flatten().any(|&t| {
+                    self.eps[t].im != 0.0 || self.sigma_tet.get(t).is_some_and(|&s| s != 0.0)
+                });
             let face = if lossy {
                 HybridPortFace::from_volume_lossy(mesh, faces, &self.eps)
             } else {
