@@ -1165,6 +1165,11 @@ fn n_port_kinds_and_observables_are_driven_only_and_check_gradient_needs_a_secti
 /// slab's `Im ε_eff = −σ_nat/k₀ ≈ −7` is a strongly lossy, smooth point.
 const SLAB_SIGMA_S_M: f64 = 5.0;
 
+/// Conductivity (S/m) of the `guide` region that fills both TE₁₀ port
+/// faces: `σ_nat ≈ 0.377`, a lossy but propagating fill (`Im ε_eff ≈
+/// −0.16` at k₀ = 2.3).
+const PORT_FILL_SIGMA_S_M: f64 = 0.1;
+
 /// A slab-guide spec whose slab conducts (`conductivity_s_m`, `None`: absent)
 /// and differentiates `σ` and `ε′` of the slab.
 fn sigma_spec(name: &str, ports: Ports, sigma: Option<f64>) -> ScratchFile {
@@ -1200,6 +1205,28 @@ fn volumetric_sigma_gradient_agrees_with_the_shipped_forward() {
         assert_eq!(s["parameters"][0]["kind"], "sigma");
         assert_eq!(f64_at(&s["parameters"][0]["value"]), SLAB_SIGMA_S_M);
     }
+    // The conducting region is the geometric ports' own fill (issue
+    // #2024): the port medium follows it as `ε_t − jσ/ω` at every
+    // frequency, and the adjoint differentiates that port term too.
+    let spec = slab_spec("sigma-port-fill", Ports::Wave, |v| {
+        v["materials"] = json!([
+            {"physical_group": "guide", "eps_r": [1.0, 0.0], "conductivity_s_m": PORT_FILL_SIGMA_S_M},
+            {"physical_group": "slab", "eps_r": SLAB_EPS},
+        ]);
+        v["sensitivity"]["parameters"] = json!([
+            {"kind": "sigma", "physical_group": "guide"},
+            {"kind": "eps_r", "physical_group": "guide"},
+            {"kind": "eps_r", "physical_group": "slab"},
+        ]);
+    });
+    let r = ok(
+        &geode(&["driven", spec.to_str().unwrap(), "--check-gradient"]),
+        "geode driven --check-gradient (σ port fill)",
+    );
+    let s = assert_fd_agreement(&r, "σ port fill");
+    assert_every_parameter_is_live(&s, "σ port fill");
+    assert_eq!(s["parameters"][0]["kind"], "sigma");
+    assert_eq!(f64_at(&s["parameters"][0]["value"]), PORT_FILL_SIGMA_S_M);
 }
 
 #[test]
