@@ -1565,10 +1565,15 @@ fn a_lossy_or_conducting_hybrid_face_is_rejected_at_order_two() {
                 msg.contains("element_order = 2 is not supported with")
                     && msg.contains("wave port")
                     && msg.contains("`port_in`")
-                    && msg.contains("#1905")
-                    && msg.contains("use element_order = 1"),
+                    && msg.contains("#1905"),
                 "{name}: {msg}"
             );
+            if name == "conducting" {
+                assert!(msg.contains("use a non-conducting port face"), "{msg}");
+                assert!(!msg.contains("element_order = 1"), "{msg}");
+            } else {
+                assert!(msg.contains("use element_order = 1"), "{msg}");
+            }
         }
         // Order 1: the lossy / conducting hybrid path runs, `check` admits it.
         json_ok(&geode(&[
@@ -1644,7 +1649,10 @@ fn conducting_geometric_faces_are_rejected_at_order_two() {
         for cmd in ["check", "driven"] {
             let msg = error_message(&geode(&[cmd, spec.to_str().unwrap()]), cmd, "invalid_spec");
             assert!(
-                msg.contains("conducting fill") && msg.contains("port_in"),
+                msg.contains("conducting fill")
+                    && msg.contains("port_in")
+                    && msg.contains("use a non-conducting port face")
+                    && !msg.contains("element_order = 1"),
                 "{msg}"
             );
         }

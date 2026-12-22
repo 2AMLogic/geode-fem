@@ -104,7 +104,7 @@ impl PortMaterials<'_> {
         {
             return Err(invalid(format!(
                 "element_order = 2 is not supported with wave port `{name}`: its face is \
-                 on a conducting fill (issue #1905); use element_order = 1 or a non-conducting port face"
+                 on a conducting fill (issue #1905); use a non-conducting port face"
             )));
         }
 
