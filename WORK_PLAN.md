@@ -4,7 +4,7 @@ Backlog snapshot generated from the current GitHub label state by the Loom Guide
 Everything between the markers below is regenerated; do not edit it by hand.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T19:50:38Z (snapshot; compare against live labels)_
+_Generated: 2026-12-23T07:37:17Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -44,7 +44,6 @@ Issues currently being built (`loom:building`).
 
 - **#1299**: mshio: error Display dumps unbounded hex of remaining input
 - **#2006**: Design A driver: MMA loop at p=2 from a recorded design, with a per-iteration checkpoint
-- **#2041**: Share the ngspice batch runner in the capacitance and inductance CLI tests
 
 ## PRs Awaiting Review
 
@@ -52,7 +51,6 @@ PRs waiting on Judge (`loom:review-requested`).
 
 - **#1313**: fix: cap hex dump in mshio parse error Display *(held)*
 - **#1648**: docs: cover every feature merged since v0.9.0 in CHANGELOG [Unreleased] *(held)*
-- **#2042**: test: share ngspice batch runner across SPICE golden CLI tests
 
 ## Approved (Awaiting Merge)
 
@@ -64,7 +62,6 @@ PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-me
 
 Issues carrying `loom:curated`.
 
-- **#926**: CUDA f32 matmul runs as TF32 on Ampere+: matrix-free driven COCG stagnates on A100 (audit remaining f32 matmul sites) *(curated)* *(held)*
 - **#1083**: [conformal v5] New experiments for conformal-antenna-diffopt v5 (umbrella) *(curated)*
 - **#1086**: [conformal v5] E3: Dense S11 sweep plus radiated/dissipated power balance for initial and optimized designs *(curated)* *(held)*
 - **#1090**: [conformal v5] E5b: Meep dielectric-density optimization of the substrate (structured-grid optimizer vs GEODE) *(curated)* *(held)*
@@ -97,11 +94,11 @@ _None._
 | Very important | 1 |
 | Important | 4 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 3 |
-| Held, no other bucket | 9 |
-| PRs awaiting review | 3 |
+| In Progress (`loom:building`) | 2 |
+| Held, no other bucket | 8 |
+| PRs awaiting review | 2 |
 | Approved PRs awaiting merge | 1 |
-| Curated | 12 |
+| Curated | 11 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 5 |
 <!-- guide:plan-body:end -->

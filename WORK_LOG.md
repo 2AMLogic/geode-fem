@@ -9,8 +9,16 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 - [2026-10](work_log/WORK_LOG_2026-10.md)
 
+### 2026-12-23
+
+- **Issue #926** (closed): CUDA f32 matmul runs as TF32 on Ampere+: matrix-free driven COCG stagnates on A100 (audit remaining f32 matmul sites)
+- **Issue #1063** (closed): Transmon paper v8: operator decisions (title, anchor meaning, validation claim) + v7 review carry-overs
+
 ### 2026-12-22
 
+- **PR #2042**: test: share ngspice batch runner across SPICE golden CLI tests
+- **Issue #2044** (closed): Align the ngspice scalar parse diagnostic with its documentation
+- **Issue #2041** (closed): Share the ngspice batch runner in the capacitance and inductance CLI tests
 - **PR #2039**: fix(ci): repoint dead geode-core path filters in two workflows
 - **PR #1996**: Bump Repo Skills 0.29.20 -> 0.29.29
 - **PR #2038**: test(cli): share uniform-bar writer and static report runner
@@ -850,19 +858,4 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 - **PR #1250**: fix(security): replace legacy ZIP backends and update Tokio
 - **Issue #1249** (closed): fix(security): integrate ZIP compatibility fixes and Tokio update
-
-### 2026-10-23
-
-- **PR #1248**: fix: update Ratatui core to remove vulnerable LRU
-- **PR #1246**: papers/README: rows for the flow-revised versions
-- **PR #1244**: Antenna paper v12: reorder and gloss for reading flow
-- **PR #1245**: Transmon paper v23: reading-flow revision
-- **PR #1243**: Motor paper v22: reading-flow revision of v21
-- **PR #1242**: Motor paper v21: coarse/validation simulation terminology and future work
-- **PR #1240**: fix(security): remove lexical backend from Gmsh parser
-- **PR #1238**: fix(security): patch compatible Rust dependencies
-- **PR #1235**: Papers: short titles (antenna v11, transmon v22, motor v20)
-- **Issue #1247** (closed): fix(security): update Ratatui core to remove vulnerable LRU
-- **Issue #1239** (closed): Replace the Gmsh lexical backend while preserving numeric input compatibility
-- **Issue #1236** (closed): Patch current TLS and RustSec lockfile findings
 
