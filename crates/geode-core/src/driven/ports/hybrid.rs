@@ -1175,7 +1175,8 @@ fn wave_layout(out: MixedPortSpecSweep) -> WavePortSpecSweep {
 /// - [`DrivenError::InvalidPort`]: an empty port set, a zero drive, a mode
 ///   length mismatch, a hybrid face edge missing from `mesh`, a non-positive
 ///   ω for a hybrid port, a propagating face mode that is not a reported
-///   channel, a complex pair in a reported slot;
+///   channel, a complex pair in a reported slot. For port-specific errors,
+///   the index counts lumped ports first, then wave ports in input order;
 /// - [`DrivenError::Solve`]: a failed hybrid mode solve, lost mode identity
 ///   between two frequencies;
 /// - [`DrivenError::UnsupportedMatrixFree`] for the matrix-free mode;
@@ -1227,7 +1228,9 @@ pub type DispersiveEps<'a> = &'a dyn Fn(f64) -> Vec<c64>;
 ///
 /// Geometric ([`WavePortSpec::Geometric`]) ports keep their fixed
 /// [`super::PortMedium`]: use them only on faces whose fill is not
-/// dispersive.
+/// dispersive. A conducting fill needs no per-`ω` `ε` here — the medium's
+/// own [`super::PortMedium::sigma`] gives `ε_t − jσ/ω` at every `ω`
+/// (issue #2024).
 ///
 /// # Errors
 ///
@@ -1541,6 +1544,7 @@ fn mixed_spec_sweep<B: burn::tensor::backend::Backend>(
         let mut reported: Vec<ChanAt> = Vec::with_capacity(n_reported);
         let mut termination: Vec<ChanAt> = Vec::new();
         for (p_idx, state) in ports.iter_mut().enumerate() {
+            let index = n_lumped + p_idx;
             match state {
                 PortState::Geometric { fluxes } => {
                     let WavePortSpec::Geometric(port) = &wave[p_idx] else {
@@ -1561,7 +1565,7 @@ fn mixed_spec_sweep<B: burn::tensor::backend::Backend>(
                     let WavePortSpec::Hybrid(port) = &wave[p_idx] else {
                         unreachable!("port state matches its spec")
                     };
-                    let (rep, term) = hs.channels_at(port, p_idx, omega, oi, step == 0)?;
+                    let (rep, term) = hs.channels_at(port, index, omega, oi, step == 0)?;
                     reported.extend(rep);
                     termination.extend(term);
                 }
@@ -1570,7 +1574,7 @@ fn mixed_spec_sweep<B: burn::tensor::backend::Backend>(
                         unreachable!("port state matches its spec")
                     };
                     let (rep, term) =
-                        ls.channels_at(port, p_idx, omega, oi, step == 0, face_eps)?;
+                        ls.channels_at(port, index, omega, oi, step == 0, face_eps)?;
                     reported.extend(rep);
                     termination.extend(term);
                 }
@@ -1893,8 +1897,36 @@ pub fn solve_hybrid_port_face_sweep(
     omegas: &[f64],
     eps_at: Option<DispersiveEps<'_>>,
 ) -> Result<HybridFaceSweep, DrivenError> {
+    face_sweep_on_space(None, mesh, port, index, omegas, eps_at)
+}
+
+/// Preview a hybrid port on an order-pluggable space using the same
+/// channel validation, tracking and diagnostics as the driven sweep.
+///
+/// # Errors
+/// As [`solve_hybrid_port_face_sweep`], including unsupported lossy faces.
+pub fn solve_hybrid_port_face_sweep_on_space(
+    space: &HcurlSpace,
+    mesh: &TetMesh,
+    port: &HybridWavePort,
+    index: usize,
+    omegas: &[f64],
+) -> Result<HybridFaceSweep, DrivenError> {
+    super::wave_p2::check_space(space, mesh)?;
+    let space = (space.order() == ElementOrder::P2).then_some(space);
+    face_sweep_on_space(space, mesh, port, index, omegas, None)
+}
+
+fn face_sweep_on_space(
+    space: Option<&HcurlSpace>,
+    mesh: &TetMesh,
+    port: &HybridWavePort,
+    index: usize,
+    omegas: &[f64],
+    eps_at: Option<DispersiveEps<'_>>,
+) -> Result<HybridFaceSweep, DrivenError> {
     let edges = mesh.edges();
-    let mut state = new_hybrid_state(None, mesh, &edges, port, index, omegas, eps_at.is_some())?;
+    let mut state = new_hybrid_state(space, mesh, &edges, port, index, omegas, eps_at.is_some())?;
     let mut order: Vec<usize> = (0..omegas.len()).collect();
     order.sort_by(|&a, &b| omegas[a].total_cmp(&omegas[b]));
     for (step, &oi) in order.iter().enumerate() {

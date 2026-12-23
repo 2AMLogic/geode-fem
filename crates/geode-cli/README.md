@@ -229,8 +229,8 @@ Driven example (the spiral-inductor golden input,
 | `materials[].physical_group` | string | name of a **dimension-3** physical group |
 | `materials[].eps_r` | `[re, im]`, `im ≤ 0` (eigen: `re > 0`; capacitance: `im = 0`, `re > 0`; inductance: omit or `[1, 0]`); default `[1, 0]` (vacuum, for every analysis: a `materials` entry may omit `eps_r`) | complex relative permittivity, `exp(+jωt)` convention: `ε_r = ε'(1 − j·tan δ)`. `im > 0` (gain) is rejected |
 | `materials[].mu_r` | float > 0, default `1` (additive in v1, issue #714) | real relative permeability. Honoured **only by `geode inductance`**; every other analysis rejects `mu_r ≠ 1` (for a permeable region in `driven` / `extract` / `eigen` give `mu_r_diag`, three equal components for an isotropic one) |
-| `materials[].conductivity_s_m` | float `≥ 0`, S/m; omit for a non-conducting region (additive, issue #1254); `driven` / `extract` only | **volumetric conductivity**: adds the conduction term `jωσM` to the driven operator (`exp(+jωt)`, so `Im ε_eff = −σ/ω`; natural units `σ·η₀·length_unit_m`, like `leontovich[].conductivity_s_m`). Absent or `0` leaves the spec byte-identical. A Drude region with `ω_p² = σγ/ε₀`, `γ → ∞` is the same medium. `driven` `sensitivity` differentiates it (`kind: "sigma"`); `eigen` / `capacitance` / `inductance` reject `σ > 0` — see [`spiral_inductor_sigma.json`](examples/driven/README.md#explicit-conductivity-silicon-issue-1254) |
-| `materials[].eps_r_diag` | optional `{"xx": [re, im], "yy": …, "zz": …}`, each `im ≤ 0` (additive, issue #760) | **diagonal anisotropic** permittivity in mesh axes; replaces `eps_r` (omit it) and cannot be combined with `dispersion`. `driven` / `extract` / `eigen` (eigen: every `re > 0`) and `capacitance` (every component real, `> 0`); rejected by `inductance` and with `sensitivity` — see [Anisotropic materials](#anisotropic-materials-issue-760) |
+| `materials[].conductivity_s_m` | float `≥ 0`, S/m; omit for a non-conducting region (additive, issue #1254); `driven` / `extract` only | **volumetric conductivity**: adds the conduction term `jωσM` to the driven operator (`exp(+jωt)`, so `Im ε_eff = −σ/ω`; natural units `σ·η₀·length_unit_m`, like `leontovich[].conductivity_s_m`). Absent or `0` leaves the spec byte-identical. A Drude region with `ω_p² = σγ/ε₀`, `γ → ∞` is the same medium. A geometric wave port whose face the material fills takes the same medium — `ε_t − jσ/ω` at each frequency (issue #2024) — and a port face whose tets differ in `σ` alone is inhomogeneous (hybrid path). `driven` `sensitivity` differentiates it (`kind: "sigma"`, port term included); `eigen` / `capacitance` / `inductance` reject `σ > 0` — see [`spiral_inductor_sigma.json`](examples/driven/README.md#explicit-conductivity-silicon-issue-1254) |
+| `materials[].eps_r_diag` | optional `{"xx": [re, im], "yy": …, "zz": …}`, each `im ≤ 0` (additive, issue #760) | **diagonal anisotropic** permittivity in mesh axes; replaces `eps_r` (omit it) and cannot be combined with `dispersion`. `driven` / `extract` / `eigen` (eigen: every `re > 0`) and `capacitance` (every component real, `> 0`); rejected by `inductance`. A `driven` `sensitivity` differentiates its components (`eps_r` → `<group>.eps_r_xx` / `_yy` / `_zz`, issue #1259); the other analyses reject it with `sensitivity` — see [Anisotropic materials](#anisotropic-materials-issue-760) |
 | `materials[].mu_r_diag` | optional `{"xx": μ, "yy": μ, "zz": μ}`, each finite `> 0` (additive, issue #760) | **diagonal anisotropic** real permeability in mesh axes; replaces `mu_r` (omit it). `driven` / `extract` / `eigen` and `inductance`; rejected by `capacitance` and with `sensitivity` |
 | `materials[].dispersion` | optional (additive, #757 / #761); driven / extract dense sweeps only | frequency-dependent permittivity, one of `{"model": "djordjevic_sarkar", "eps_r": ε′, "tan_delta": tan δ, "f_ref_hz": f_ref}` (optional `f_low_hz` = `1e3`, `f_high_hz` = `1e12`), `{"model": "debye", "eps_inf": ε∞, "poles": [{"delta_eps": Δε, "tau_s": τ}, …]}` or `{"model": "drude", "eps_inf": ε∞, "omega_p_rad_s": ω_p, "gamma_rad_s": γ}`; replaces `eps_r` (which must then be omitted) — see [Dispersive dielectrics](#dispersive-dielectrics-issue-757) |
 | `boundary_conditions.pec[]` | strings | **dimension-2** groups whose edges are eliminated (tangential E = 0). Unnamed surfaces are natural (PMC-like) boundaries |
@@ -575,7 +575,8 @@ when the feed section is lengthened, against 3.6e-3 below TM₁₁
 [adaptive](#adaptive-sweep-parallel-frequencies-and-progress-issue-708))
 with a sweep frequency at or above a wave port's **TM limit**. The
 message names the port, the limit and the first offending frequency in
-Hz.
+Hz. At `element_order = 2` the limit is warn-only instead (see
+[Element order](#element-order-element_order-issue-1265)).
 
 The limit sits at least 5 % below an estimate of the TM cutoff. The estimate
 starts from the lowest Dirichlet eigenvalue `k_c^TM` of the P1
@@ -792,11 +793,10 @@ confirming solve at the other order failed, so the pair was kept
 distinct) and `wave_port_degeneracy_unavailable` (the check itself
 failed on a run whose sweep succeeded).
 
-The CLI's geometric ports are p=1 (there is no element-order field
-yet), so the gap a message quotes is the p=1 gap of the modes in the
-report. The decision compares the same p=1 and p=2 face solves
-whichever order a port runs at, so a p=2 port of the same face would
-get the same warnings for the same pairs. `geode check` reports the
+For geometric ports, the selected `element_order` determines which
+mode gaps are candidates and which gap the warning quotes. A candidate
+is checked at the other order, so the two orders can flag different
+pairs. `geode check` reports the
 same warnings (issue #959): the same kinds, ports and messages, in the
 same place in `warnings[]` (after `preconditioner_fallback`, before the
 hybrid ports' warnings) and on stderr, without the sweep. A
@@ -806,7 +806,7 @@ skipped: they have their own cluster diagnostics
 (`multiplicity_uncertified`, `cluster_split`,
 `non_canonical_cluster_basis`).
 
-In `driven` the check costs nothing extra (issue #952): each geometric
+At order 1 in `driven`, the check costs nothing extra (issue #952): each geometric
 port's face is solved once per run (one raw mode solve, plus the
 confirming p=2 solve when the face has a candidate pair), and the
 degeneracy notes, the `--touchstone` classification, the sensitivity's
@@ -837,7 +837,8 @@ face makes `check` noticeably slower.
 
 **Filled wave ports** (issue #777). The guide at a wave port may be
 filled with any **homogeneous** medium: a scalar `eps_r` (lossy or not),
-a dispersive model, or a diagonal `eps_r_diag` / `mu_r_diag` that is
+a dispersive model, a conducting material (`conductivity_s_m`, issue
+#2024), or a diagonal `eps_r_diag` / `mu_r_diag` that is
 isotropic in the port plane. The port reads its medium from the volume
 tets touching its face; `check` and `driven` echo it as
 `wave_ports[].medium`. The mode shapes and `k_c` are geometric and do not
@@ -856,13 +857,19 @@ the power normalization (`√(y_k/y_j)`, and `√(y/k₀)` in a mixed spec).
 is evaluated at the first sweep frequency for that report, and at each
 frequency for the solve. A lossy fill gives a complex `β` with `Im β <
 0` (the decaying outgoing branch); a channel is reported `propagating`
-when `Re β > |Im β|`. Vacuum ports are bit-identical to the pre-#777
+when `Re β > |Im β|`. A conducting fill is that lossy medium at each
+frequency, `ε_t = eps_r − jσ/k₀` (σ in natural units, the volume's own
+`jωσ` conduction term), so `conductivity_s_m` and the equivalent complex
+`eps_r` give the same `β` and S under the dense and the `sweep.adaptive`
+sweep alike, and such rows report `sigma_max`. Vacuum ports are
+bit-identical to the pre-#777
 solver. Rejected with `invalid_spec` (from `check` too), never silently
 treated as vacuum:
 
 - (no longer rejected, issue #807: a port face touching **more than one
   material** — by value: two groups with identical materials are one
-  fill — is routed to the
+  fill, and two that differ in `conductivity_s_m` alone are two (issue
+  #2024) — is routed to the
   [hybrid path](#hybrid-wave-ports-microstrip-stripline-inhomogeneous-faces-issue-807));
 - an anisotropic fill with **unequal in-plane components** (e.g.
   `eps_r_diag.xx ≠ yy` on a z-normal port), or with any anisotropy on a
@@ -1538,7 +1545,7 @@ consumed by that subcommand.
 | `inductance` | every `L_ij` (H) | `nu_r` (= `1/μ_r`), `mu_r` | self-adjoint energy form (`inductance_adjoint_sensitivity`), `∂L/∂μ_r = −ν_r² ∂L/∂ν_r` | the forward solves again on one factorization; no adjoint solve |
 | `eigen`, **lossless** (real `eps_r`, no `absorbing_regions`) | `frequency_hz` of each `modes[]` entry | `eps_r` | Hellmann–Feynman (`EigenSensitivity::deigenvalue_deps`), `∂f/∂ε = (f/2λ) ∂λ/∂ε` | a local contraction; no solve |
 | `driven`, **exactly one** lumped port, no `wave_ports` / `absorbing_regions`, direct solver, dense sweep (issue #739) | `s11_mag_sq` = `\|S11\|²` at **every** swept frequency (dimensionless) | `eps_r` | port-loaded discrete adjoint (`driven_material_adjoint_gradient_ports` + `s11_sq_objective`) | per frequency: one assembly + LU of the port-loaded `A(ω)`, one forward + one adjoint back-solve |
-| `driven` with `observables`, `frequencies`, a non-`eps_r` kind or any other port set — lumped, wave (geometric, filled), mixed, walled, hybrid (issue #883) | `driven_observables`: any `S_ij` (`mag` / `mag_sq` / `db` / `phase_deg` / `real` / `imag`), `Σ\|S_ij\|²`, a hybrid port's `z0` / `eps_eff` | `eps_r`, `eps_r_imag`, `tan_delta`, `sigma`, `shape`, `wall_sigma`, `wall_rms_roughness`, `wall_ball_radius`, `wall_ball_density`, `dispersion` (lumped ports) | N-port S-matrix adjoint (`s_matrix_sensitivity_sweep`; reciprocity) | per frequency: one LU (the forward's own excitation solves, **zero** extra solves) — see [N-port driven sensitivities](#n-port-driven-sensitivities-issue-883) |
+| `driven` with `observables`, `frequencies`, a non-`eps_r` kind, an `eps_r_diag` material or any other port set — lumped, wave (geometric, filled), mixed, walled, hybrid (issue #883) | `driven_observables`: any `S_ij` (`mag` / `mag_sq` / `db` / `phase_deg` / `real` / `imag`), `Σ\|S_ij\|²`, a hybrid port's `z0` / `eps_eff` | `eps_r` (on an `eps_r_diag` group: its three components), `eps_r_imag`, `tan_delta`, `sigma`, `shape`, `wall_sigma`, `wall_rms_roughness`, `wall_ball_radius`, `wall_ball_density`, `dispersion` (lumped and geometric wave ports) | N-port S-matrix adjoint (`s_matrix_sensitivity_sweep`; reciprocity) | per frequency: one LU (the forward's own excitation solves, **zero** extra solves) — see [N-port driven sensitivities](#n-port-driven-sensitivities-issue-883) |
 
 - **Parameters.** `physical_group` is any dimension-3 group (listed in
   `materials` or not — an unlisted group is differentiated at its vacuum
@@ -1597,8 +1604,10 @@ consumed by that subcommand.
 - **Not in v1** (rejected with `invalid_spec`, naming the gap): extract
   specs (no `Z` / `L₀` / SRF / `Q` gradient); driven specs with
   `absorbing_regions` (the UPML stretched tensors are not
-  differentiated, Epic #841 Phase 2a), dispersive or anisotropic
-  materials (Phase 2a), `sweep.adaptive` **with wave or hybrid ports**
+  differentiated, Epic #841 Phase 2a), a dispersive material with
+  `wave_ports`, a `mu_r_diag` material or a kind other than `eps_r` on an
+  `eps_r_diag` group (Phase 2a), `sweep.adaptive`
+  **with wave or hybrid ports**
   (their PROM is non-affine, #804, and its rows are reduced-order
   interpolations with no gradient, Phase 4) or `solver.mode =
   "iterative"` (the adjoint is a sparse LU, an Epic #841 non-goal);
@@ -1652,7 +1661,8 @@ edits `materials[]`, runs the subcommand, and reads
 ### N-port driven sensitivities (issue #883)
 
 A driven spec's `sensitivity` section with `observables`, `frequencies`,
-a non-`eps_r` parameter kind, or any port set other than exactly one
+a non-`eps_r` parameter kind, a diagonal permittivity, dispersion,
+positive conductivity, or any port set other than exactly one
 lumped port runs the **N-port S-matrix adjoint** (Epic #841 Phase 5a):
 the library's `s_matrix_sensitivity_sweep` (Phase 1 / 3b) on the very
 operator `geode driven` solves — lumped ports, geometric and filled wave
@@ -1661,8 +1671,9 @@ hybrid (microstrip / stripline / coax) ports, including designs that move
 or alter a hybrid port face. By reciprocity the adjoint of every readout is
 a forward excitation the sweep already solved, so all `N²` entries' gradients
 cost **zero** extra solves per frequency (one LU, as the forward). A one-
-lumped-port spec whose parameters are all `eps_r` and that has no
-`observables` keeps the original `s11_mag_sq` report above.
+lumped-port spec with only `eps_r` parameters, scalar nondispersive
+materials without conductivity, and neither explicit `observables` nor
+sensitivity `frequencies` keeps the original `s11_mag_sq` report above.
 
 ```jsonc
 "sensitivity": {
@@ -1694,23 +1705,41 @@ lumped-port spec whose parameters are all `eps_r` and that has no
   `ε″` held; `eps_r_imag` is `ε″` (`ε_r = ε′ − jε″`) with `ε′` held — at a
   lossless point the gradient is the passive-side (`ε″ → 0⁺`) one;
   `tan_delta` is `tan δ = ε″/ε′` with `ε′` held (`∂/∂tan δ = ε′·∂/∂ε″`).
-  `dispersion` (issue #1259; lumped-port specs) differentiates a parameter of
+  `dispersion` (issue #1259; lumped and geometric wave ports) differentiates a parameter of
   the group's `materials[].dispersion` model, named by `model_parameter`:
   `eps_r` / `tan_delta` (`djordjevic_sarkar`), `eps_inf` / `delta_eps` /
   `tau_s` (`debye`; the last two need `pole`, the 0-based pole index) or
   `eps_inf` / `omega_p_rad_s` / `gamma_rad_s` (`drude`), in the model's own
   unit. The adjoint runs per frequency at the forward's own `ε(ω)` and
-  contracts the model's `∂ε(ω)/∂θ` with the region mass, so it still costs no
-  extra solves; `--check-gradient` re-runs the shipped dispersive forward with
-  the parameter moved. A dispersive group admits `dispersion` parameters only
-  (a constant-`ε` kind on it is `invalid_spec`), and a spec with `wave_ports`
+  includes both the volume derivative and the port derivative when the region
+  fills a geometric port. A permittivity parameter on that face must vary the
+  whole fill. The gradient costs no extra solves. `--check-gradient` re-runs
+  the shipped dispersive forward with the parameter moved. A dispersive group admits `dispersion` parameters only
+  (a constant-`ε` kind on it is `invalid_spec`), and a spec with a hybrid wave port
   and a dispersive material is not differentiable yet.
   `sigma` is the volumetric conductivity `materials[].conductivity_s_m` in
   S/m (absent = 0, the design point; issue #1254): `∂A/∂σ = jωM` through
   the same zero-extra-solve adjoint, gradient per S/m. At `σ = 0` the
   FD self-check is one-sided (a negative `σ` is gain). A `sigma` parameter on
   a region that bounds a hybrid port's face is `invalid_spec` (σ there changes
-  the port's modes).
+  the port's modes). On the region that fills a **geometric** wave port the
+  port medium follows it (`ε_t − jσ/ω`, issue #2024) and the gradient
+  includes the port term, `∂y/∂σ = −jω/(2β)`.
+  On a group with `materials[].eps_r_diag` (issue #1259), one `eps_r`
+  parameter is **three** report parameters — `<group>.eps_r_xx`,
+  `<group>.eps_r_yy`, `<group>.eps_r_zz`, in that order (`kind` stays
+  `"eps_r"`, the component is in `name`) — each the derivative with respect
+  to `Re ε_aa` at `Re ε_aa`, the other two components and `Im ε_aa` held:
+  `∂A/∂ε_aa = −ω²M_R^{aa}`, the region mass of that Cartesian component, at
+  no extra solve. The gradient runs on the diagonal-tensor operator the
+  report's forward solves, and `--check-gradient` re-runs the shipped
+  forward with the one component moved. Three equal components sum to the
+  scalar `eps_r` gradient. Scalar groups in the same spec keep their kinds.
+  Still `invalid_spec`: any other material kind on an `eps_r_diag` group
+  (`eps_r_imag`, `tan_delta`, `sigma`, `dispersion`), a `mu_r_diag` material,
+  a wave port bound to a differentiated region of such a spec, a component of
+  the region that fills a wave port, and `geode optimize` (no per-component
+  design variable yet).
   A geometric wave port filled by a differentiated region follows it
   (its `β`, drive and power weights, #777); a hybrid port's face modes
   follow the face triangles' tets.
@@ -2320,10 +2349,19 @@ isotropic in v1) — `invalid_spec`.
 with `dispersion`; `mu_r_diag` together with `mu_r ≠ 1`; a gain
 component (`im > 0`) or a non-positive / non-finite `μ` component;
 `eps_r_diag` in an inductance spec and `mu_r_diag` in a capacitance spec
-(no such term); and **any `sensitivity` section** on a spec with an
-anisotropic material — every material gradient differentiates a scalar
-per-region `ε_r` / `ν_r` on the scalar operator, and there is no
-gradient with respect to a tensor component in v1.
+(no such term); and a **`sensitivity` section** on a spec with a
+`mu_r_diag` material (the library's N-port adjoint has the
+`mu_xx` / `mu_yy` / `mu_zz` curl-weight columns, but no CLI sensitivity
+parameter reaches them yet) or, outside `driven`, with an `eps_r_diag`
+material (the capacitance and eigen adjoints differentiate a scalar
+per-region `ε_r`).
+
+**Sensitivities** (issue #1259). A `driven` `sensitivity` differentiates
+the diagonal components of an `eps_r_diag` group: one `kind: "eps_r"`
+parameter on the group is **three** report parameters,
+`<group>.eps_r_xx`, `<group>.eps_r_yy` and `<group>.eps_r_zz` in that
+order — see
+[N-port driven sensitivities](#n-port-driven-sensitivities-issue-883).
 
 **AMS.** `solver.preconditioner = "ams"` needs `Re ε > 0` and `ν > 0`
 on every axis (its real proxy `Re K(ν) + ω² Re M(ε)` is SPD then; a
@@ -2982,15 +3020,35 @@ mesh). Omitting it or writing `1` gives output identical to before. Any
 other value (`3`, `"2"`) is a `spec_parse` error naming the field.
 
 Order 2 runs for **`eigen`** specs (lossless and lossy, isotropic or
-diagonal-anisotropic) and **`driven`** specs with lumped ports, the direct
-solver and a dense sweep. Everything else is rejected with `invalid_spec`
-naming the feature, never solved at order 1: `extract`, `capacitance`,
-`inductance`, `wave_ports` (the wave-port sweep is not wired to the order-2
-CLI path; the library runs order-2 geometric and hybrid wave ports through
-its `*_spec_sweep_on_space` entry points), `sensitivity` (Phase 4),
+diagonal-anisotropic) and **`driven`** specs with lumped ports, geometric
+wave ports or hybrid wave ports (issue #2007), the direct solver and a
+dense sweep. A wave-port spec at order 2 runs the library's order-pluggable
+entry points (`solve_wave_port_spec_sweep_on_space` /
+`solve_mixed_port_spec_sweep_on_space`) on the order-2 space: geometric
+ports through the p=2 face modes, hybrid ports through the p=2 face pencil,
+so `wave_ports[].modes` (cutoffs), `results[].wave_channels[]` (`β`, line
+impedances, accuracy) and S are the order-2 ones. Everything else is
+rejected with `invalid_spec` naming the feature, never solved at order 1:
+`extract`, `capacitance`, `inductance`, `sensitivity` (Phase 4),
 `absorbing_regions`, dispersive materials, `solver.mode = "iterative"`
-(matrix-free / AMS), `sweep.adaptive` and `--outdir`. The single support
-table is `problem::p2_support` / `validate_element_order`.
+(matrix-free / AMS), `sweep.adaptive` and `--outdir`; and, with wave ports,
+any conducting port face or a hybrid port face on a lossy or dispersive fill
+once the mesh is read (the order-2 lossy port pencil is issue #1905) and `--touchstone`
+(its channel classification runs on the order-1 face modes). The single
+support table is `problem::p2_support` / `validate_element_order`.
+
+**The TE-only TM guard is warn-only at order 2** (the #905 / #958 ruling). A
+sweep at or above a geometric port's TM limit — rejected at order 1 — runs,
+and every line of `wave_ports[].tm_warning` is also a `tm_guard` entry of
+`warnings[]` (`wave_port` set), in `check` and `driven`. The face value is
+the P2 one (`tm_k_c_face`), under the same margin law, and the library's p=2
+resolution note takes the place of the order-1 axial-mesh notes; the p=1
+axial notes stay what they were at order 1. The limit is conservative, so
+crossing it is a risk of an unterminated TM mode, not proof that one
+propagates or that S is in error. The geometric ports' degeneracy warnings
+come from the face modes of the selected order. The hybrid port-face preview of
+`geode check` uses the selected order's face pencil, mode capacity and
+channel-completeness validation, matching `geode driven`.
 
 The report's `mesh` block records `element_order` and `n_dofs` (global DOFs
 before PEC elimination); `n_interior` is the order-2 system size. At order 2
@@ -3492,7 +3550,9 @@ Additive in v1 (issue #683) — always present in `check`, present in
   `n_port_edges`, `n_interior_port_edges` (the modal problem size),
   `area`, `normal`, `n_modes`, `a_inc`, `medium` (additive, issue #777:
   `physical_groups` touching the face, `eps_r_t` `[re, im]` — a
-  dispersive fill as in `regions[].eps_r` — `mu_r_t`, `mu_r_n`), and
+  dispersive fill as in `regions[].eps_r`, a conducting one as written
+  (its `conductivity_s_m` is the per-frequency `−jσ/k₀`, not part of
+  `eps_r_t`) — `mu_r_t`, `mu_r_n`), and
   `modes` — `null` in `check` (no modal solve), else one entry per mode:
   `mode`, `channel` (flat S-matrix index), `k_c` (rad / mesh unit),
   `cutoff_hz` (the filled cutoff `k_c/√(Re ε_t·μ_n)`). Additive, issue

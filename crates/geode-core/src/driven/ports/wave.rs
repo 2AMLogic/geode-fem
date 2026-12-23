@@ -106,7 +106,9 @@
 //! factor `y = β/μ_t` in every formula above (the `jβ` Robin term, the
 //! `2jβ` drive and the `√(β_k/β_j)` weight). [`WavePortSweepPoint::beta`]
 //! still reports `β`. A [`PortMedium::VACUUM`] port is bit-identical to
-//! the historical vacuum path.
+//! the historical vacuum path. A conducting fill ([`PortMedium::sigma`])
+//! takes `ε_t − jσ/ω` at each `ω`, the volume's own `jωσ` conduction term
+//! (issue #2024).
 //!
 //! # Sign convention
 //!
@@ -216,7 +218,9 @@ pub struct WavePort {
     pub modes: Vec<PortMode>,
     /// Homogeneous medium filling the guide at the port face (issue
     /// #777). It must match the volume material of the tets touching the
-    /// face, or the modal termination is not matched.
+    /// face, or the modal termination is not matched — for a conducting
+    /// tet (issue #2024) through its natural-unit `sigma`, which
+    /// [`WavePort::beta`] folds in as `ε_t − jσ/ω` at every `ω`.
     pub medium: PortMedium,
 }
 
@@ -241,6 +245,12 @@ pub struct WavePort {
 /// `j(β/μ_t)·E_t`, and the TE modal power is `|a|²·Re β / (2ωμ_t)`.
 /// Inhomogeneous cross-sections (hybrid modes, e.g. microstrip) are out
 /// of scope (issue #778).
+///
+/// A **conducting** fill (`sigma > 0`, issue #2024) takes the same
+/// formulas on the effective permittivity `ε_t − jσ/ω` at each `ω`
+/// ([`Self::eps_t_at`]): what the driven operator assembles for the tets
+/// behind the port, `A = K + jωC(σ) − ω²M(ε) ≡ K − ω²M(ε − jσ/ω)`, so
+/// the port and the volume see one medium at every frequency.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PortMedium {
     /// Transverse relative permittivity `ε_t` (complex: `Im ε_t ≤ 0` is
@@ -250,30 +260,58 @@ pub struct PortMedium {
     pub mu_t: f64,
     /// Axial (along the port normal) relative permeability `μ_n`.
     pub mu_n: f64,
+    /// Volumetric conductivity `σ` of the fill in natural units
+    /// (`σ_SI·η₀·L_unit`, the driven operator's `sigma_tet`; `0` for a
+    /// non-conducting fill).
+    pub sigma: f64,
 }
 
 impl PortMedium {
-    /// Vacuum: `ε_t = μ_t = μ_n = 1`. A vacuum port takes exactly the
-    /// historical `β² = k₀² − k_c²` arithmetic (bit-identical S and β).
+    /// Vacuum: `ε_t = μ_t = μ_n = 1`, `σ = 0`. A vacuum port takes exactly
+    /// the historical `β² = k₀² − k_c²` arithmetic (bit-identical S and β).
     pub const VACUUM: PortMedium = PortMedium {
         eps_t: c64 { re: 1.0, im: 0.0 },
         mu_t: 1.0,
         mu_n: 1.0,
+        sigma: 0.0,
     };
 
-    /// An isotropic medium: `ε_t = eps_r`, `μ_t = μ_n = mu_r`.
+    /// An isotropic medium: `ε_t = eps_r`, `μ_t = μ_n = mu_r`, `σ = 0`.
     pub fn isotropic(eps_r: c64, mu_r: f64) -> Self {
         PortMedium {
             eps_t: eps_r,
             mu_t: mu_r,
             mu_n: mu_r,
+            sigma: 0.0,
+        }
+    }
+
+    /// The fill's transverse relative permittivity at `omega`: `eps_t`
+    /// less the conduction term `jσ/ω` of a conducting fill (the `ε` of
+    /// `M(ε − jσ/ω)`, the medium the driven operator assembles), else
+    /// [`Self::eps_t`].
+    pub fn eps_t_at(&self, omega: f64) -> c64 {
+        if self.sigma == 0.0 {
+            self.eps_t
+        } else {
+            self.eps_t - c64::new(0.0, self.sigma / omega)
         }
     }
 
     /// Outgoing-wave `β(ω)` of a mode with cutoff `k_c` in this medium
-    /// ([`crate::analytic::waveguide::beta_outgoing_filled`]; exactly
-    /// [`PortMode::beta`] for [`PortMedium::VACUUM`]).
+    /// ([`crate::analytic::waveguide::beta_outgoing_filled`] on
+    /// [`Self::eps_t_at`]; exactly [`PortMode::beta`] for
+    /// [`PortMedium::VACUUM`]).
     pub fn beta(&self, omega: f64, k_c: f64) -> c64 {
+        if self.sigma != 0.0 {
+            return crate::analytic::waveguide::beta_outgoing_filled(
+                omega,
+                self.eps_t_at(omega),
+                self.mu_t,
+                self.mu_n,
+                k_c,
+            );
+        }
         if *self == Self::VACUUM {
             return crate::analytic::waveguide::beta_outgoing(omega, 1.0, k_c);
         }
@@ -1874,6 +1912,77 @@ mod tests {
             c64::new(1e300, -1e-300),
         ] {
             assert_c64_bits("VACUUM.admittance(complex β)", vacuum.admittance(b), b);
+        }
+    }
+
+    /// Issue #2024: a conducting fill (`sigma > 0`) is the lossy fill
+    /// `ε_t − jσ/ω` at every `ω` — bit for bit the medium a driven
+    /// operator assembles with its `jωσ` conduction term — while its
+    /// cutoff stays the fill's own (`Re ε_t`); `σ = 0` is the plain filled
+    /// medium at every `ω`.
+    #[test]
+    fn conducting_medium_is_the_equivalent_lossy_fill_at_every_omega() {
+        // 0.1 S/m in a 1 cm unit mesh: σ_nat = σ·η₀·L.
+        let sigma = 0.1 * crate::constants::ETA_0_OHM * 0.01;
+        let omegas = [0.7, 1.3, 2.0, 2.5, 6.5];
+        let k_cs = [0.0, 1.2, std::f64::consts::PI, 4.0];
+        for eps_t in [c64::new(1.0, 0.0), c64::new(2.2, -0.05)] {
+            let conducting = PortMedium {
+                eps_t,
+                mu_t: 1.3,
+                mu_n: 1.3,
+                sigma,
+            };
+            for &omega in &omegas {
+                let lossy = PortMedium {
+                    eps_t: eps_t - c64::new(0.0, sigma / omega),
+                    mu_t: 1.3,
+                    mu_n: 1.3,
+                    sigma: 0.0,
+                };
+                assert_c64_bits(
+                    &format!("eps_t_at(ω = {omega:e})"),
+                    conducting.eps_t_at(omega),
+                    lossy.eps_t,
+                );
+                for &k_c in &k_cs {
+                    let at = format!("ω = {omega:e}, k_c = {k_c:e}");
+                    let beta = conducting.beta(omega, k_c);
+                    assert_c64_bits(&format!("conducting β({at})"), beta, lossy.beta(omega, k_c));
+                    assert_c64_bits(
+                        &format!("conducting y({at})"),
+                        conducting.admittance(beta),
+                        lossy.admittance(beta),
+                    );
+                }
+                assert_eq!(
+                    conducting.cutoff_k0(k_cs[2]).to_bits(),
+                    lossy.cutoff_k0(k_cs[2]).to_bits(),
+                    "the conduction term does not move the cutoff"
+                );
+            }
+            let plain = PortMedium {
+                eps_t,
+                mu_t: 1.3,
+                mu_n: 1.3,
+                sigma: 0.0,
+            };
+            for &omega in &omegas {
+                assert_c64_bits(
+                    &format!("σ = 0: eps_t_at(ω = {omega:e})"),
+                    plain.eps_t_at(omega),
+                    eps_t,
+                );
+                for &k_c in &k_cs {
+                    assert_c64_bits(
+                        &format!("σ = 0: β(ω = {omega:e}, k_c = {k_c:e})"),
+                        plain.beta(omega, k_c),
+                        crate::analytic::waveguide::beta_outgoing_filled(
+                            omega, eps_t, 1.3, 1.3, k_c,
+                        ),
+                    );
+                }
+            }
         }
     }
 }

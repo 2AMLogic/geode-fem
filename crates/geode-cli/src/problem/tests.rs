@@ -499,14 +499,6 @@ fn dispersion_validation() {
             serde_json::json!({"sweep": {"adaptive": {}}}),
             "sweep.adaptive",
         ),
-        (
-            // Lumped ports differentiate a dispersive forward (#1259); a
-            // wave port's face solves are single-frequency.
-            serde_json::json!({"sensitivity": {"parameters": [
-                {"physical_group": "sub", "kind": "dispersion", "model_parameter": "eps_r"}
-            ]}, "wave_ports": [{"physical_group": "w"}]}),
-            "wave_ports",
-        ),
     ] {
         let m = msg(spec(mat(ds.clone()), extra.clone()));
         assert!(
@@ -802,6 +794,15 @@ fn anisotropic_validation_and_ams_guard() {
             serde_json::json!({"eps_r": [-2.0, -0.1]}),
             none.clone(),
         ),
+        // A driven `sensitivity` differentiates an `eps_r_diag` group's
+        // `eps_r` (its three components, issue #1259).
+        (
+            "driven",
+            serde_json::json!({"eps_r_diag": diag_e}),
+            serde_json::json!({"sensitivity": {"parameters": [
+                {"physical_group": "sub", "kind": "eps_r"}
+            ]}}),
+        ),
     ] {
         assert!(
             matches!(
@@ -874,14 +875,51 @@ fn anisotropic_validation_and_ams_guard() {
             none.clone(),
             vec!["eps_r_diag must have Re > 0 on every axis"],
         ),
+        // `sensitivity` (issue #1259): a driven spec differentiates the
+        // components of an `eps_r_diag` group through `eps_r` only; no
+        // analysis differentiates `mu_r_diag`; the other analyses' adjoints
+        // are scalar.
         (
             "driven",
             serde_json::json!({"eps_r_diag": diag_e}),
             serde_json::json!({"sensitivity": {"parameters": [
+                {"physical_group": "sub", "kind": "tan_delta"}
+            ]}}),
+            vec![
+                "sensitivity parameter `sub` (tan_delta)",
+                "`eps_r_diag`",
+                "`sub.eps_r_xx`, `sub.eps_r_yy`, `sub.eps_r_zz`",
+                "#1259",
+            ],
+        ),
+        (
+            "driven",
+            serde_json::json!({"eps_r_diag": diag_e}),
+            serde_json::json!({"sensitivity": {"parameters": [
+                {"physical_group": "sub", "kind": "sigma"}
+            ]}}),
+            vec!["sensitivity parameter `sub` (sigma)", "`eps_r_diag`"],
+        ),
+        (
+            "driven",
+            serde_json::json!({"mu_r_diag": diag_m}),
+            serde_json::json!({"sensitivity": {"parameters": [
                 {"physical_group": "sub", "kind": "eps_r"}
             ]}}),
             vec![
-                "`sensitivity` does not support anisotropic materials",
+                "`sensitivity` does not support `mu_r_diag` materials",
+                "materials[sub]",
+                "#1259",
+            ],
+        ),
+        (
+            "eigen",
+            serde_json::json!({"eps_r_diag": diag_e_real}),
+            serde_json::json!({"sensitivity": {"parameters": [
+                {"physical_group": "sub", "kind": "eps_r"}
+            ]}}),
+            vec![
+                "`sensitivity` does not support anisotropic materials for the `eigen` analysis",
                 "materials[sub]",
             ],
         ),
@@ -891,7 +929,7 @@ fn anisotropic_validation_and_ams_guard() {
             serde_json::json!({"sensitivity": {"parameters": [
                 {"physical_group": "sub", "kind": "mu_r"}
             ]}}),
-            vec!["`sensitivity` does not support anisotropic materials"],
+            vec!["`sensitivity` does not support `mu_r_diag` materials"],
         ),
         // The AMS guard (folded-in #769 review follow-up).
         (

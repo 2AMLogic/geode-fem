@@ -203,7 +203,8 @@ fn adaptive_unsupported(what: &str) -> CliError {
 /// Reject every `element_order = 2` combination the CLI cannot honour, with
 /// a message naming the feature and the unblocking issue / phase. Order 2
 /// is never silently solved at order 1 (the #804 rule). Runs before the mesh
-/// is read; a no-op at order 1.
+/// is read; a no-op at order 1. What depends on the mesh is rejected once it
+/// is read: a lossy hybrid port face ([`validate_hybrid_routes`]).
 pub fn validate_element_order(spec: &ProblemSpec) -> Result<(), CliError> {
     if spec.element_order != crate::spec::ElementOrderSpec::P2 {
         return Ok(());
@@ -246,21 +247,11 @@ pub fn validate_element_order(spec: &ProblemSpec) -> Result<(), CliError> {
             "per-frequency order-2 assembly is not wired to the CLI",
         );
     }
-    if analysis == Analysis::Driven {
-        if !spec.wave_ports.is_empty() {
-            return no(
-                "`wave_ports`",
-                "the wave-port sweep is not wired to the order-2 CLI path (the library runs \
-                 geometric and hybrid wave ports at order 2 through the \
-                 `*_spec_sweep_on_space` entry points)",
-            );
-        }
-        if spec.sweep.as_ref().is_some_and(|s| s.adaptive.is_some()) {
-            return no(
-                "`sweep.adaptive`",
-                "the order-2 reduced-order sweep is not wired to the CLI",
-            );
-        }
+    if analysis == Analysis::Driven && spec.sweep.as_ref().is_some_and(|s| s.adaptive.is_some()) {
+        return no(
+            "`sweep.adaptive`",
+            "the order-2 reduced-order sweep is not wired to the CLI",
+        );
     }
     Ok(())
 }
@@ -468,6 +459,25 @@ pub(super) fn validate_hybrid_routes(
 ) -> Result<(), CliError> {
     for (w, ws) in wave_ports.iter().zip(&spec.wave_ports) {
         if w.hybrid.is_none() {
+            // Equal fills from distinct groups share a geometric port at the design
+            // point. Varying just one permittivity would reroute it to a hybrid port.
+            if !m.dispersion.is_empty()
+                && w.fill.groups.len() > 1
+                && let Some(sens) = &spec.sensitivity
+                && let Some(group) = sens
+                    .parameters
+                    .iter()
+                    .filter(|p| p.kind.is_material() && p.kind != SensitivityParameterKind::Sigma)
+                    .filter_map(|p| p.physical_group.as_ref())
+                    .find(|g| w.fill.groups.contains(g))
+            {
+                return Err(invalid(format!(
+                    "`sensitivity` on `{group}` changes only part of geometric port `{}`'s fill. \
+                     Its face would become inhomogeneous and require a hybrid port. Use one \
+                     material group across the port face or vary a group away from it",
+                    w.surface.name
+                )));
+            }
             let field = if ws.impedance_definition.is_some() {
                 Some("impedance_definition")
             } else if ws.hybrid.is_some() {
@@ -483,6 +493,34 @@ pub(super) fn validate_hybrid_routes(
                     w.surface.name, w.surface.name
                 )));
             }
+        }
+    }
+    // Order 2 (issue #2007): the library's p=2 spec sweep refuses a hybrid
+    // face that reads a complex ε — lossy, dispersive or on a conducting
+    // tet (`DrivenError::UnsupportedAtOrder`, issue #1905). Rejected here,
+    // once the routes are known, so `check` and `driven` agree and no 3-D
+    // assembly runs first.
+    if spec.element_order == crate::spec::ElementOrderSpec::P2 {
+        let complex = |h: &HybridPortDef| {
+            h.lossy
+                || h.face
+                    .tet_of_tri
+                    .iter()
+                    .flatten()
+                    .any(|&t| m.sigma_tet.get(t).is_some_and(|&s| s != 0.0))
+        };
+        if let Some(w) = wave_ports
+            .iter()
+            .find(|w| w.hybrid.as_ref().is_some_and(complex))
+        {
+            return Err(invalid(format!(
+                "element_order = 2 is not supported with the hybrid wave port `{}`: its face is \
+                 on a lossy, dispersive or conducting fill (Im ε_r ≠ 0 or σ > 0 on a face tet), \
+                 and the complex-symmetric order-2 port pencil of such a face is not wired to \
+                 the CLI (issue #1905); use element_order = 1, or a lossless non-conducting \
+                 fill at the port face",
+                w.surface.name
+            )));
         }
     }
     if let Some(a) = &spec.adaptive_mesh {
@@ -511,6 +549,12 @@ pub(super) fn validate_hybrid_routes(
     }
     let anisotropic = !m.eps_diag.is_empty() || !m.mu_diag.is_empty();
     if !m.dispersion.is_empty() {
+        if spec.sensitivity.is_some() {
+            return Err(invalid(format!(
+                "`sensitivity` with `materials[].dispersion` does not support hybrid wave port `{name}`: \
+                 its frequency-dependent face modes are not differentiated. Use geometric wave ports or lumped ports"
+            )));
+        }
         if anisotropic {
             return Err(invalid(format!(
                 "a dispersive spec with hybrid wave ports (`{name}`) needs isotropic materials: \
@@ -586,7 +630,8 @@ pub(super) fn check_hybrid_port_rim(
 /// `ε`, with a — scalar — `dispersion` model), and only for analyses with
 /// that constitutive term. Per-analysis value rules (`Re ε > 0` for
 /// eigen, real `ε` for capacitance) live with the analysis validators;
-/// `sensitivity` rejects anisotropic materials ([`validate_sensitivity`]).
+/// `sensitivity` takes `eps_r_diag` on a driven spec only and rejects
+/// `mu_r_diag` ([`validate_sensitivity`], issue #1259).
 pub(super) fn validate_diagonal_material(
     m: &crate::spec::MaterialSpec,
     analysis: Analysis,
@@ -705,18 +750,6 @@ pub(super) fn validate_dispersion(
         return Err(invalid(format!(
             "{at} is not supported by `geode {}`: {why}",
             analysis.name()
-        )));
-    }
-    if spec.sensitivity.is_some() && !spec.wave_ports.is_empty() {
-        // Lumped ports only for now: a wave port's face solves are built at
-        // one frequency, so a dispersive fill or a dispersive volume next
-        // to a port would differentiate a different forward than the
-        // report's (Epic #841 Phase 2a, issue #1259).
-        return Err(invalid(format!(
-            "{at} cannot be combined with a `sensitivity` section on a spec with `wave_ports`: \
-             the N-port adjoint differentiates the dispersive forward per frequency for lumped \
-             ports only (a dispersive wave-port fill is the remaining part of issue #1259; use \
-             lumped `ports`, or a constant `eps_r`)"
         )));
     }
     if spec.sweep.as_ref().is_some_and(|s| s.adaptive.is_some()) {

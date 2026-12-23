@@ -3758,7 +3758,7 @@
     },
     "FdCheckSpec": {
       "additionalProperties": false,
-      "description": "Central finite-difference self-check settings of a\n[`SensitivitySpec`].\n\nThe step is relative: parameter `p` is re-solved at `p ± h`, `h =\nrelative_step · |p|`. The defaults (`relative_step = 1e-4`, `tolerance\n= 1e-4`) mirror the library's own adjoint-vs-FD validation tests\n(`adjoint.rs` capacitance, `magnetostatic_inductance.rs`,\n`transmon_eigen_sensitivity.rs`: central FD, relative agreement\n`< 1e-4`). With a central difference the truncation error is\n`O(h²) ≈ 1e-8` relative and the cancellation error `≈ ε_solve / h`, so\na step of `1e-4` sits well inside the window where both are far below\nthe tolerance.",
+      "description": "Central finite-difference self-check settings of a\n[`SensitivitySpec`].\n\nThe step is relative: parameter `p` is re-solved at `p ± h`, `h =\nrelative_step · scale`. For a diagonal permittivity component the scale\nis `max(1, |Re ε_aa|)`, including when its real part crosses zero.\nThe defaults (`relative_step = 1e-4`, `tolerance = 1e-4`) mirror the\nlibrary's own adjoint-vs-FD validation tests\n(`adjoint.rs` capacitance, `magnetostatic_inductance.rs`,\n`transmon_eigen_sensitivity.rs`: central FD, relative agreement\n`< 1e-4`). With a central difference the truncation error is\n`O(h²) ≈ 1e-8` relative and the cancellation error `≈ ε_solve / h`, so\na step of `1e-4` sits well inside the window where both are far below\nthe tolerance.",
       "properties": {
         "relative_step": {
           "default": 0.0001,
@@ -4946,13 +4946,13 @@
           "type": "number"
         },
         "n_free_edges": {
-          "description": "Free `E_t` (edge) unknowns of the port-face mixed pencil.",
+          "description": "Free `E_t` unknowns of the port-face mixed pencil at the spec's\nelement order: one per free edge at order 1, two per free edge and\ntwo per face triangle at order 2 (issue #2007).",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
         },
         "n_free_nodes": {
-          "description": "Free `E_z` (node) unknowns of the port-face mixed pencil.",
+          "description": "Free `E_z` unknowns of the port-face mixed pencil at the spec's\nelement order: the free nodes at order 1, the free nodes and free\nedge midpoints at order 2.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
@@ -5749,7 +5749,7 @@
               "type": "null"
             }
           ],
-          "description": "Diagonal anisotropic complex relative permittivity in **mesh\naxes** (additive in v1, issue #760): `{\"xx\": [re, im], \"yy\": …,\n\"zz\": …}`, each component `im ≤ 0` like `eps_r`. Omit (or `null`)\nfor an isotropic material. When present, `eps_r` must be left at\nits default and `dispersion` must be absent. `driven` / `extract`\n/ `eigen` (lossless and lossy) and `capacitance` (real components\nonly); rejected by `inductance` and with a `sensitivity` section."
+          "description": "Diagonal anisotropic complex relative permittivity in **mesh\naxes** (additive in v1, issue #760): `{\"xx\": [re, im], \"yy\": …,\n\"zz\": …}`, each component `im ≤ 0` like `eps_r`. Omit (or `null`)\nfor an isotropic material. When present, `eps_r` must be left at\nits default and `dispersion` must be absent. `driven` / `extract`\n/ `eigen` (lossless and lossy) and `capacitance` (real components\nonly); rejected by `inductance`. A `driven` `sensitivity`\ndifferentiates its components (a `kind: \"eps_r\"` parameter on the\ngroup is three columns, `<group>.eps_r_xx` / `_yy` / `_zz`, issue\n#1259); the other analyses reject it with a `sensitivity` section."
         },
         "mu_r": {
           "description": "Real relative permeability `μ_r` (finite, `> 0`; default `1`).\nHonoured only by `geode inductance` in v1: every other analysis\nrejects `μ_r ≠ 1` rather than silently ignoring it.",
@@ -8597,7 +8597,7 @@
       "oneOf": [
         {
           "const": "eps_r",
-          "description": "Real relative permittivity `ε′ = Re ε_r`, `Im ε_r` held\n(capacitance, eigen, driven).",
+          "description": "Real relative permittivity `ε′ = Re ε_r`, `Im ε_r` held\n(capacitance, eigen, driven). On a group with\n`materials[].eps_r_diag` (driven, issue #1259) it is the three\ndiagonal components instead: the report lists `<group>.eps_r_xx`,\n`<group>.eps_r_yy` and `<group>.eps_r_zz`, in that order, each the\nderivative with respect to that component's real part (the other\ntwo and its imaginary part held).",
           "type": "string"
         },
         {
@@ -8787,7 +8787,7 @@
           ]
         },
         "name": {
-          "description": "Shape parameters (issue #883): the parameter name.",
+          "description": "Shape parameters (issue #883): the parameter name. A `dispersion`\nparameter: its model parameter (`tau_s[0]`). One diagonal component\nof an `eps_r_diag` group (issue #1259; `kind` is `\"eps_r\"`):\n`<group>.eps_r_xx`, `<group>.eps_r_yy` or `<group>.eps_r_zz` — one\nspec `eps_r` parameter on such a group is these three report\nparameters, in that order.",
           "type": [
             "string",
             "null"
@@ -8812,7 +8812,7 @@
           ]
         },
         "value": {
-          "description": "Parameter value at which the gradient was taken (dimensionless; a\nshape parameter in metres: the stretch extent, or `0` for a\ntranslation).",
+          "description": "Parameter value at which the gradient was taken (dimensionless; a\nshape parameter in metres: the stretch extent, or `0` for a\ntranslation; one component of an `eps_r_diag` group: `Re ε_aa`).",
           "format": "double",
           "type": "number"
         }
@@ -8904,7 +8904,7 @@
     },
     "SensitivitySpec": {
       "additionalProperties": false,
-      "description": "Material design sensitivities (additive in v1, issue #707): exact\ndiscrete gradients of the analysis's observable with respect to\nper-region material parameters, from the library's FD-validated\nadjoint / Hellmann–Feynman machinery (Epic #569).\n\n| analysis | observable | parameter kinds | method |\n|---|---|---|---|\n| `capacitance` (exactly one terminal) | two-terminal `C` (F) at **P2** | `eps_r` | discrete adjoint |\n| `inductance` | every `L_ij` (H) | `nu_r`, `mu_r` | self-adjoint energy form |\n| `eigen` (lossless) | `frequency_hz` of the listed `modes` | `eps_r` | Hellmann–Feynman |\n| `driven` (one lumped port, direct, dense, no UPML) | squared reflection `s11_mag_sq` per frequency | `eps_r` | port-loaded discrete adjoint |\n| `driven` with `observables` or the N-port parameter kinds (issue #883) | any `S_ij` (`mag`, `mag_sq`, `db`, `phase_deg`, `real`, `imag`), sums of `\\|S_ij\\|²`, a hybrid port's `z0` / `eps_eff` | `eps_r`, `eps_r_imag`, `tan_delta`, `shape` | N-port S-matrix adjoint (reciprocity, zero extra solves) |\n\nThe N-port driven path (Epic #841 Phase 5a) covers lumped, wave\n(geometric, filled), mixed, walled and hybrid (microstrip / stripline)\nspecs, with shape parameters bound to named groups. A driven spec\nwithout `observables` whose parameters are all `eps_r` and that has\nexactly one lumped port keeps the original `s11_mag_sq` report.\n\nNot supported in v1 (rejected with `invalid_spec`, naming what would\nlift it): extract specs (`Z`, `L₀`, `Q`), UPML / adaptive / iterative /\ndispersive / anisotropic driven specs, N-terminal capacitance matrices,\nlossy / open eigen specs (`Q`), and the new parameter kinds or\n`observables` on any analysis other than `driven`.",
+      "description": "Material design sensitivities (additive in v1, issue #707): exact\ndiscrete gradients of the analysis's observable with respect to\nper-region material parameters, from the library's FD-validated\nadjoint / Hellmann–Feynman machinery (Epic #569).\n\n| analysis | observable | parameter kinds | method |\n|---|---|---|---|\n| `capacitance` (exactly one terminal) | two-terminal `C` (F) at **P2** | `eps_r` | discrete adjoint |\n| `inductance` | every `L_ij` (H) | `nu_r`, `mu_r` | self-adjoint energy form |\n| `eigen` (lossless) | `frequency_hz` of the listed `modes` | `eps_r` | Hellmann–Feynman |\n| `driven` (one lumped port, scalar nondispersive insulators, direct, dense, no UPML) | squared reflection `s11_mag_sq` per frequency | `eps_r` | port-loaded discrete adjoint |\n| `driven` with `eps_r_diag`, `observables` or the N-port parameter kinds (issue #883) | any `S_ij` (`mag`, `mag_sq`, `db`, `phase_deg`, `real`, `imag`), sums of `\\|S_ij\\|²`, a hybrid port's `z0` / `eps_eff` | `eps_r`, `eps_r_imag`, `tan_delta`, `shape` | N-port S-matrix adjoint (reciprocity, zero extra solves) |\n\nThe N-port driven path (Epic #841 Phase 5a) covers lumped, wave\n(geometric, filled), mixed, walled and hybrid (microstrip / stripline)\nspecs, with shape parameters bound to named groups. An `eps_r` parameter\non an `eps_r_diag` material produces three real-component gradients\n(xx, yy, zz) in the `driven_observables` report. The original `s11_mag_sq`\nreport applies to one lumped port with only `eps_r` parameters, scalar\nnondispersive materials without conductivity, and neither explicit\n`observables` nor sensitivity `frequencies`.\n\nNot supported in v1 (rejected with `invalid_spec`, naming what would\nlift it): extract specs (`Z`, `L₀`, `Q`), driven specs with UPML, iterative\nsolvers or `mu_r_diag`, N-terminal capacitance matrices,\nlossy / open eigen specs (`Q`), and the new parameter kinds or\n`observables` on any analysis other than `driven`.",
       "properties": {
         "fd_check": {
           "anyOf": [
@@ -8915,7 +8915,7 @@
               "type": "null"
             }
           ],
-          "description": "Optional central finite-difference self-check: every parameter is\nre-solved at `p·(1 ± relative_step)` and each gradient entry is\ncompared to the FD estimate. A disagreement above `tolerance`\nfails the run with `solve_failed`. Costs two extra forward solves\nper parameter. `geode driven --check-gradient` turns it on with the\ndefaults when the section omits it."
+          "description": "Optional central finite-difference self-check: every parameter is\nperturbed in both directions by `relative_step` times its natural scale,\nand each gradient entry is compared to the FD estimate. A disagreement\nabove `tolerance` fails the run with `solve_failed`. Costs two extra forward solves\nper parameter. `geode driven --check-gradient` turns it on with the\ndefaults when the section omits it."
         },
         "frequencies": {
           "anyOf": [
@@ -8949,7 +8949,7 @@
           ]
         },
         "observables": {
-          "description": "Driven specs only (additive in v1, issue #883): the differentiated\nobservables. Omitted: every `|S_ij|²` (`mag_sq` of each entry), or,\nfor a one-lumped-port spec whose parameters are all `eps_r`, the\noriginal `s11_mag_sq` report.",
+          "description": "Driven specs only (additive in v1, issue #883): the differentiated\nobservables. Omitted: every `|S_ij|²` (`mag_sq` of each entry), or,\nfor the scalar one-lumped-port case described above, the original\n`s11_mag_sq` report.",
           "items": {
             "$ref": "#/$defs/SensitivityObservableSpec"
           },
@@ -9540,7 +9540,7 @@
       "description": "A report-level warning (issue #807; additive in v1): never an error,\nalso printed on stderr as `warning: …`.",
       "properties": {
         "kind": {
-          "description": "What it is about: `\"complex_pair_terminated\"`,\n`\"complex_pair_dropped\"`, `\"accuracy_above_threshold\"`,\n`\"attenuation_accuracy_above_threshold\"`, `\"accuracy_unavailable\"`,\n`\"impedance_accuracy_above_threshold\"`,\n`\"impedance_accuracy_unavailable\"`, `\"no_net_conductor_current\"`\n(issue #953: a hybrid channel whose conductor currents cancel to\nround-off, a TE / TM waveguide mode with no line impedance; not a\nmesh problem), `\"multiplicity_uncertified\"`, `\"cluster_split\"`,\n`\"non_canonical_cluster_basis\"`, `\"preconditioner_fallback\"` (issue\n#930: the default `solver.preconditioner = \"auto\"` used `jacobi`\ninstead of `ams`; the message says why), `\"passivity\"` (a lossy spec's\nmeasured `σ_max(S) > 1`), `\"termination_clamped\"`, a **geometric**\nwave port's degeneracy notes (issue #923, `driven`; also `check`,\nissue #959, with the same messages; the message names the port, the mode pair and its numbers, and how to\nrefine): `\"wave_port_degeneracy_ambiguous\"` (a candidate degenerate\npair whose p=1 / p=2 gap ratio is in `[0.3, 0.8]` around the 0.5\ndecision threshold, so another mesh of the cross-section, such as\nthe guide's other port, may decide it the other way),\n`\"wave_port_degeneracy_near_degenerate\"` (a pair kept distinct whose\nface discretization error is at least 0.1 of its p=2 gap: its\ncross-mode S is not mesh-stable),\n`\"wave_port_degeneracy_unconfirmed\"` (a candidate pair kept distinct\nbecause its confirming solve failed) and\n`\"wave_port_degeneracy_unavailable\"` (the check itself could not\nrun; `driven` reports it only once its sweep succeeds), or (driven\n`sensitivities.warnings`, issue #883) `\"sensitivity_port_mode\"`,\n`\"sensitivity_shape_rigid\"` (a shape parameter translating the whole\nmodel: gradients zero by construction),\n`\"sensitivity_shape_moves_boundary\"` (a shape parameter moving a\nwall it does not own off its plane, or resizing a finite plate's\nfree perimeter in its plane: pin it if it is fixed),\n`\"sensitivity_shape_tangential\"` (issue #893: every surface of the\nmodel only slides within itself — the mesh moves, the geometry does\nnot, so the gradients are discretisation sensitivity) and\n`\"sensitivity_shape_moves_interface\"` (issue #893: the motion's\nextension drags a material interface the parameter does not own\nalong its normal; `physical_group` is `null`, the message names the\ntwo volume groups) and `\"sensitivity_wall_saturated\"` (issue #1330:\na wall roughness parameter whose loss factor sits on its plateau, so\nits column is ~0 by saturation; `physical_group` is the wall).\nUnder the `sweep.adaptive` bypass on lumped ports (Epic #841 Phase\n4, issue #1627; report-level, `physical_group` / `wave_port` both\n`null`): `\"sensitivity_full_order_gradients\"` (the sweep's rows may\nbe ROM interpolations; the gradients at the named frequencies are\nfull-order solves), `\"sensitivity_full_order_cost\"` (no\n`sensitivity.frequencies` named: the gradients solve full-order at\nevery swept frequency) and `\"sensitivity_forward_parity\"` (N-port\npath: the ROM-vs-full-order delta reported as\n`sensitivities.forward_parity`).",
+          "description": "What it is about: `\"complex_pair_terminated\"`,\n`\"complex_pair_dropped\"`, `\"accuracy_above_threshold\"`,\n`\"attenuation_accuracy_above_threshold\"`, `\"accuracy_unavailable\"`,\n`\"impedance_accuracy_above_threshold\"`,\n`\"impedance_accuracy_unavailable\"`, `\"no_net_conductor_current\"`\n(issue #953: a hybrid channel whose conductor currents cancel to\nround-off, a TE / TM waveguide mode with no line impedance; not a\nmesh problem), `\"multiplicity_uncertified\"`, `\"cluster_split\"`,\n`\"non_canonical_cluster_basis\"`, `\"preconditioner_fallback\"` (issue\n#930: the default `solver.preconditioner = \"auto\"` used `jacobi`\ninstead of `ams`; the message says why), `\"passivity\"` (a lossy spec's\nmeasured `σ_max(S) > 1`), `\"termination_clamped\"`, a **geometric**\nwave port's degeneracy notes (issue #923, `driven`; also `check`,\nissue #959, with the same messages; the message names the port, the mode pair and its numbers, and how to\nrefine): `\"wave_port_degeneracy_ambiguous\"` (a candidate degenerate\npair whose p=1 / p=2 gap ratio is in `[0.3, 0.8]` around the 0.5\ndecision threshold, so another mesh of the cross-section, such as\nthe guide's other port, may decide it the other way),\n`\"wave_port_degeneracy_near_degenerate\"` (a pair kept distinct whose\nface discretization error is at least 0.1 of its p=2 gap: its\ncross-mode S is not mesh-stable),\n`\"wave_port_degeneracy_unconfirmed\"` (a candidate pair kept distinct\nbecause its confirming solve failed) and\n`\"wave_port_degeneracy_unavailable\"` (the check itself could not\nrun; `driven` reports it only once its sweep succeeds), or (driven\n`sensitivities.warnings`, issue #883) `\"sensitivity_port_mode\"`,\n`\"sensitivity_shape_rigid\"` (a shape parameter translating the whole\nmodel: gradients zero by construction),\n`\"sensitivity_shape_moves_boundary\"` (a shape parameter moving a\nwall it does not own off its plane, or resizing a finite plate's\nfree perimeter in its plane: pin it if it is fixed),\n`\"sensitivity_shape_tangential\"` (issue #893: every surface of the\nmodel only slides within itself — the mesh moves, the geometry does\nnot, so the gradients are discretisation sensitivity) and\n`\"sensitivity_shape_moves_interface\"` (issue #893: the motion's\nextension drags a material interface the parameter does not own\nalong its normal; `physical_group` is `null`, the message names the\ntwo volume groups) and `\"sensitivity_wall_saturated\"` (issue #1330:\na wall roughness parameter whose loss factor sits on its plateau, so\nits column is ~0 by saturation; `physical_group` is the wall).\nUnder the `sweep.adaptive` bypass on lumped ports (Epic #841 Phase\n4, issue #1627; report-level, `physical_group` / `wave_port` both\n`null`): `\"sensitivity_full_order_gradients\"` (the sweep's rows may\nbe ROM interpolations; the gradients at the named frequencies are\nfull-order solves), `\"sensitivity_full_order_cost\"` (no\n`sensitivity.frequencies` named: the gradients solve full-order at\nevery swept frequency) and `\"sensitivity_forward_parity\"` (N-port\npath: the ROM-vs-full-order delta reported as\n`sensitivities.forward_parity`). At `element_order = 2` on a\nwave-port spec (issue #2007): `\"tm_guard\"` (the TE-only guard is\nwarn-only there: a sweep frequency at or above a geometric port's\nTM limit, and the library's p=2 resolution note; `wave_port` is the\nport).",
           "type": "string"
         },
         "message": {
@@ -9924,7 +9924,7 @@
           ]
         },
         "tm_k_c": {
-          "description": "Estimated lowest **TM** cutoff wavenumber of the empty\ncross-section (rad per mesh length unit; issue #808; additive in\nv1): the port-face P1 value Richardson-extrapolated over two uniform\nface refinements. Wave ports carry TE modes only, so every sweep\nfrequency must stay below [`Self::tm_limit_hz`] (`geode check` /\n`driven` reject it otherwise). `null` when the face has no free\n`E_z` node (no TM mode on the port mesh).",
+          "description": "Estimated lowest **TM** cutoff wavenumber of the empty\ncross-section (rad per mesh length unit; issue #808; additive in\nv1): the port-face value at the spec's element order (P1 at order 1,\nP2 at order 2, issue #2007) Richardson-extrapolated over two uniform\nface refinements. Wave ports carry TE modes only, so every sweep\nfrequency should stay below [`Self::tm_limit_hz`] (`geode check` /\n`driven` reject it otherwise at order 1; at order 2 it is a\n`tm_guard` warning in `warnings[]`). `null` when the face has no\nfree `E_z` node (no TM mode on the port mesh).",
           "format": "double",
           "type": [
             "number",
@@ -9932,7 +9932,7 @@
           ]
         },
         "tm_k_c_face": {
-          "description": "The port-face P1 TM cutoff before extrapolation (issue #808;\nadditive in v1): a Rayleigh-Ritz upper bound, **not** a safe limit.\n`null` with [`Self::tm_k_c`].",
+          "description": "The port-face TM cutoff before extrapolation, at the spec's element\norder (P1 at order 1, P2 at order 2, issue #2007; issue #808;\nadditive in v1): a Rayleigh-Ritz upper bound, **not** a safe limit.\n`null` with [`Self::tm_k_c`].",
           "format": "double",
           "type": [
             "number",
@@ -9940,7 +9940,7 @@
           ]
         },
         "tm_limit_hz": {
-          "description": "The TE-only guard's sweep limit in Hz (issue #808; additive in v1):\n`(1 − δ)·tm_k_c/√(Re ε_n·μ_t)` in the port's [`Self::medium`]\n(a dispersive fill at its reference `ε_r`), with `δ` =\n[`Self::tm_margin`]. The margin covers the 3-D model's own TM\ncutoff, which sits below the continuum by up to\n`≈ 0.0205·(tm_k_c·h_n)²` with `h_n` = [`Self::tm_axial_spacing`]\n(numerical dispersion along the guide; issue #824; measured on\nuniform, graded and stepped-layer guides, structured and Gmsh, up\nto `tm_k_c·h_n` = 3.42). `null` with\n[`Self::tm_k_c`].",
+          "description": "The TE-only guard's sweep limit in Hz (issue #808; additive in v1):\n`(1 − δ)·tm_k_c/√(Re ε_n·μ_t)` in the port's [`Self::medium`]\n(a dispersive fill at its reference `ε_r`), with `δ` =\n[`Self::tm_margin`]. The margin covers the 3-D model's own TM\ncutoff, which sits below the continuum by up to\n`≈ 0.0205·(tm_k_c·h_n)²` with `h_n` = [`Self::tm_axial_spacing`]\n(numerical dispersion along the guide; issue #824; measured on\nuniform, graded and stepped-layer guides, structured and Gmsh, up\nto `tm_k_c·h_n` = 3.42). At `element_order = 2` the same law with\nthe P2 face value is the level at or above which the guard warns\ninstead (issue #2007): a conservative threshold, so crossing it is a\nrisk of an unterminated TM mode and by itself shows neither that one\npropagates nor that S is in error. `null` with [`Self::tm_k_c`].",
           "format": "double",
           "type": [
             "number",
@@ -9956,7 +9956,7 @@
           ]
         },
         "tm_warning": {
-          "description": "Coarse-axial-mesh warnings (issues #824, #845; additive in v1;\nomitted when there is none), one per line: the top sweep frequency\nspans more than `k·h_n ≈ 1.41` per axial cell in the guide near the\nport, so the guard widened its margin; or a coarser section of the\nguide beyond the guard's window can carry a TM mode below the top\nsweep frequency whose evanescent leak reaches the port at more than\n1 %. The text says how far to refine the guide, and where (not only\nat the face). Each line is also printed on stderr as `warning: …`.",
+          "description": "The TE-only guard's notes (issues #824, #845; additive in v1; omitted\nwhen there is none), one per line. At order 1, coarse-axial-mesh\nwarnings: the top sweep frequency spans more than `k·h_n ≈ 1.41` per\naxial cell in the guide near the port, so the guard widened its\nmargin; or a coarser section of the guide beyond the guard's window\ncan carry a TM mode below the top sweep frequency whose evanescent\nleak reaches the port at more than 1 %. The text says how far to\nrefine the guide, and where (not only at the face). At\n`element_order = 2` (issue #2007) the guard is warn-only, and these\nare its notes: a sweep frequency at or above [`Self::tm_limit_hz`],\nand the library's p=2 resolution note. Each line is also printed on\nstderr as `warning: …`; at order 2 each is also a `tm_guard` entry\nof the report's `warnings[]`.",
           "type": [
             "string",
             "null"

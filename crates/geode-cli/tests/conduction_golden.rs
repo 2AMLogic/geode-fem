@@ -27,7 +27,7 @@ const TOL: f64 = 1e-9;
 mod cli_support;
 #[path = "support/static_spec.rs"]
 mod static_spec;
-use cli_support::geode;
+use cli_support::{geode, run_report as run};
 
 /// Write the bar mesh; returns its path.
 fn write_bar(dir: &Path) -> std::path::PathBuf {
@@ -35,28 +35,7 @@ fn write_bar(dir: &Path) -> std::path::PathBuf {
     for p in &mut mesh.nodes {
         *p = [p[0] * LX, p[1] * LY, p[2] * LZ];
     }
-    let face_at = |x: f64| -> Vec<[u32; 3]> {
-        mesh.boundary_faces()
-            .into_iter()
-            .filter(|f| {
-                f.iter()
-                    .all(|&n| (mesh.nodes[n as usize][0] - x).abs() < 1e-12)
-            })
-            .collect()
-    };
-    let (left, right) = (face_at(0.0), face_at(LX));
-    assert!(!left.is_empty() && !right.is_empty());
-    let text = msh::write_msh_volumes(
-        &mesh.nodes,
-        &[(1, "bar", mesh.tets.as_slice())],
-        &[
-            (11, "left", left.as_slice()),
-            (12, "right", right.as_slice()),
-        ],
-    );
-    let path = dir.join("bar.msh");
-    std::fs::write(&path, text).unwrap();
-    path
+    msh::write_uniform_bar(dir, &mesh, LX)
 }
 
 fn spec(mesh: &Path, extra: Value) -> Value {
@@ -72,18 +51,6 @@ fn spec(mesh: &Path, extra: Value) -> Value {
     s
 }
 
-fn run(dir: &Path, name: &str, spec: &Value) -> Result<Value, String> {
-    let path = dir.join(format!("{name}.json"));
-    std::fs::write(&path, serde_json::to_vec_pretty(spec).unwrap()).unwrap();
-    let out = geode(&["conduction", path.to_str().unwrap()]);
-    let v: Value = serde_json::from_slice(&out.stdout).expect("JSON report");
-    if out.status.success() {
-        Ok(v)
-    } else {
-        Err(v["error"]["message"].as_str().unwrap_or("").to_string())
-    }
-}
-
 fn rel(a: f64, b: f64) -> f64 {
     (a - b).abs() / b.abs()
 }
@@ -92,7 +59,7 @@ fn rel(a: f64, b: f64) -> f64 {
 fn uniform_bar_conductance_matches_sigma_a_over_l() {
     let dir = Scratch::new("geode-", "conduction-bar");
     let mesh = write_bar(&dir);
-    let r = run(&dir, "bar", &spec(&mesh, json!({}))).expect("solve");
+    let r = run(&dir, "conduction", "bar", &spec(&mesh, json!({}))).expect("solve");
     assert_eq!(r["kind"], "conduction");
     assert_eq!(r["terminals"], json!(["left", "right"]));
     // G = σ A / L in SI.
@@ -126,7 +93,7 @@ fn r_ext_adds_in_series() {
         &mesh,
         json!({"conduction": {"terminals": ["left", "right"], "r_ext": {"left": r_ext}}}),
     );
-    let r = run(&dir, "rext", &s).expect("solve");
+    let r = run(&dir, "conduction", "rext", &s).expect("solve");
     let g = 1.0 / (r_bar + r_ext);
     assert!(rel(r["g_siemens"][0][0].as_f64().unwrap(), g) < 1e-6);
     assert!(rel(r["terminal_current_a"][0].as_f64().unwrap(), g) < 1e-6);
@@ -143,7 +110,7 @@ fn invalid_specs_are_rejected() {
     let dir = Scratch::new("geode-", "conduction-bad");
     let mesh = write_bar(&dir);
     let bad = |name: &str, s: Value, needle: &str| {
-        let e = run(&dir, name, &s).expect_err(name);
+        let e = run(&dir, "conduction", name, &s).expect_err(name);
         assert!(e.contains(needle), "{name}: `{e}` lacks `{needle}`");
     };
     bad(
@@ -231,15 +198,47 @@ fn meridian_conduction_rejects_invalid_contacts_and_anisotropy() {
         ),
     ] {
         std::fs::write(&path, changed).unwrap();
-        let err = run(&dir, name, &spec).unwrap_err();
+        let err = run(&dir, "conduction", name, &spec).unwrap_err();
         assert!(err.contains(expected), "{name}: {err}");
     }
     std::fs::write(&path, mesh).unwrap();
     spec["materials"][0]["eps_r_diag"] = json!({"xx":[1,0], "yy":[2,0], "zz":[3,0]});
     assert!(
-        run(&dir, "anisotropy", &spec)
+        run(&dir, "conduction", "anisotropy", &spec)
             .unwrap_err()
             .contains("eps_r_diag")
+    );
+}
+
+#[test]
+fn meridian_conduction_reports_every_missing_group_in_its_dimension() {
+    // A region and a contact the annulus does not define: one error names
+    // both with their meridian dimensions (dim 2 = region, dim 1 = curve)
+    // and lists what the mesh defines.
+    let dir = Scratch::new("geode-", "conduction-unresolved-meridian");
+    let path = dir.join("boundary.msh");
+    std::fs::write(&path, include_str!("fixtures/conduction_annulus.msh")).unwrap();
+    let s = json!({
+        "schema_version": 1,
+        "mesh": {"path": path, "geometry": "axisymmetric", "length_unit_m": UNIT_M},
+        "materials": [{"physical_group": "nope_region", "conductivity_s_m": 2.0}],
+        "conduction": {"terminals": ["nope_contact", "outer"]}
+    });
+    let (code, msg) = cli_support::run_err_in(&dir, "conduction", "unresolved", s);
+    assert_eq!(code, "unresolved_physical_group", "{msg}");
+    let misses = msg
+        .split("; the mesh defines: ")
+        .next()
+        .unwrap()
+        .to_string();
+    assert!(
+        misses.contains("`nope_region` (dim 2, material)")
+            && misses.contains("`nope_contact` (dim 1, conduction terminal)"),
+        "{msg}"
+    );
+    assert!(
+        msg.contains("`annulus` (dim 2)") && msg.contains("`outer` (dim 1)"),
+        "{msg}"
     );
 }
 
@@ -370,7 +369,7 @@ fn meridian_coax_reports_revolved_current_and_resistance_in_si() {
         if series > 0.0 {
             spec["conduction"]["r_ext"] = json!({"inner": series});
         }
-        let r = run(&dir, "coax", &spec).unwrap();
+        let r = run(&dir, "conduction", "coax", &spec).unwrap();
         assert_eq!(r["conduction"]["element"], "p1_tri_axisymmetric");
         assert_eq!(r["mesh"]["n_triangles"], 16);
         assert_eq!(r["conduction"]["terminals"][0]["n_lines"], 1);
@@ -382,7 +381,7 @@ fn meridian_coax_reports_revolved_current_and_resistance_in_si() {
     }
     spec["conduction"]["terminals"][1] = json!("annulus");
     assert!(
-        run(&dir, "wrong-dimension", &spec)
+        run(&dir, "conduction", "wrong-dimension", &spec)
             .unwrap_err()
             .contains("dim 1")
     );
@@ -408,7 +407,7 @@ fn meridian_open_circuit_omits_resistance_in_both_terminal_orders() {
             "materials": [{"physical_group": "annulus", "conductivity_s_m": 2.0}],
             "conduction": {"terminals": terminals}
         });
-        let r = run(&dir, "cut", &spec).unwrap();
+        let r = run(&dir, "conduction", "cut", &spec).unwrap();
         assert_eq!(r["mesh"]["n_triangles"], 14);
         assert!(
             r.get("resistance_ohm").is_none_or(|v| v.is_null()),
@@ -423,7 +422,7 @@ fn meridian_open_circuit_omits_resistance_in_both_terminal_orders() {
         "materials": [{"physical_group": "annulus", "conductivity_s_m": 1e-12}],
         "conduction": {"terminals": ["inner", "outer"]}
     });
-    let r = run(&dir, "resistive", &spec).unwrap();
+    let r = run(&dir, "conduction", "resistive", &spec).unwrap();
     let analytic = 2.0_f64.ln() / (std::f64::consts::TAU * 1e-12 * 3.0 * UNIT_M);
     assert!(rel(r["resistance_ohm"].as_f64().unwrap(), analytic) < 1e-3);
 }

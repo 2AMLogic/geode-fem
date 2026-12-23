@@ -44,10 +44,12 @@ use faer::c64;
 use geode_core::driven::ports::{
     HybridChannelReport, HybridFaceSweep, HybridPortReport, HybridWavePort, LineImpedance,
     PortWarning, PortWarningKind, WavePortSpec, solve_hybrid_port_face_sweep,
-    solve_mixed_port_spec_sweep_dispersive_with_mode, solve_mixed_port_spec_sweep_with_mode,
-    solve_wave_port_spec_sweep_dispersive_with_mode, solve_wave_port_spec_sweep_with_mode,
+    solve_hybrid_port_face_sweep_on_space, solve_mixed_port_spec_sweep_dispersive_with_mode,
+    solve_mixed_port_spec_sweep_on_space, solve_mixed_port_spec_sweep_with_mode,
+    solve_wave_port_spec_sweep_dispersive_with_mode, solve_wave_port_spec_sweep_on_space,
+    solve_wave_port_spec_sweep_with_mode,
 };
-use geode_core::driven::solve::{DrivenBcs, DrivenError, DrivenMaterials};
+use geode_core::driven::solve::{DrivenBcs, DrivenError, DrivenMaterials, ElementOrder};
 use serde_json::json;
 
 use crate::backend::CompiledBackend;
@@ -82,17 +84,17 @@ fn hz_of(p: &Problem, k0: f64) -> f64 {
 /// (`InvalidPort`: a propagating mode left unterminated — raise `n_modes` —,
 /// a reported channel that would split a degenerate cluster or is a complex
 /// pair, …) is `invalid_spec`, naming the hybrid port when `index`
-/// identifies one; anything else stays `solve_failed`.
-fn hybrid_error(p: &Problem, e: DrivenError) -> CliError {
+/// identifies one; a feature the library refuses at the spec's element
+/// order (`UnsupportedAtOrder`, issue #2007) is `invalid_spec` naming the
+/// feature — never a solve at another order; anything else stays
+/// `solve_failed`.
+fn hybrid_error(p: &Problem, first_wave_index: usize, e: DrivenError) -> CliError {
     match e {
         DrivenError::InvalidPort { index, reason } => {
-            let n_lumped = p.ports.len();
-            // Core numbers a hybrid port's setup errors after the lumped
-            // ports and its per-frequency errors by wave-port index.
-            let named = [index.checked_sub(n_lumped), Some(index)]
-                .into_iter()
-                .flatten()
-                .find_map(|i| p.wave_ports.get(i).filter(|w| w.hybrid.is_some()));
+            let named = index
+                .checked_sub(first_wave_index)
+                .and_then(|i| p.wave_ports.get(i))
+                .filter(|w| w.hybrid.is_some());
             let units = if reason.contains("ω =") {
                 " (ω = k₀ in rad per mesh length unit)"
             } else {
@@ -103,6 +105,10 @@ fn hybrid_error(p: &Problem, e: DrivenError) -> CliError {
                 None => format!("{reason}{units}"),
             })
         }
+        DrivenError::UnsupportedAtOrder { order, feature } => CliError::InvalidSpec(format!(
+            "element_order = {} is not supported with {feature}; use element_order = 1",
+            order.degree()
+        )),
         e => CliError::Solve(e),
     }
 }
@@ -126,13 +132,32 @@ pub fn face_sweep(p: &Problem, index: usize, accuracy: bool) -> Result<HybridFac
         port.opts.accuracy = None;
     }
     let omegas: Vec<f64> = p.frequencies.iter().map(|f| f.k0).collect();
-    let eps_at = |k0: f64| p.eps_at(hz_of(p, k0)).into_owned();
-    // A dispersive spec runs every hybrid port through the dispersive sweep
-    // (the face `ε(ω)` read from the volume), so the preview does too.
-    let dispersive: Option<&dyn Fn(f64) -> Vec<c64>> =
-        (!p.dispersion.is_empty()).then_some(&eps_at);
-    solve_hybrid_port_face_sweep(&p.tagged.mesh, &port, index, &omegas, dispersive)
-        .map_err(|e| hybrid_error(p, e))
+    let conducting = h
+        .face
+        .tet_of_tri
+        .iter()
+        .flatten()
+        .any(|&t| p.sigma_tet.get(t).is_some_and(|&s| s != 0.0));
+    // Match the driven face material at this k0, including both dispersion
+    // and the conduction term on each tet adjacent to the face.
+    let eps_at = |k0: f64| {
+        let mut eps = p.eps_at(hz_of(p, k0)).into_owned();
+        if conducting {
+            for (e, &sigma) in eps.iter_mut().zip(&p.sigma_tet) {
+                e.im -= sigma / k0;
+            }
+        }
+        eps
+    };
+    let face_eps: Option<&dyn Fn(f64) -> Vec<c64>> =
+        (conducting || !p.dispersion.is_empty()).then_some(&eps_at);
+    match p.hcurl_space.as_ref() {
+        Some(space) => {
+            solve_hybrid_port_face_sweep_on_space(space, &p.tagged.mesh, &port, index, &omegas)
+        }
+        None => solve_hybrid_port_face_sweep(&p.tagged.mesh, &port, index, &omegas, face_eps),
+    }
+    .map_err(|e| hybrid_error(p, 0, e))
 }
 
 #[cfg(test)]
@@ -250,8 +275,15 @@ pub fn summary(
     w: &WavePortDef,
     h: &HybridPortDef,
     report: Option<&HybridPortReport>,
+    order: ElementOrder,
 ) -> HybridPortSummary {
     let face = &h.face;
+    // The unknowns of the face pencil solved at the run's element order.
+    let free = |mask: &[bool]| mask.iter().filter(|&&f| f).count();
+    let (n_free_edges, n_free_nodes) = match order {
+        ElementOrder::P1 => (face.max_modes(), free(&face.free_node_mask)),
+        ElementOrder::P2 => (face.max_modes_p2(), free(&face.p2_masks().free_node_mask)),
+    };
     HybridPortSummary {
         reason: h.route.name(),
         physical_groups: w.fill.groups.clone(),
@@ -263,8 +295,8 @@ pub fn summary(
                 voltage_path_nodes: c.voltage_path.len(),
             })
             .collect(),
-        n_free_edges: face.max_modes(),
-        n_free_nodes: face.free_node_mask.iter().filter(|&&f| f).count(),
+        n_free_edges,
+        n_free_nodes,
         mesh_size: face.mesh_size(),
         lossy: h.lossy,
         dispersive: h.dispersive,
@@ -421,7 +453,11 @@ pub fn warnings(p: &Problem, ports: &[usize], core: &[PortWarning]) -> Vec<Warni
                     "the port face holds only {} physical mode(s), so {} evanescent mode(s) are \
                      terminated beyond the {} reported channel(s) instead of the default {}; \
                      refine the port face for the full termination",
-                    h.face.max_modes(),
+                    if p.hcurl_space.is_some() {
+                        h.face.max_modes_p2()
+                    } else {
+                        h.face.max_modes()
+                    },
                     h.opts.n_termination_evanescent,
                     w.a_inc.len(),
                     crate::spec::DEFAULT_N_TERMINATION_EVANESCENT
@@ -448,13 +484,17 @@ pub fn warnings(p: &Problem, ports: &[usize], core: &[PortWarning]) -> Vec<Warni
 }
 
 /// The wave / mixed sweep of a spec with at least one hybrid wave port
-/// (issue #807): the core spec sweep over every frequency in one call (so
+/// (issue #807), and of **every** wave-port spec at `element_order = 2`
+/// (issue #2007): the core spec sweep over every frequency in one call (so
 /// the hybrid modes are tracked), its dispersive variant when a material is
 /// dispersive (the volume and every hybrid face read `ε(ω)` from the same
-/// per-tet vector), geometric ports alongside at their constant fill. Rows,
-/// per-channel hybrid diagnostics, port summaries and warnings as
-/// [`crate::driven::wave_sweep`] returns them. Serial, like the geometric
-/// wave sweep.
+/// per-tet vector), geometric ports alongside at their constant fill. At
+/// order 2 the order-pluggable `*_spec_sweep_on_space` entry points run on
+/// [`Problem::hcurl_space`] (geometric ports through the p=2 face modes
+/// lifted onto the space, hybrid ports through the p=2 face pencil); at
+/// order 1 the calls are the p=1 ones, unchanged. Rows, per-channel hybrid
+/// diagnostics, port summaries and warnings as [`crate::driven::wave_sweep`]
+/// returns them. Serial, like the geometric wave sweep.
 #[allow(clippy::type_complexity)]
 pub fn sweep(
     p: &Problem,
@@ -485,7 +525,8 @@ pub fn sweep(
     let t0 = Instant::now();
     // `problem::load` rejected UPML and `sweep.adaptive` with hybrid ports,
     // and a dispersive fill on a geometric port of this spec, so the
-    // geometric ports' fills are constant.
+    // geometric ports' fills are constant. At order 2 the space is the
+    // spec's (`validate_element_order` rejected dispersion there).
     let first_hz = p.frequencies.first().map_or(0.0, |f| f.hz);
     let specs: Vec<WavePortSpec> = p
         .wave_ports
@@ -494,8 +535,19 @@ pub fn sweep(
         .map(|(k, w)| match &w.hybrid {
             Some(h) => Ok(WavePortSpec::from(hybrid_port(w, h))),
             None => {
-                // The run's shared face solve (issue #952).
-                let mut port = solves.wave_port(k)?;
+                let mut port = match p.hcurl_space.as_ref() {
+                    // The p=2 face modes, lifted onto the space's DOFs.
+                    Some(space) => {
+                        w.projection
+                            .wave_port_on_space(space, &w.a_inc)
+                            .map_err(|e| CliError::WavePort {
+                                name: w.surface.name.clone(),
+                                err: e,
+                            })?
+                    }
+                    // The run's shared face solve (issue #952).
+                    None => solves.wave_port(k)?,
+                };
                 port.medium = p.port_medium_at(w, first_hz);
                 Ok(WavePortSpec::Geometric(port))
             }
@@ -523,13 +575,31 @@ pub fn sweep(
     } else {
         DrivenMaterials::Scalar(&p.eps)
     };
-    let err = |e| hybrid_error(p, e);
+    let err = |e| hybrid_error(p, p.ports.len(), e);
     let dispersive = !p.dispersion.is_empty();
+    let space = p.hcurl_space.as_ref();
+    debug_assert!(
+        space.is_none() || !dispersive,
+        "validate_element_order rejected dispersive materials at order 2"
+    );
     let (points, reports, core_warnings): (Vec<ChannelPoint>, _, _) = if lumped.is_empty() {
         let out = if dispersive {
             solve_wave_port_spec_sweep_dispersive_with_mode::<B>(
                 mesh,
                 &eps_at,
+                p.sigma(),
+                &bcs,
+                &specs,
+                &surfaces,
+                &omegas,
+                mode,
+                &device,
+            )
+        } else if let Some(space) = space {
+            solve_wave_port_spec_sweep_on_space::<B>(
+                space,
+                mesh,
+                materials,
                 p.sigma(),
                 &bcs,
                 &specs,
@@ -562,6 +632,20 @@ pub fn sweep(
             solve_mixed_port_spec_sweep_dispersive_with_mode::<B>(
                 mesh,
                 &eps_at,
+                p.sigma(),
+                &bcs,
+                &lumped,
+                &specs,
+                &surfaces,
+                &omegas,
+                mode,
+                &device,
+            )
+        } else if let Some(space) = space {
+            solve_mixed_port_spec_sweep_on_space::<B>(
+                space,
+                mesh,
+                materials,
                 p.sigma(),
                 &bcs,
                 &lumped,
@@ -637,7 +721,12 @@ pub fn sweep(
                 );
             }
             (_, Some(h)) => {
-                summary.hybrid = Some(self::summary(w, h, Some(report_of(summary.index))));
+                summary.hybrid = Some(self::summary(
+                    w,
+                    h,
+                    Some(report_of(summary.index)),
+                    p.element_order,
+                ));
             }
             (WavePortSpec::Hybrid(_), None) => unreachable!("specs follow the routes"),
         }

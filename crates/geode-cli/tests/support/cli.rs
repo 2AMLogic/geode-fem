@@ -6,6 +6,7 @@
 //! did when each test file carried its own copy.
 #![allow(dead_code)] // each test binary uses a different subset
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -16,6 +17,19 @@ use sha2::{Digest, Sha256};
 pub fn geode(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_geode"))
         .args(args)
+        .output()
+        .expect("spawn geode")
+}
+
+/// [`geode`] with the native `spec` path as the argument right after the
+/// subcommand `args[0]`, before the trailing arguments in `args[1..]`
+/// (such as `--outdir <dir>`); `spec` and every argument reach the child as
+/// OS strings, never a lossy `&str`, so a `Path` may follow `--outdir`.
+pub fn geode_spec<S: AsRef<OsStr>>(args: &[S], spec: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_geode"))
+        .arg(&args[0])
+        .arg(spec)
+        .args(&args[1..])
         .output()
         .expect("spawn geode")
 }
@@ -51,6 +65,17 @@ pub fn error_of(out: &Output, code: &str) -> String {
     v["error"]["message"].as_str().unwrap().to_string()
 }
 
+/// [`error_of`] at the sensitivity suites' bar: the report's `kind` is
+/// `"error"` and its message carries no double space.
+pub fn sensitivity_error_of(out: &Output, code: &str) -> String {
+    let v = json(out);
+    assert!(!out.status.success(), "unexpectedly succeeded: {v:#}");
+    assert_eq!(v["kind"], "error", "report: {v:#}");
+    let msg = error_of(out, code);
+    assert!(!msg.contains("  "), "stray whitespace: {msg:?}");
+    msg
+}
+
 /// Require a successful run and return its report JSON; `what` names the
 /// run in the panic message.
 pub fn ok(out: &Output, what: &str) -> Value {
@@ -83,6 +108,18 @@ pub fn write_spec(dir: &Path, name: &str, v: &Value) -> PathBuf {
     let path = dir.join(name);
     std::fs::write(&path, serde_json::to_string_pretty(v).unwrap()).unwrap();
     path
+}
+
+/// Run a subcommand with a named JSON spec and return its report or error message.
+pub fn run_report(dir: &Path, cmd: &str, name: &str, spec: &Value) -> Result<Value, String> {
+    let path = write_spec(dir, &format!("{name}.json"), spec);
+    let out = geode_spec(&[cmd], &path);
+    let report = json(&out);
+    if out.status.success() {
+        Ok(report)
+    } else {
+        Err(report["error"]["message"].as_str().unwrap_or("").to_owned())
+    }
 }
 
 /// [`write_spec`] with the path returned as a `String`, for direct use as

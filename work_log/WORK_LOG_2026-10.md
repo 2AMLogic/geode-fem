@@ -2,6 +2,32 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-23
+
+- **PR #1248**: fix: update Ratatui core to remove vulnerable LRU
+- **PR #1246**: papers/README: rows for the flow-revised versions
+- **PR #1244**: Antenna paper v12: reorder and gloss for reading flow
+- **PR #1245**: Transmon paper v23: reading-flow revision
+- **PR #1243**: Motor paper v22: reading-flow revision of v21
+- **PR #1242**: Motor paper v21: coarse/validation simulation terminology and future work
+- **PR #1240**: fix(security): remove lexical backend from Gmsh parser
+- **PR #1238**: fix(security): patch compatible Rust dependencies
+- **PR #1235**: Papers: short titles (antenna v11, transmon v22, motor v20)
+- **Issue #1247** (closed): fix(security): update Ratatui core to remove vulnerable LRU
+- **Issue #1239** (closed): Replace the Gmsh lexical backend while preserving numeric input compatibility
+- **Issue #1236** (closed): Patch current TLS and RustSec lockfile findings
+
+### 2026-10-22
+
+- **PR #1234**: Papers: v1 Zenodo release versions (antenna v10, transmon v21, motor v19)
+- **PR #1233**: Transmon paper v20: coauthor clarity revision
+- **PR #1232**: Cargo.lock: bump rustls-webpki and webpki-roots (patch)
+- **PR #1230**: Transmon paper v19: reader-clarity revision and coauthor
+- **PR #1229**: Motor paper v18: reader-clarity revision and coauthor
+- **PR #1228**: Antenna paper v9: address reader feedback (terminology, geometry diagram, ISM claim)
+- **PR #1227**: Motor paper v17: v16 audit fixes, complete raw-trace archive (audit 0 critical)
+- **PR #1226**: Motor paper v11–v16: FD-SLSQP ablations (cold + warm), reviews 42/40
+
 ### 2026-10-21
 
 - **PR #1225**: Motor exp 2c: method F_w (slsqp_fd_warm), base-started FD stencils + L1 accuracy gate (#1224)

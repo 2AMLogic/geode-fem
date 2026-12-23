@@ -538,27 +538,27 @@ fn tet_faces(t: &[u32; 4]) -> impl Iterator<Item = [u32; 3]> + '_ {
     })
 }
 
-/// Faces (sorted node triples) of `tets` that belong to exactly one tet
-/// — the mesh's exterior: outer walls and hollow-conductor cavity walls.
-fn exterior_faces(tets: &[[u32; 4]]) -> std::collections::HashSet<[u32; 3]> {
-    let mut seen = std::collections::HashSet::with_capacity(2 * tets.len());
-    for t in tets {
+/// Both surface checks of [`summarize_groups`] from one enumeration of
+/// the tet faces. A private face table keyed by sorted node triple
+/// toggles a flag per visit, so its set flags are the faces of an odd
+/// number of tets — the mesh's exterior (outer walls and
+/// hollow-conductor cavity walls). Each tagged triangle then clears its
+/// face's flag, or counts as dangling when no tet has that face (a
+/// surface left dangling, e.g. a sheet piece inside a removed
+/// conductor). A cleared entry stays in the table so an interior sheet
+/// or a repeated tag still matches. Returns the uncovered exterior face
+/// count and the dangling triangles as `(physical tag, count)` in tag
+/// order.
+fn surface_gaps(tagged: &geode_core::mesh::TaggedTetMesh) -> (usize, Vec<(i32, usize)>) {
+    let mut faces =
+        std::collections::HashMap::<[u32; 3], bool>::with_capacity(2 * tagged.mesh.tets.len());
+    for t in &tagged.mesh.tets {
         for f in tet_faces(t) {
-            if !seen.remove(&f) {
-                seen.insert(f);
-            }
+            let set = faces.entry(f).or_insert(false);
+            *set = !*set;
         }
     }
-    seen
-}
-
-/// Tagged surface triangles that are a face of no tet — a surface left
-/// dangling (e.g. a sheet piece inside a removed conductor), grouped as
-/// `(physical tag, count)` in tag order.
-fn dangling_triangles(tagged: &geode_core::mesh::TaggedTetMesh) -> Vec<(i32, usize)> {
-    let faces: std::collections::HashSet<[u32; 3]> =
-        tagged.mesh.tets.iter().flat_map(tet_faces).collect();
-    let mut by_tag = std::collections::BTreeMap::new();
+    let mut dangling = std::collections::BTreeMap::new();
     for (tri, &tag) in tagged
         .boundary_triangles
         .iter()
@@ -566,11 +566,13 @@ fn dangling_triangles(tagged: &geode_core::mesh::TaggedTetMesh) -> Vec<(i32, usi
     {
         let mut f = *tri;
         f.sort_unstable();
-        if !faces.contains(&f) {
-            *by_tag.entry(tag).or_insert(0usize) += 1;
+        match faces.get_mut(&f) {
+            Some(set) => *set = false,
+            None => *dangling.entry(tag).or_insert(0usize) += 1,
         }
     }
-    by_tag.into_iter().collect()
+    let uncovered = faces.values().filter(|&&set| set).count();
+    (uncovered, dangling.into_iter().collect())
 }
 
 /// Per-group element counts; every generated group must be non-empty,
@@ -589,20 +591,13 @@ fn summarize_groups(
             "{untagged} generated tets carry no dielectric / conductor-volume physical group"
         )));
     }
-    let mut exterior = exterior_faces(&tagged.mesh.tets);
-    for tri in &tagged.boundary_triangles {
-        let mut f = *tri;
-        f.sort_unstable();
-        exterior.remove(&f);
-    }
-    if !exterior.is_empty() {
+    let (uncovered, dangling) = surface_gaps(tagged);
+    if uncovered > 0 {
         return Err(CliError::GmshFailed(format!(
-            "{} exterior faces of the generated mesh (outer walls / conductor cavity walls) \
-             carry no surface physical group",
-            exterior.len()
+            "{uncovered} exterior faces of the generated mesh (outer walls / conductor cavity walls) \
+             carry no surface physical group"
         )));
     }
-    let dangling = dangling_triangles(tagged);
     if !dangling.is_empty() {
         let name = |tag: i32| {
             script
@@ -748,6 +743,43 @@ fn bare_spec(mesh_path: PathBuf, length_unit_m: f64, materials: Vec<MaterialSpec
     }
 }
 
+/// How a starter spec carries a generated dielectric slab's loss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlabLoss {
+    /// The driven spec: the full complex `eps_r` and the optional
+    /// `conductivity_s_m`.
+    Lossy,
+    /// The capacitance and eigen specs: `Re eps_r` and no conductivity —
+    /// a static solve and the Bloch pencil have no loss term.
+    Lossless,
+}
+
+/// One [`MaterialSpec`] per generated dielectric slab, in slab order, each
+/// wired to its volume group: the single place the starter specs build
+/// them, so a change to the generated defaults is made once.
+fn slab_materials(r: &ResolvedLayout, script: &GeoScript, loss: SlabLoss) -> Vec<MaterialSpec> {
+    r.layout
+        .dielectrics
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let (eps_r, conductivity_s_m) = match loss {
+                SlabLoss::Lossy => (d.eps_r, d.conductivity_s_m),
+                SlabLoss::Lossless => ([d.eps_r[0], 0.0], None),
+            };
+            MaterialSpec {
+                physical_group: group_name(script, GroupRole::Dielectric(i)),
+                eps_r,
+                mu_r: 1.0,
+                dispersion: None,
+                eps_r_diag: None,
+                mu_r_diag: None,
+                conductivity_s_m,
+            }
+        })
+        .collect()
+}
+
 /// The driven starter spec: every slab's `eps_r` and `conductivity_s_m`,
 /// PEC outer walls and conductors, one lumped port per layout port
 /// (explicit width / length), UPML absorbing regions if requested, a
@@ -755,9 +787,7 @@ fn bare_spec(mesh_path: PathBuf, length_unit_m: f64, materials: Vec<MaterialSpec
 fn starter_spec_driven(r: &ResolvedLayout, script: &GeoScript, mesh_path: PathBuf) -> ProblemSpec {
     let l = &r.layout;
     let name = |role: GroupRole| group_name(script, role);
-    let slabs: Vec<String> = (0..l.dielectrics.len())
-        .map(|i| name(GroupRole::Dielectric(i)))
-        .collect();
+    let materials = slab_materials(r, script, SlabLoss::Lossy);
     let floquet = r.meshes_floquet_ports();
     // A periodic driven cell has no outer walls: its z walls are the ports.
     let mut pec = if floquet {
@@ -776,20 +806,6 @@ fn starter_spec_driven(r: &ResolvedLayout, script: &GeoScript, mesh_path: PathBu
             None => pec.push(name(GroupRole::Conductor(i))),
         }
     }
-    let materials = l
-        .dielectrics
-        .iter()
-        .zip(&slabs)
-        .map(|(d, g)| MaterialSpec {
-            physical_group: g.clone(),
-            eps_r: d.eps_r,
-            mu_r: 1.0,
-            dispersion: None,
-            eps_r_diag: None,
-            mu_r_diag: None,
-            conductivity_s_m: d.conductivity_s_m,
-        })
-        .collect();
     ProblemSpec {
         boundary_conditions: BoundaryConditionsSpec {
             pec,
@@ -815,7 +831,7 @@ fn starter_spec_driven(r: &ResolvedLayout, script: &GeoScript, mesh_path: PathBu
                 };
                 let i = (0..l.dielectrics.len())
                     .max_by(|&a, &b| key(&l.dielectrics[a]).total_cmp(&key(&l.dielectrics[b])))?;
-                (l.dielectrics[i].eps_r != [1.0, 0.0]).then(|| slabs[i].clone())
+                (l.dielectrics[i].eps_r != [1.0, 0.0]).then(|| materials[i].physical_group.clone())
             };
             [false, true]
                 .map(|hi| spec::FloquetPortSpec {
@@ -834,10 +850,10 @@ fn starter_spec_driven(r: &ResolvedLayout, script: &GeoScript, mesh_path: PathBu
         }),
         absorbing_regions: match l.boundary {
             BoundaryDef::Pec {} => Vec::new(),
-            BoundaryDef::Upml { thickness, sigma_0 } => slabs
+            BoundaryDef::Upml { thickness, sigma_0 } => materials
                 .iter()
-                .map(|g| UpmlSpec {
-                    physical_group: g.clone(),
+                .map(|m| UpmlSpec {
+                    physical_group: m.physical_group.clone(),
                     thickness,
                     sigma_0,
                 })
@@ -882,20 +898,7 @@ fn starter_spec_capacitance(
 ) -> ProblemSpec {
     let l = &r.layout;
     let name = |role: GroupRole| group_name(script, role);
-    let materials = l
-        .dielectrics
-        .iter()
-        .enumerate()
-        .map(|(i, d)| MaterialSpec {
-            physical_group: name(GroupRole::Dielectric(i)),
-            eps_r: [d.eps_r[0], 0.0],
-            mu_r: 1.0,
-            dispersion: None,
-            eps_r_diag: None,
-            mu_r_diag: None,
-            conductivity_s_m: None,
-        })
-        .collect();
+    let materials = slab_materials(r, script, SlabLoss::Lossless);
     let terminals = (0..r.groups.len())
         .filter(|&g| !r.groups[g].ground)
         .map(|g| name(GroupRole::Conductor(g)))
@@ -969,20 +972,7 @@ fn periodic_pairs(r: &ResolvedLayout, script: &GeoScript) -> Vec<PeriodicSpec> {
 fn starter_spec_eigen(r: &ResolvedLayout, script: &GeoScript, mesh_path: PathBuf) -> ProblemSpec {
     let l = &r.layout;
     let name = |role: GroupRole| group_name(script, role);
-    let materials = l
-        .dielectrics
-        .iter()
-        .enumerate()
-        .map(|(i, d)| MaterialSpec {
-            physical_group: name(GroupRole::Dielectric(i)),
-            eps_r: [d.eps_r[0], 0.0],
-            mu_r: 1.0,
-            dispersion: None,
-            eps_r_diag: None,
-            mu_r_diag: None,
-            conductivity_s_m: None,
-        })
-        .collect();
+    let materials = slab_materials(r, script, SlabLoss::Lossless);
     let mut pec = vec![name(GroupRole::OuterBoundary)];
     pec.extend((0..r.groups.len()).map(|i| name(GroupRole::Conductor(i))));
     let periodic = periodic_pairs(r, script);
@@ -1092,16 +1082,19 @@ mod tests {
         assert_eq!(spec.boundary_conditions.pec.len(), 3);
     }
 
-    /// A slab's `conductivity_s_m` (issue #1288) reaches the driven starter
-    /// spec's material; the capacitance and eigen starters have no
-    /// conduction term and leave it out, as they do the loss in `eps_r`.
+    /// A slab's `conductivity_s_m` (issue #1288) and the loss in its
+    /// `eps_r` reach the driven starter spec's material, which keeps the
+    /// full complex permittivity; the capacitance and eigen starters have
+    /// no loss term and carry `Re eps_r` alone. All three share one
+    /// construction, so they keep the slab order, the slab group names
+    /// and the default fields.
     #[test]
     fn slab_conductivity_reaches_only_the_driven_starter_spec() {
         let layout: Layout = serde_json::from_value(serde_json::json!({
             "schema_version": 1,
             "length_unit_m": 1e-6,
             "dielectrics": [
-                {"name": "substrate", "z_bottom": -10, "thickness": 10, "eps_r": [11.9, 0],
+                {"name": "substrate", "z_bottom": -10, "thickness": 10, "eps_r": [11.9, -0.05],
                  "conductivity_s_m": 2.0},
                 {"name": "air", "z_bottom": 0, "thickness": 20}
             ],
@@ -1118,11 +1111,51 @@ mod tests {
             let script = geo::generate(&r, "test");
             starter_spec(&r, &script, PathBuf::from("m.msh"))
         };
+        for analysis in [
+            MeshAnalysis::Driven,
+            MeshAnalysis::Capacitance,
+            MeshAnalysis::Eigen,
+        ] {
+            let s = spec(analysis);
+            let groups: Vec<&str> = s
+                .materials
+                .iter()
+                .map(|m| m.physical_group.as_str())
+                .collect();
+            assert_eq!(
+                groups,
+                ["substrate", "air"],
+                "{:?}: slab order and group names",
+                analysis.name()
+            );
+            assert!(
+                s.materials.iter().all(|m| m.mu_r == 1.0
+                    && m.dispersion.is_none()
+                    && m.eps_r_diag.is_none()
+                    && m.mu_r_diag.is_none()),
+                "{:?}: default fields",
+                analysis.name()
+            );
+        }
         let driven = spec(MeshAnalysis::Driven);
-        assert_eq!(driven.materials[0].conductivity_s_m, Some(2.0));
-        assert_eq!(driven.materials[1].conductivity_s_m, None);
+        assert_eq!(
+            (
+                driven.materials[0].eps_r,
+                driven.materials[0].conductivity_s_m
+            ),
+            ([11.9, -0.05], Some(2.0))
+        );
+        assert_eq!(
+            (
+                driven.materials[1].eps_r,
+                driven.materials[1].conductivity_s_m
+            ),
+            ([1.0, 0.0], None)
+        );
         for analysis in [MeshAnalysis::Capacitance, MeshAnalysis::Eigen] {
             let s = spec(analysis);
+            assert_eq!(s.materials[0].eps_r, [11.9, 0.0], "{:?}", analysis.name());
+            assert_eq!(s.materials[1].eps_r, [1.0, 0.0], "{:?}", analysis.name());
             assert!(
                 s.materials.iter().all(|m| m.conductivity_s_m.is_none()),
                 "{:?}",
@@ -1173,6 +1206,44 @@ mod tests {
         assert_eq!(s.floquet_ports[1].medium.as_deref(), Some("slab"));
     }
 
+    /// A UPML layout lists every dielectric slab as an absorbing region, in
+    /// slab order and named after the material entries' groups: the starter
+    /// spec keeps one list of slab groups, not a parallel one.
+    #[test]
+    fn upml_regions_follow_the_slab_material_groups() {
+        let layout: Layout = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "length_unit_m": 1e-3,
+            "dielectrics": [
+                {"name": "substrate", "z_bottom": -10, "thickness": 10, "eps_r": [4.4, -0.08]},
+                {"name": "air", "z_bottom": 0, "thickness": 20}
+            ],
+            "conductors": [{"name": "pads", "z_bottom": 0, "polygons": [
+                {"name": "a", "outer": [[0,0],[20,0],[20,8],[0,8]]},
+                {"name": "b", "outer": [[0,10],[20,10],[20,18],[0,18]]}]}],
+            "ports": [{"name": "p1", "layer": "pads", "between": ["a", "b"]}],
+            "margin": 12,
+            "boundary": {"kind": "upml", "thickness": 5},
+            "mesh": {"size_max": 7, "size_conductor": 3}
+        }))
+        .unwrap();
+        let r = layout.resolve_for(MeshAnalysis::Driven).unwrap();
+        let script = geo::generate(&r, "test");
+        let s = starter_spec_driven(&r, &script, PathBuf::from("m.msh"));
+        let slab_groups: Vec<&str> = s
+            .materials
+            .iter()
+            .map(|m| m.physical_group.as_str())
+            .collect();
+        assert_eq!(slab_groups, ["substrate", "air"]);
+        let regions: Vec<(&str, f64, f64)> = s
+            .absorbing_regions
+            .iter()
+            .map(|u| (u.physical_group.as_str(), u.thickness, u.sigma_0))
+            .collect();
+        assert_eq!(regions, [("substrate", 5.0, 25.0), ("air", 5.0, 25.0)]);
+    }
+
     /// The periodic eigen starter spec asks for a `k0` shift scaled to the
     /// cell (not the 1 GHz placeholder, issue #1381); the PEC-cavity one
     /// keeps the placeholder.
@@ -1221,9 +1292,16 @@ mod tests {
     /// One tet plus two tagged triangles: a real face (tag 101) and a
     /// dangling one sharing no tet (tag 102, e.g. a sheet piece left
     /// inside a removed conductor, issue #721).
+    ///
+    /// Then two tets sharing the interior face {1, 2, 3}, tagged twice
+    /// (once reversed: an interior sheet or a repeated tag is neither
+    /// uncovered nor dangling), five of the six exterior faces tagged,
+    /// one left untagged and three tagged triangles a face of no tet.
+    /// With both faults present the uncovered-exterior diagnostic wins;
+    /// restoring the missing tag reports the dangling counts per group.
     #[test]
-    fn dangling_tagged_triangles_are_counted_per_group() {
-        let tagged = geode_core::mesh::TaggedTetMesh {
+    fn uncovered_exterior_faces_and_dangling_triangles_are_counted_in_one_pass() {
+        let one_tet = geode_core::mesh::TaggedTetMesh {
             mesh: geode_core::mesh::TetMesh {
                 nodes: vec![
                     [0.0, 0.0, 0.0],
@@ -1239,12 +1317,87 @@ mod tests {
             boundary_triangles: vec![[2, 1, 0], [1, 2, 4], [3, 4, 0]],
             triangle_physical_tags: vec![101, 102, 102],
         };
-        assert_eq!(dangling_triangles(&tagged), vec![(102, 2)]);
+        assert_eq!(surface_gaps(&one_tet), (3, vec![(102, 2)]));
         let ok = geode_core::mesh::TaggedTetMesh {
             boundary_triangles: vec![[2, 1, 0]],
             triangle_physical_tags: vec![101],
-            ..tagged
+            ..one_tet
         };
-        assert!(dangling_triangles(&ok).is_empty());
+        assert_eq!(surface_gaps(&ok), (3, vec![]));
+
+        let layout: Layout = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "length_unit_m": 1e-6,
+            "dielectrics": [
+                {"name": "substrate", "z_bottom": -10, "thickness": 10, "eps_r": [11.9, 0]},
+                {"name": "air", "z_bottom": 0, "thickness": 20}
+            ],
+            "conductors": [{"name": "metal", "z_bottom": 1, "polygons": [
+                {"name": "a", "outer": [[0,0],[10,0],[10,4],[0,4]]},
+                {"name": "b", "outer": [[0,6],[10,6],[10,10],[0,10]]}]}],
+            "ports": [{"name": "p1", "layer": "metal", "between": ["a", "b"]}],
+            "margin": 5,
+            "mesh": {"size_max": 5, "size_conductor": 1}
+        }))
+        .unwrap();
+        let r = layout.resolve().unwrap();
+        let script = geo::generate(&r, "test");
+        let tag = |name: &str| {
+            script
+                .groups
+                .iter()
+                .find(|g| g.dim == 2 && g.name == name)
+                .map(|g| g.tag)
+                .expect(name)
+        };
+        let (sheet, port, wall) = (tag("metal"), tag("p1"), tag("outer_boundary"));
+        assert!(sheet < port && port < wall, "{sheet} {port} {wall}");
+        let two_tets = geode_core::mesh::TaggedTetMesh {
+            mesh: geode_core::mesh::TetMesh {
+                nodes: (0..8).map(|i| [i as f64, 0.0, 0.0]).collect(),
+                tets: vec![[0, 1, 2, 3], [1, 2, 3, 4]],
+                physical_groups: Default::default(),
+            },
+            tet_physical_tags: vec![1, 1],
+            boundary_triangles: vec![
+                [3, 1, 0],
+                [0, 1, 2],
+                [0, 2, 3],
+                [1, 2, 4],
+                [1, 3, 4],
+                [1, 2, 3],
+                [3, 2, 1],
+                [0, 5, 6],
+                [0, 6, 7],
+                [0, 7, 5],
+            ],
+            triangle_physical_tags: vec![
+                wall, wall, wall, wall, wall, sheet, sheet, sheet, port, port,
+            ],
+        };
+        let dangling = vec![(sheet, 1), (port, 2)];
+        assert_eq!(surface_gaps(&two_tets), (1, dangling.clone()));
+        assert!(matches!(
+            summarize_groups(&r, &script, &two_tets),
+            Err(CliError::GmshFailed(m)) if m == "1 exterior faces of the generated mesh \
+                (outer walls / conductor cavity walls) carry no surface physical group"
+        ));
+        let mut boundary_triangles = two_tets.boundary_triangles.clone();
+        boundary_triangles.push([2, 3, 4]);
+        let mut triangle_physical_tags = two_tets.triangle_physical_tags.clone();
+        triangle_physical_tags.push(wall);
+        let restored = geode_core::mesh::TaggedTetMesh {
+            boundary_triangles,
+            triangle_physical_tags,
+            ..two_tets
+        };
+        assert_eq!(surface_gaps(&restored), (0, dangling));
+        assert!(matches!(
+            summarize_groups(&r, &script, &restored),
+            Err(CliError::GmshFailed(m)) if m == "tagged surface triangles of the generated mesh \
+                are a face of no tet (1 in `metal`, 2 in `p1`): a surface is left dangling outside \
+                the meshed volume (e.g. a sheet or port inside a thick conductor) and would be \
+                a no-op PEC / break Leontovich"
+        ));
     }
 }

@@ -16,7 +16,12 @@
 //!
 //! * **parameters** — `eps_r` (`ε′`, `ε″` held) and `eps_r_imag` (`ε″`, `ε′`
 //!   held) are the library's `SParam::EpsPrime` / `EpsDoublePrime` of the
-//!   group's region; `tan_delta` (`ε′` held) is `ε′·∂/∂ε″`; a `shape`
+//!   group's region; on an `eps_r_diag` group, `eps_r` is the three
+//!   resolved parameters `<group>.eps_r_xx` / `_yy` / `_zz`
+//!   ([`SensitivityParameter::axis`]), each an [`EpsDirection::axis`] column
+//!   `∂ε_aa = 1` on the [`DrivenMaterials::DiagTensor`] forward
+//!   ([`Problem::eps_diagonal`]; issue #1259); `tan_delta` (`ε′` held) is
+//!   `ε′·∂/∂ε″`; a `shape`
 //!   parameter is one column of
 //!   [`ShapeDesign::from_group_motions`] (the named groups' motion, pinned
 //!   groups, harmonic extension), its gradient per metre (`÷ length_unit_m`).
@@ -47,7 +52,8 @@
 //! **FD self-check** (`fd_check` / `--check-gradient`): every parameter is
 //! re-run through the **shipped** `geode driven` forward
 //! ([`crate::driven::sweep`] / [`crate::driven::wave_sweep`]) at `p ± h`
-//! — material: the region's `ε_r` changed; shape: the mesh nodes moved by
+//! — material: the region's `ε_r` (or its one `eps_r_diag` component)
+//! changed; shape: the mesh nodes moved by
 //! `±h` times the parameter's column (never re-meshed), the hybrid faces
 //! rebuilt on the moved mesh — and each entry is compared to the central
 //! difference. The perturbed problem is always solved dense (its
@@ -169,6 +175,9 @@ pub(crate) fn design(p: &Problem, sens: &SensitivityTarget) -> Result<Design, Cl
             regions.push(prm.region);
         }
         match prm.kind {
+            // One diagonal component of an `eps_r_diag` group is a
+            // direction on that component, not the isotropic ε′ column.
+            SensitivityParameterKind::EpsR if prm.axis.is_some() => {}
             SensitivityParameterKind::EpsR => need_prime = true,
             SensitivityParameterKind::Sigma => need_sigma = true,
             // A model parameter is a complex direction, not an ε′/ε″ column.
@@ -185,13 +194,24 @@ pub(crate) fn design(p: &Problem, sens: &SensitivityTarget) -> Result<Design, Cl
             .map(|r| regions.iter().position(|q| q == r))
             .collect();
         let names = regions.iter().map(|&r| p.regions[r].name.clone()).collect();
-        // Dispersion-model parameters, in spec order (issue #1259).
+        // The complex directions, in parameter order (issue #1259): the
+        // dispersion-model parameters and the diagonal components of
+        // `eps_r_diag` groups (`∂ε_aa/∂Re ε_aa = 1`).
         let hz_per_k0 = p.frequencies.first().map_or(1.0, |f| f.hz / f.k0);
         let directions = sens
             .parameters
             .iter()
-            .filter(|prm| prm.kind == SensitivityParameterKind::Dispersion)
-            .map(|prm| dispersion_direction(p, prm, &regions, hz_per_k0))
+            .filter(|prm| is_direction(prm))
+            .map(|prm| match (prm.axis, prm.axis_name()) {
+                (Some(axis), Some(name)) => {
+                    let slot = regions
+                        .iter()
+                        .position(|&r| r == prm.region)
+                        .expect("a region");
+                    Ok(EpsDirection::axis(slot, name, axis, |_| c64::new(1.0, 0.0)))
+                }
+                _ => dispersion_direction(p, prm, &regions, hz_per_k0),
+            })
             .collect::<Result<Vec<_>, CliError>>()?;
         Some(
             MaterialDesign::from_regions(labels, names)
@@ -263,7 +283,7 @@ pub(crate) fn design(p: &Problem, sens: &SensitivityTarget) -> Result<Design, Cl
     let n_dir = sens
         .parameters
         .iter()
-        .filter(|prm| prm.kind == SensitivityParameterKind::Dispersion)
+        .filter(|prm| is_direction(prm))
         .count();
     let shape_base = dir_base + n_dir;
     let wall_base = shape_base + n_shape;
@@ -276,6 +296,15 @@ pub(crate) fn design(p: &Problem, sens: &SensitivityTarget) -> Result<Design, Cl
         .map(|prm| {
             let slot = |r: usize| regions.iter().position(|&q| q == r).expect("a region");
             match prm.kind {
+                // `∂ε_aa/∂θ = 1` per unit `Re ε_aa`: no chain factor.
+                SensitivityParameterKind::EpsR if prm.axis.is_some() => {
+                    let m = ParamMap {
+                        index: dir_base + next_dir,
+                        factor: 1.0,
+                    };
+                    next_dir += 1;
+                    m
+                }
                 SensitivityParameterKind::EpsR => ParamMap {
                     index: slot(prm.region),
                     factor: 1.0,
@@ -335,6 +364,14 @@ pub(crate) fn design(p: &Problem, sens: &SensitivityTarget) -> Result<Design, Cl
         map,
         columns,
     })
+}
+
+/// Whether `prm` is one of the library's complex directions
+/// ([`EpsDirection`]) rather than an `ε′` / `ε″` / `σ` column: a
+/// dispersion-model parameter, or one diagonal component of an
+/// `eps_r_diag` group (issue #1259).
+fn is_direction(prm: &SensitivityParameter) -> bool {
+    prm.kind == SensitivityParameterKind::Dispersion || prm.axis.is_some()
 }
 
 /// `∂ε(ω)/∂θ` of a dispersion-model parameter at `hz` (Epic #841 Phase 2a,
@@ -412,7 +449,7 @@ fn dispersion_direction(
 }
 
 /// The spec's wave ports as library [`WavePortSpec`]s, exactly as the
-/// shipped sweep builds them (geometric ports at their constant fill, hybrid
+/// shipped sweep builds them (geometric ports at their reference fill, hybrid
 /// ports with the accuracy estimate off — it is a diagnostic, not part of S).
 /// Geometric ports are the run's shared face solves (issue #952).
 fn wave_specs(p: &Problem, solves: &PortSolves<'_>) -> Result<Vec<WavePortSpec>, CliError> {
@@ -445,8 +482,9 @@ pub(crate) fn library_sweep(
     port_modes: bool,
     solves: &PortSolves<'_>,
 ) -> Result<SSensitivitySweep, CliError> {
+    let mut wave = wave_specs(p, solves)?;
     if p.dispersion.is_empty() {
-        return library_sweep_at(p, &p.eps, design, omegas, port_modes, solves);
+        return library_sweep_at(p, &p.eps, design, omegas, port_modes, &wave);
     }
     // A dispersive material makes ε a function of ω: the library sweeps one
     // fixed ε, so every frequency is its own sweep at the forward's own
@@ -455,8 +493,14 @@ pub(crate) fn library_sweep(
     let hz_per_k0 = p.frequencies.first().map_or(1.0, |f| f.hz / f.k0);
     let mut out: Option<SSensitivitySweep> = None;
     for &omega in omegas {
-        let eps = p.eps_at(omega * hz_per_k0);
-        let one = library_sweep_at(p, &eps, design, &[omega], port_modes, solves)?;
+        let hz = omega * hz_per_k0;
+        let eps = p.eps_at(hz);
+        for (port, def) in wave.iter_mut().zip(&p.wave_ports) {
+            if let WavePortSpec::Geometric(port) = port {
+                port.medium = p.port_medium_at(def, hz);
+            }
+        }
+        let one = library_sweep_at(p, &eps, design, &[omega], port_modes, &wave)?;
         match &mut out {
             None => out = Some(one),
             Some(acc) => acc.points.extend(one.points),
@@ -465,33 +509,41 @@ pub(crate) fn library_sweep(
     Ok(out.expect("a dispersive sensitivity solves at least one frequency"))
 }
 
-/// One library sweep of `omegas` at the fixed per-tet permittivity `eps`.
+/// One library sweep of `omegas` at the fixed per-tet permittivity `eps`
+/// (the scalar tets' `ε`; a spec with an `eps_r_diag` material is solved on
+/// the diagonal-tensor forward, [`Problem::eps_diagonal`]).
 fn library_sweep_at(
     p: &Problem,
     eps: &[c64],
     design: &SDesign,
     omegas: &[f64],
     port_modes: bool,
-    solves: &PortSolves<'_>,
+    wave: &[WavePortSpec],
 ) -> Result<SSensitivitySweep, CliError> {
     let mesh = &p.tagged.mesh;
     let lumped = crate::driven::lumped_ports(p);
     let walls = crate::driven::impedance_walls(p);
-    let wave = wave_specs(p, solves)?;
     let bcs = DrivenBcs {
         pec_interior_mask: &p.pec_mask,
     };
     // The CLI has no element-order field yet (Epic #836 Phase 5a); a p=2
     // space would be the library's typed `Unsupported` (#836 Phase 4).
     let space = HcurlSpace::build(mesh, ElementOrder::P1);
+    // An anisotropic spec (issue #1259): the library differentiates the
+    // diagonal-tensor operator the report's forward solves (`ε = diag`,
+    // `ν = I`; `mu_r_diag` and UPML are rejected at load).
+    let eps_diag = p.eps_diagonal(eps);
     let net = SNetwork {
         space: &space,
         mesh,
-        materials: DrivenMaterials::Scalar(eps),
+        materials: match &eps_diag {
+            Some(d) => DrivenMaterials::DiagTensor(d),
+            None => DrivenMaterials::Scalar(eps),
+        },
         sigma_tet: p.sigma(),
         bcs: &bcs,
         lumped: &lumped,
-        wave: &wave,
+        wave,
         surfaces: &walls,
     };
     let opts = SSensitivityOptions {
@@ -1285,14 +1337,18 @@ fn parameter_summary(
         physical_group: prm.physical_group.clone(),
         kind: prm.kind.name(),
         value: prm.value,
-        name: sh.map(|s| s.name.clone()).or_else(|| {
-            prm.dispersion.map(|d| match d.param {
-                DispersionParameter::DeltaEps | DispersionParameter::TauS => {
-                    format!("{}[{}]", d.param.name(), d.pole)
-                }
-                _ => d.param.name().to_string(),
+        name: sh
+            .map(|s| s.name.clone())
+            .or_else(|| {
+                prm.dispersion.map(|d| match d.param {
+                    DispersionParameter::DeltaEps | DispersionParameter::TauS => {
+                        format!("{}[{}]", d.param.name(), d.pole)
+                    }
+                    _ => d.param.name().to_string(),
+                })
             })
-        }),
+            // `<group>.eps_r_xx` / `_yy` / `_zz` (issue #1259).
+            .or_else(|| prm.axis_name()),
         motion: sh.map(|s| s.shape_motion.name()),
         axis: sh.map(|s| match s.motion.kind {
             geode_core::driven::s_sensitivity::GroupMotionKind::Translate { dir } => dir,
@@ -1314,7 +1370,8 @@ fn parameter_summary(
 }
 
 /// The parameter's natural scale (the FD step and floor scale), in its own
-/// unit: `|ε′|` for `eps_r`; `|ε_r|` for `eps_r_imag` and `1` for
+/// unit: `|ε′|` for `eps_r` (floored at 1 for diagonal components);
+/// `|ε_r|` for `eps_r_imag` and `1` for
 /// `tan δ` — a loss step is a step of the same relative size in `ε_r` as an
 /// `eps_r` step (a step relative to a small `ε″` itself sits in the solve's
 /// round-off); a shape parameter's motion length (the stretch extent, else
@@ -1324,6 +1381,7 @@ fn parameter_scale(p: &Problem, prm: &SensitivityParameter) -> f64 {
         (Some(sh), _) => sh.fd_length * p.length_unit_m(),
         (None, SensitivityParameterKind::EpsRImag) => p.regions[prm.region].eps_r.norm(),
         (None, SensitivityParameterKind::TanDelta) => 1.0,
+        (None, SensitivityParameterKind::EpsR) if prm.axis.is_some() => prm.value.abs().max(1.0),
         // σ = 0 at the design point has no relative scale: a step of 1 S/m
         // (a lossy-silicon scale) is tiny against the 10 S/m cookbook value
         // and keeps the FD above round-off; a σ > 0 steps relative to itself.
@@ -1472,6 +1530,23 @@ fn perturbed(
             l.roughness_natural = l
                 .roughness
                 .map(|r| crate::problem::roughness_natural(r, lu));
+        }
+        (SensitivityParameterKind::EpsR, _) if prm.axis.is_some() => {
+            // One diagonal component of an `eps_r_diag` group: `Re ε_aa`
+            // moved, the other two components and `Im ε_aa` held. The
+            // scalar `eps` keeps its `tr(ε)/3` (reporting only).
+            let a = prm.axis.expect("an axis parameter");
+            let tags = &p.sensitivity.as_ref().expect("a target").region_of_tet;
+            for (t, &r) in tags.iter().enumerate() {
+                if r != prm.region {
+                    continue;
+                }
+                let d = q.eps_diag[t]
+                    .as_mut()
+                    .expect("an `eps_r_diag` region's tets carry the tensor");
+                d[a] = c64::new(prm.value + delta, d[a].im);
+                q.eps[t] = (d[0] + d[1] + d[2]) / 3.0;
+            }
         }
         (kind, _) => {
             for (e, &r) in q
@@ -1920,7 +1995,11 @@ fn display(prm: &SensitivityParameter) -> String {
     match &prm.shape {
         Some(sh) => format!("`{}`", sh.name),
         None if prm.wall.is_some() => format!("`{}` of `{}`", prm.kind.name(), prm.physical_group),
-        None => format!("`{}`", prm.physical_group),
+        None => format!(
+            "`{}`",
+            prm.axis_name()
+                .unwrap_or_else(|| prm.physical_group.clone())
+        ),
     }
 }
 

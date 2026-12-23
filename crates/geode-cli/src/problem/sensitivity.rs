@@ -10,17 +10,33 @@ pub(super) fn validate_sensitivity(spec: &ProblemSpec, analysis: Analysis) -> Re
     let Some(sens) = &spec.sensitivity else {
         return Ok(());
     };
-    if let Some(m) = spec
-        .materials
-        .iter()
-        .find(|m| m.eps_r_diag.is_some() || m.mu_r_diag.is_some())
+    // Anisotropic materials (issue #760). The N-port S-matrix adjoint
+    // differentiates the diagonal components of an `eps_r_diag` group
+    // (Epic #841 Phase 2a, issue #1259) and, in the library, the `μ_aa`
+    // curl-weight columns (`MuDirection`); no CLI parameter maps to those
+    // yet (Epic #841 Phase 5b), and the other analyses' adjoints are
+    // scalar.
+    if let Some(m) = spec.materials.iter().find(|m| m.mu_r_diag.is_some()) {
+        return Err(invalid(format!(
+            "`sensitivity` does not support `mu_r_diag` materials (materials[{}]): no CLI \
+             sensitivity parameter differentiates a permeability-tensor component — the library's \
+             N-port S-matrix adjoint has the `mu_xx` / `mu_yy` / `mu_zz` (curl-weight) columns \
+             (issue #1259) but no spec parameter reaches them yet (Epic #841 Phase 5b), and the \
+             inductance adjoint differentiates a scalar per-region nu_r — drop `sensitivity`, or \
+             drop `mu_r_diag`",
+            m.physical_group
+        )));
+    }
+    if analysis != Analysis::Driven
+        && let Some(m) = spec.materials.iter().find(|m| m.eps_r_diag.is_some())
     {
         return Err(invalid(format!(
-            "`sensitivity` does not support anisotropic materials in schema v1 \
-             (materials[{}] has `eps_r_diag` / `mu_r_diag`): every library material \
-             gradient differentiates a scalar per-region eps_r / nu_r on the scalar operator, \
-             and there is no gradient with respect to a tensor component — drop \
-             `sensitivity`, or use scalar materials",
+            "`sensitivity` does not support anisotropic materials for the `{}` analysis \
+             (materials[{}] has `eps_r_diag`): its adjoint differentiates a scalar per-region \
+             eps_r on the scalar operator — only a driven spec differentiates the components \
+             of an `eps_r_diag` group (`kind = \"eps_r\"`, reported as `<group>.eps_r_xx` / \
+             `_yy` / `_zz`) — drop `sensitivity`, or use scalar materials",
+            analysis.name(),
             m.physical_group
         )));
     }
@@ -166,6 +182,16 @@ pub(super) fn validate_sensitivity(spec: &ProblemSpec, analysis: Analysis) -> Re
             )));
         }
         validate_parameter_fields(i, prm)?;
+        if prm.kind.is_material()
+            && prm.kind != K::EpsR
+            && let Some(g) = prm.physical_group.as_deref()
+            && spec
+                .materials
+                .iter()
+                .any(|m| m.physical_group == g && m.eps_r_diag.is_some())
+        {
+            return Err(diag_kind_error(g, prm.kind));
+        }
         let dup = sens.parameters[..i].iter().any(|q| {
             if prm.kind == K::Shape || q.kind == K::Shape {
                 prm.kind == q.kind && parameter_label(q) == label
@@ -252,8 +278,9 @@ pub(super) fn validate_sensitivity(spec: &ProblemSpec, analysis: Analysis) -> Re
 
 /// Whether a driven spec's `sensitivity` runs the N-port S-matrix adjoint
 /// (issue #883) rather than the legacy one-lumped-port `|S11|²` path: any
-/// `observables` / `frequencies`, a parameter other than `eps_r`, or a port
-/// set other than exactly one lumped port.
+/// `observables` / `frequencies`, a parameter other than `eps_r`, a port
+/// set other than exactly one lumped port, or a dispersive, conducting or
+/// anisotropic (`eps_r_diag`) material.
 pub fn is_n_port_sensitivity(spec: &ProblemSpec) -> bool {
     let Some(sens) = &spec.sensitivity else {
         return false;
@@ -275,6 +302,24 @@ pub fn is_n_port_sensitivity(spec: &ProblemSpec) -> bool {
             .materials
             .iter()
             .any(|m| m.conductivity_s_m.is_some_and(|s| s > 0.0))
+        // The legacy one-port adjoint differentiates the scalar operator: an
+        // anisotropic `eps_r_diag` material needs the N-port adjoint on the
+        // diagonal-tensor forward (issue #1259).
+        || spec.materials.iter().any(|m| m.eps_r_diag.is_some())
+}
+
+/// The rejection of a material kind other than `eps_r` on an `eps_r_diag`
+/// group (issue #1259): only the real part of each diagonal component is a
+/// parameter there.
+pub(super) fn diag_kind_error(group: &str, kind: SensitivityParameterKind) -> CliError {
+    invalid(format!(
+        "sensitivity parameter `{group}` ({}): the group has an anisotropic `eps_r_diag`, which \
+         is differentiated per diagonal component through `kind = \"eps_r\"` only (reported \
+         as `{group}.eps_r_xx`, `{group}.eps_r_yy`, `{group}.eps_r_zz`: the derivative with \
+         respect to each component's real part) — there is no per-component loss, \
+         conductivity or dispersion gradient (Epic #841 Phase 2a, issue #1259)",
+        kind.name()
+    ))
 }
 
 /// The report / message label of a sensitivity parameter: its volume group
@@ -496,6 +541,11 @@ pub(super) struct SensitivityContext<'a> {
 /// Bind each sensitivity parameter to its volume region (the regions are
 /// sorted by tag, and every region is a design region), resolve shape
 /// parameters' motions, and (driven) the observables and frequencies.
+///
+/// One spec parameter is one resolved parameter, except `kind = "eps_r"` on
+/// an `eps_r_diag` group, which expands into its three diagonal components
+/// (`xx`, `yy`, `zz`, in that order; issue #1259) — so
+/// [`SensitivityTarget::parameters`] can be longer than the spec's list.
 pub(super) fn resolve_sensitivity(
     sens: &crate::spec::SensitivitySpec,
     tags: &[Option<i32>],
@@ -509,16 +559,17 @@ pub(super) fn resolve_sensitivity(
         .enumerate()
         .map(|(i, r)| (r.tag, i))
         .collect();
-    let parameters = sens
+    let parameters: Vec<SensitivityParameter> = sens
         .parameters
         .iter()
         .zip(tags)
         .map(|(prm, tag)| {
             if prm.kind.is_shape() {
-                return resolve_shape_parameter(prm, tagged, ctx.length_unit_m);
+                return resolve_shape_parameter(prm, tagged, ctx.length_unit_m).map(|q| vec![q]);
             }
             if prm.kind.is_wall() {
-                return resolve_wall_parameter(prm, ctx.leontovich, ctx.length_unit_m);
+                return resolve_wall_parameter(prm, ctx.leontovich, ctx.length_unit_m)
+                    .map(|q| vec![q]);
             }
             let group = prm.physical_group.clone().expect("validated");
             let tag = tag.expect("resolved above");
@@ -528,8 +579,28 @@ pub(super) fn resolve_sensitivity(
                 ))
             })?;
             let r = &regions[region];
+            if let Some(diag) = r.eps_r_diag {
+                // An anisotropic group: `eps_r` is its three diagonal
+                // components, each ∂/∂Re ε_aa at Re ε_aa (issue #1259).
+                if prm.kind != SensitivityParameterKind::EpsR {
+                    return Err(diag_kind_error(&group, prm.kind));
+                }
+                return Ok((0..3)
+                    .map(|a| SensitivityParameter {
+                        physical_group: group.clone(),
+                        kind: prm.kind,
+                        region,
+                        value: diag[a].re,
+                        shape: None,
+                        wall: None,
+                        dispersion: None,
+                        axis: Some(a),
+                    })
+                    .collect());
+            }
             if prm.kind == SensitivityParameterKind::Dispersion {
-                return resolve_dispersion_parameter(prm, &group, region, tag, ctx.dispersion);
+                return resolve_dispersion_parameter(prm, &group, region, tag, ctx.dispersion)
+                    .map(|q| vec![q]);
             }
             if ctx.dispersion.iter().any(|d| d.tag == tag) {
                 return Err(invalid(format!(
@@ -548,7 +619,7 @@ pub(super) fn resolve_sensitivity(
                 SensitivityParameterKind::Sigma => r.sigma_s_m,
                 _ => unreachable!("handled above"),
             };
-            Ok(SensitivityParameter {
+            Ok(vec![SensitivityParameter {
                 physical_group: group,
                 kind: prm.kind,
                 region,
@@ -556,9 +627,13 @@ pub(super) fn resolve_sensitivity(
                 shape: None,
                 wall: None,
                 dispersion: None,
-            })
+                axis: None,
+            }])
         })
-        .collect::<Result<Vec<_>, CliError>>()?;
+        .collect::<Result<Vec<_>, CliError>>()?
+        .into_iter()
+        .flatten()
+        .collect();
     let region_of_tet = tagged
         .tet_physical_tags
         .iter()
@@ -688,6 +763,7 @@ pub(super) fn resolve_wall_parameter(
         value,
         shape: None,
         dispersion: None,
+        axis: None,
         wall: Some(WallParameterDef {
             wall,
             param,
@@ -764,6 +840,7 @@ pub(super) fn resolve_dispersion_parameter(
         shape: None,
         wall: None,
         dispersion: Some(DispersionParameterDef { param, pole }),
+        axis: None,
     })
 }
 
@@ -818,6 +895,7 @@ pub(super) fn resolve_shape_parameter(
         region: usize::MAX,
         wall: None,
         dispersion: None,
+        axis: None,
         value: value_mesh * length_unit_m,
         shape: Some(ShapeParameterDef {
             name,

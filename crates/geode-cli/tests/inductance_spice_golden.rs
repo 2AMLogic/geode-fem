@@ -33,7 +33,6 @@ mod scratch_support;
 
 use scratch_support::Scratch;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -47,6 +46,9 @@ fn scratch(name: &str) -> Scratch {
 #[path = "support/cli.rs"]
 mod cli_support;
 use cli_support::{assert_file_ref, geode};
+
+#[path = "support/ngspice.rs"]
+mod ngspice;
 
 /// Run `geode inductance <spec> --spice <out>` and return the report.
 fn inductance_with_spice(spec: &Path, out: &Path) -> serde_json::Value {
@@ -476,11 +478,6 @@ fn without_the_flag_there_is_no_spice_file() {
     assert!(v.get("spice_file").is_none());
 }
 
-/// The ngspice binary to try (`GEODE_NGSPICE`, else `ngspice`).
-fn ngspice_bin() -> String {
-    std::env::var("GEODE_NGSPICE").unwrap_or_else(|_| "ngspice".into())
-}
-
 /// AC check in ngspice: drive path `k`'s node with a 1 A AC current source
 /// at 1 MHz, every other path node undriven (open circuit — grounding it
 /// would short the induced mutual voltage), and read `L_jk = Im V(p_j) /
@@ -497,14 +494,9 @@ fn ngspice_check(what: &str, subckt: &Path, l: &[Vec<f64>]) {
 // Column `k` / row `j` indexing of a dense matrix reads clearest as ranges.
 #[allow(clippy::needless_range_loop)]
 fn ngspice_check_with(what: &str, subckt: &Path, l: &[Vec<f64>], ret_pin: bool) {
-    let bin = ngspice_bin();
-    if Command::new(&bin).arg("--version").output().is_err() {
-        eprintln!(
-            "SKIPPED ngspice check ({what}): `{bin}` is not runnable (set GEODE_NGSPICE or put \
-             ngspice on PATH to enable; not a CI dependency)"
-        );
+    let Some(bin) = ngspice::available(what) else {
         return;
-    }
+    };
     let n = l.len();
     let max_diag = (0..n).map(|i| l[i][i]).fold(0.0, f64::max);
     let dir = subckt.parent().unwrap();
@@ -533,28 +525,9 @@ fn ngspice_check_with(what: &str, subckt: &Path, l: &[Vec<f64>], ret_pin: bool) 
             deck += &format!("let l{j} = imag({v})/(2*pi*1e6)\nprint l{j}\n");
         }
         deck += ".endc\n.end\n";
-        let path = dir.join(format!("tb_{k}.cir"));
-        std::fs::write(&path, deck).unwrap();
-        let o = Command::new(&bin)
-            .arg("-b")
-            .arg(&path)
-            .output()
-            .expect("run ngspice");
-        let stdout = String::from_utf8_lossy(&o.stdout);
-        assert!(
-            o.status.success(),
-            "ngspice failed:\n{stdout}\n{}",
-            String::from_utf8_lossy(&o.stderr)
-        );
+        let stdout = ngspice::run_deck(&bin, dir, k, &deck);
         for j in 0..n {
-            let key = format!("l{} = ", j + 1);
-            let got: f64 = stdout
-                .lines()
-                .find_map(|line| line.trim().strip_prefix(&key))
-                .unwrap_or_else(|| panic!("no `{key}` in ngspice output:\n{stdout}"))
-                .trim()
-                .parse()
-                .unwrap();
+            let got = ngspice::scalar(&stdout, &format!("l{}", j + 1));
             let err = (got - l[j][k]).abs() / max_diag;
             eprintln!(
                 "ngspice {what}: L[{j}][{k}] = {got:e} vs {:e} (rel {err:e})",

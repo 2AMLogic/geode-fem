@@ -10,6 +10,8 @@ pub(super) struct PortMaterials<'a> {
     pub(super) eps_diag: &'a [Option<[c64; 3]>],
     pub(super) mu_diag: &'a [Option<[f64; 3]>],
     pub(super) mu_r: &'a [f64],
+    /// Natural-unit σ per tet; empty when no region conducts.
+    pub(super) sigma_tet: &'a [f64],
     pub(super) dispersion: &'a [DispersiveRegion],
     pub(super) frequencies: &'a [Frequency],
     pub(super) upml: &'a [UpmlRegion],
@@ -48,11 +50,22 @@ impl PortMaterials<'_> {
             .unwrap_or([self.mu_r[t]; 3])
     }
 
+    /// Tet `t`'s natural-unit conductivity (0 on an insulating tet or a
+    /// spec without `conductivity_s_m`).
+    fn sigma_of(&self, t: usize) -> f64 {
+        self.sigma_tet.get(t).copied().unwrap_or(0.0)
+    }
+
     /// Whether tets `a` and `b` carry the same material by value (at every
-    /// sweep frequency for a dispersive one).
+    /// sweep frequency for a dispersive one): `ε`, `μ` and `σ`. Two tets
+    /// that differ in `σ` alone are not one fill — a geometric port takes
+    /// a single tet's medium, so such a face is inhomogeneous and goes to
+    /// the hybrid path, whose face sees each tet's own `ε − jσ/ω`
+    /// (issue #2024).
     fn same_material(&self, a: usize, b: usize) -> bool {
         if self.mu_diag_of(a) != self.mu_diag_of(b)
             || self.eps_diag_of(a, None) != self.eps_diag_of(b, None)
+            || self.sigma_of(a) != self.sigma_of(b)
         {
             return false;
         }
@@ -73,6 +86,7 @@ impl PortMaterials<'_> {
         &self,
         surf: &Surface,
         normal: [f64; 3],
+        order: crate::spec::ElementOrderSpec,
     ) -> Result<PortFill, CliError> {
         let name = &surf.name;
         let keys: std::collections::HashSet<[u32; 3]> =
@@ -91,6 +105,19 @@ impl PortMaterials<'_> {
         let tet = *touching
             .first()
             .expect("a wave-port surface's triangles are tet faces (checked on resolution)");
+
+        // The order-2 geometric termination uses a fixed medium, and the
+        // order-2 hybrid sweep does not support conducting faces (#1905).
+        if order == crate::spec::ElementOrderSpec::P2
+            && touching
+                .iter()
+                .any(|&t| self.sigma_tet.get(t).is_some_and(|&s| s != 0.0))
+        {
+            return Err(invalid(format!(
+                "element_order = 2 is not supported with wave port `{name}`: its face is \
+                 on a conducting fill (issue #1905); use a non-conducting port face"
+            )));
+        }
 
         // A stretched absorbing-region tet is not a port medium.
         for &t in &touching {
@@ -279,6 +306,7 @@ impl PortMaterials<'_> {
         spec: &WavePortSpec,
         edges: &[[u32; 2]],
         pec_mask: &[bool],
+        order: crate::spec::ElementOrderSpec,
     ) -> Result<Option<HybridPortDef>, CliError> {
         let name = &w.surface.name;
         let mesh = &self.tagged.mesh;
@@ -349,7 +377,10 @@ impl PortMaterials<'_> {
         let dispersive = tags
             .keys()
             .any(|tag| self.dispersion.iter().any(|d| d.tag == *tag));
-        let lossy = dispersive || tags.values().any(|&t| self.eps[t].im != 0.0);
+        let lossy = dispersive
+            || tags
+                .values()
+                .any(|&t| self.eps[t].im != 0.0 || self.sigma_of(t) != 0.0);
         let face = if lossy {
             HybridPortFace::from_volume_lossy(mesh, faces, self.eps)
         } else {
@@ -362,7 +393,10 @@ impl PortMaterials<'_> {
         // Options, with the CLI defaults (spec docs).
         let hs = spec.hybrid.unwrap_or_default();
         let k = w.a_inc.len();
-        let max = face.max_modes();
+        let max = match order {
+            crate::spec::ElementOrderSpec::P1 => face.max_modes(),
+            crate::spec::ElementOrderSpec::P2 => face.max_modes_p2(),
+        };
         if k > max {
             return Err(invalid(format!(
                 "wave port `{name}`: n_modes = {k} but the hybrid port face holds only {max} \
@@ -546,12 +580,23 @@ impl PortMaterials<'_> {
     /// the regime of the measured misses rather than predicting one.
     /// The operator ruled for a warning, not a rejection: tightening the
     /// margin would block meshes that solve today.
+    ///
+    /// **Order 2 (issue #2007; the #905 / #958 ruling).** At
+    /// `element_order = 2` the guard and its notes are **warn-only**,
+    /// never an error: a sweep at or above the TM limit runs, and the note
+    /// in `warnings[]` says what carries the error and how to leave the
+    /// regime. The face value is then the P2 one
+    /// ([`PortFaceProjection::tm_cutoff_estimate_at_order`]), under the
+    /// same margin law (`tm_guard_margin`, issue #905), and the p=1 axial
+    /// notes give way to [`TmCutoffEstimate::p2_resolution_warning`]. The
+    /// rim rule above is unchanged.
     pub(super) fn check_te_port_guard(
         &self,
         surf: &Surface,
         projection: &PortFaceProjection,
         fill: &PortFill,
         conductor_edges: &std::collections::HashSet<[u32; 2]>,
+        order: ElementOrder,
     ) -> Result<(TmCutoffEstimate, Option<String>), CliError> {
         let name = &surf.name;
         let pointer = "wave ports carry TE modes only, solved with a PEC rim (TM / hybrid port \
@@ -625,17 +670,23 @@ impl PortMaterials<'_> {
                 node(open[0][1]),
             )));
         }
-        let face_est = projection.tm_cutoff_estimate(None).map_err(|e| {
-            invalid(format!(
-                "wave port `{name}`: the TM cutoff of its cross-section could not be \
-                 computed: {e}"
-            ))
-        })?;
+        // The face value at the solve's order: P1 at order 1 (bit for bit
+        // the pre-#884 estimate), the P2 Lagrange Laplacian at order 2.
+        let p2 = order == ElementOrder::P2;
+        let face_est = projection
+            .tm_cutoff_estimate_at_order(None, order)
+            .map_err(|e| {
+                invalid(format!(
+                    "wave port `{name}`: the TM cutoff of its cross-section could not be \
+                     computed: {e}"
+                ))
+            })?;
         let mu_t = transverse_and_normal(self.mu_diag_of(fill.tet), fill.normal_axis).0;
         let medium = PortMedium {
             eps_t: c64::new(1.0, 0.0),
             mu_t,
             mu_n: 1.0,
+            sigma: 0.0,
         };
         // Per frequency: the axial ε_n and the geometric wavenumber in the
         // fill, k₀·√(Re ε_n·μ_t) (what the TM cutoff and the axial mesh
@@ -682,6 +733,9 @@ impl PortMaterials<'_> {
             top: top.map(|(f, _, k)| (f.hz, k)),
             limit_scale_hz: top.map(|(f, _, k)| f.hz / k),
         };
+        // At order 2 the first offending frequency (in sweep order) is
+        // warned about and the sweep runs; at order 1 it is the rejection.
+        let mut tripped: Option<String> = None;
         for (f, eps_n, _) in rows {
             let limit_k0 = medium
                 .tm_cutoff_k0(eps_n, k_c)
@@ -699,6 +753,29 @@ impl PortMaterials<'_> {
                         eps_n.im
                     )
                 };
+                if p2 {
+                    tripped = Some(format!(
+                        "wave port `{name}`: the sweep frequency {:e} Hz (k0 = {:.6}) is at or \
+                         above the port's TM limit {limit_hz:e} Hz (k0 = {limit_k0:.6}{filled}): \
+                         {} % below its lowest TM cutoff, estimated at k_c^TM = {:.6} per mesh \
+                         unit (port-face value {:.6}, extrapolated over two face refinements; \
+                         the margin allows for the 3-D model's TM cutoff sitting below the \
+                         continuum on a coarse axial mesh{}). At element_order = 2 this is a \
+                         warning, not an error (the #905 / #958 ruling): the S-parameters at \
+                         or above the limit are at risk of an unterminated TM mode (a \
+                         propagating TM mode has no port termination), but the limit is \
+                         conservative and crossing it does not show that one propagates or \
+                         that S is in error — {}",
+                        f.hz,
+                        f.k0,
+                        percent(est.margin()),
+                        est.k_c(),
+                        est.k_face,
+                        axial.margin_note(),
+                        axial.rejection_remedy(limit_hz)
+                    ));
+                    break;
+                }
                 return Err(invalid(format!(
                     "wave port `{name}`: the sweep frequency {:e} Hz (k0 = {:.6}) is at or above \
                      the port's TM limit {limit_hz:e} Hz (k0 = {limit_k0:.6}{filled}): {} % \
@@ -717,14 +794,21 @@ impl PortMaterials<'_> {
                 )));
             }
         }
-        let warnings: Vec<String> = [
-            axial.warning(),
-            axial.far_warning(),
-            axial.long_guide_warning(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        let warnings: Vec<String> = if p2 {
+            tripped
+                .into_iter()
+                .chain(est.p2_resolution_warning())
+                .collect()
+        } else {
+            [
+                axial.warning(),
+                axial.far_warning(),
+                axial.long_guide_warning(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect()
+        };
         Ok((est, (!warnings.is_empty()).then(|| warnings.join("\n"))))
     }
 }
@@ -1057,6 +1141,7 @@ pub(super) fn conductor_edge_set(
 /// `route_wave_ports`, which needs the PEC mask this runs before.
 pub(super) fn resolve_wave_ports(
     specs: &[WavePortSpec],
+    order: crate::spec::ElementOrderSpec,
     tags: &[i32],
     materials: &PortMaterials<'_>,
     surface: &dyn Fn(&str, i32, &str) -> Result<Surface, CliError>,
@@ -1071,7 +1156,7 @@ pub(super) fn resolve_wave_ports(
                     w.physical_group
                 ))
             })?;
-        let fill = materials.resolve_fill(&surf, projection.normal)?;
+        let fill = materials.resolve_fill(&surf, projection.normal, order)?;
         let a_inc = match &w.a_inc {
             Some(a) => a.iter().map(|&[re, im]| c64::new(re, im)).collect(),
             None => vec![c64::new(1.0, 0.0); w.n_modes],
@@ -1100,6 +1185,12 @@ pub(super) fn resolve_wave_ports(
 /// different message for an overlapping condition: the Silver-Müller rim
 /// check first (its message is the specific one for that wall), then the
 /// hybrid routing, then the per-route rim guards.
+///
+/// `edges` / `pec_mask` are the volume's **edge** table and PEC mask (the
+/// order-1 mask at every element order, `Problem::pec_mask_p1`): the rim
+/// check and the hybrid faces' interior PEC are read per edge, and at
+/// order 2 `Problem::pec_mask` is the p=2 DOF mask (issue #2007). The TE
+/// guard's face value follows the spec's `element_order`.
 pub(super) fn route_wave_ports(
     spec: &ProblemSpec,
     wave_ports: &mut [WavePortDef],
@@ -1114,7 +1205,7 @@ pub(super) fn route_wave_ports(
     // a floating conductor, goes to the hybrid path; the rest stay
     // geometric (homogeneous TE), unchanged.
     for (w, ws) in wave_ports.iter_mut().zip(&spec.wave_ports) {
-        w.hybrid = materials.route_hybrid(w, ws, edges, pec_mask)?;
+        w.hybrid = materials.route_hybrid(w, ws, edges, pec_mask, spec.element_order)?;
     }
     validate_hybrid_routes(spec, wave_ports, materials)?;
     // Hybrid ports carry TE, TM and hybrid modes and have core's own
@@ -1124,13 +1215,23 @@ pub(super) fn route_wave_ports(
         check_hybrid_port_rim(w, conductor_edges)?;
     }
     // TE-only wave ports (issue #808): the rim must be all conductor and
-    // no sweep frequency may reach the TM limit. Runs after the
-    // Silver-Müller rim check, whose message is more specific for that
-    // wall. Geometric (homogeneous TE) ports only: the hybrid ports routed
-    // above (#807) bypass this guard, and so its mesh-aware margin (#824).
+    // no sweep frequency may reach the TM limit (a warning at order 2).
+    // Runs after the Silver-Müller rim check, whose message is more
+    // specific for that wall. Geometric (homogeneous TE) ports only: the
+    // hybrid ports routed above (#807) bypass this guard, and so its
+    // mesh-aware margin (#824).
+    let order = match spec.element_order {
+        crate::spec::ElementOrderSpec::P1 => ElementOrder::P1,
+        crate::spec::ElementOrderSpec::P2 => ElementOrder::P2,
+    };
     for w in wave_ports.iter_mut().filter(|w| w.hybrid.is_none()) {
-        let (tm, warning) =
-            materials.check_te_port_guard(&w.surface, &w.projection, &w.fill, conductor_edges)?;
+        let (tm, warning) = materials.check_te_port_guard(
+            &w.surface,
+            &w.projection,
+            &w.fill,
+            conductor_edges,
+            order,
+        )?;
         w.tm = Some(tm);
         w.tm_warning = warning;
     }

@@ -75,8 +75,9 @@ pub(crate) use hybrid::hybrid_port_channel_sweep;
 pub use hybrid::{
     DEFAULT_MIN_TRACK_OVERLAP, DispersiveEps, FaceConductor, HybridFaceSweep, HybridModalFlux,
     HybridPortFace, HybridWavePort, WavePortSpec, solve_hybrid_port_face_sweep,
-    solve_mixed_port_spec_sweep_dispersive_with_mode, solve_mixed_port_spec_sweep_with_mode,
-    solve_wave_port_spec_sweep_dispersive_with_mode, solve_wave_port_spec_sweep_with_mode,
+    solve_hybrid_port_face_sweep_on_space, solve_mixed_port_spec_sweep_dispersive_with_mode,
+    solve_mixed_port_spec_sweep_with_mode, solve_wave_port_spec_sweep_dispersive_with_mode,
+    solve_wave_port_spec_sweep_with_mode,
 };
 pub use hybrid_report::{
     HybridChannelReport, HybridComplexLineReport, HybridLineReport, HybridPortPointReport,

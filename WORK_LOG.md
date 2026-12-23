@@ -9,8 +9,59 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 - [2026-10](work_log/WORK_LOG_2026-10.md)
 
+### 2026-12-23
+
+- **Issue #1929** (closed): capability: Palace at the vendored pin on a fleet host, blocks the #1581 cross-check
+- **Issue #926** (closed): CUDA f32 matmul runs as TF32 on Ampere+: matrix-free driven COCG stagnates on A100 (audit remaining f32 matmul sites)
+- **Issue #1063** (closed): Transmon paper v8: operator decisions (title, anchor meaning, validation claim) + v7 review carry-overs
+
+### 2026-12-22
+
+- **PR #2042**: test: share ngspice batch runner across SPICE golden CLI tests
+- **Issue #2044** (closed): Align the ngspice scalar parse diagnostic with its documentation
+- **Issue #2041** (closed): Share the ngspice batch runner in the capacitance and inductance CLI tests
+- **PR #2039**: fix(ci): repoint dead geode-core path filters in two workflows
+- **PR #1996**: Bump Repo Skills 0.29.20 -> 0.29.29
+- **PR #2038**: test(cli): share uniform-bar writer and static report runner
+- **PR #2033**: test: move IHP inductor driver stub cases into the Python suite
+- **Issue #2037** (closed): Fix dead path filters in two CI workflows left by the geode-core module reorganisation
+- **Issue #2034** (closed): Share uniform-bar mesh and report runners in static CLI goldens
+- **Issue #2031** (closed): Consolidate IHP inductor driver test fixtures in the Python suite
+- **PR #2028**: feat: differentiate dispersive geometric wave-port fills
+- **PR #2035**: test: route sphere and UPML eigen suites through shared CLI helpers
+- **Issue #1259** (closed): [#841 P2a] Material physics gradients — tan δ, dispersive-model (DS/Debye/Drude) and anisotropic ε/μ parameters
+- **Issue #2030** (closed): Reuse shared CLI helpers in the sphere and UPML eigen tests
+- **PR #2029**: fix: give geometric wave ports the fill's conductivity
+- **PR #2027**: test: share geode launch and report helpers across material goldens
+- **PR #2022**: feat: add diagonal permeability columns to the S-matrix sensitivity
+- **PR #2023**: refactor: share scalar target construction between the CLI mesh loaders
+- **PR #2015**: feat: run wave-port specs at element_order 2 with a warn-only TM guard
+- **PR #2021**: refactor: share dielectric materials across mesh starter specs
+- **Issue #2024** (closed): Geometric wave ports ignore conductivity in the order-1 port medium
+- **Issue #2026** (closed): Share geode subprocess and report handling in material CLI goldens
+- **Issue #2020** (closed): Share scalar target construction across both CLI mesh geometries
+- **Issue #2007** (closed): CLI: run wave_ports specs at element_order = 2 (#836 Phase 5a, unblocked by Phase 3b)
+- **Issue #2019** (closed): Share dielectric material construction across geode mesh starter specs
+
 ### 2026-12-21
 
+- **PR #2011**: refactor: reuse the assembled mesh for Design A volume reports
+- **PR #2018**: refactor: share scalar physical-group resolution across CLI loaders
+- **PR #2010**: feat(cli): eps_r_diag component gradients in driven sensitivities
+- **Issue #2005** (closed): Reuse the assembled mesh for Design A’s volume-ratio report
+- **Issue #2013** (closed): Share physical-group resolution between tetrahedral and axisymmetric CLI loaders
+- **PR #2014**: docs: reproduce the Design A re-solves in a fresh run directory
+- **PR #2012**: perf: validate generated mesh surfaces in one pass over tet faces
+- **PR #2002**: docs: refresh the roadmap to 2026-12-21
+- **PR #2004**: test(geode-cli): reuse shared CLI helpers in sensitivity test suites
+- **PR #2003**: test: share the matched Floquet cell fixture across the core suites
+- **PR #1999**: build(deps): bump the cargo-minor-patch group across 1 directory with 2 updates
+- **Issue #2008** (closed): Run Design A reproduction sweeps in a fresh output directory
+- **Issue #2009** (closed): Validate generated mesh surfaces in one pass over tetrahedron faces
+- **Issue #1998** (closed): Reuse shared CLI helpers in the sensitivity integration tests
+- **Issue #2001** (closed): Share matched Floquet cell fixtures across core integration tests
+- **Issue #763** (closed): benchmarks(transmon): '1-thread' CPU rows likely ran a multithreaded LU — re-run serial and fix the paper's core-seconds claim
+- **Issue #638** (closed): [#476] 17-qubit processor chip — DeviceLayout.jl mesh ingestion + multi-junction adapter coverage (deferred stretch)
 - **Issue #1288** (closed): layout v2: gds2palace XML stackup importer and scripts/gds2geode-layout.py (IHP 400 pH inductor)
 - **Issue #1372** (closed): Remove finished flex precision spike example and flex feature from geode-core (~460 LOC)
 
@@ -808,30 +859,4 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 - **PR #1250**: fix(security): replace legacy ZIP backends and update Tokio
 - **Issue #1249** (closed): fix(security): integrate ZIP compatibility fixes and Tokio update
-
-### 2026-10-23
-
-- **PR #1248**: fix: update Ratatui core to remove vulnerable LRU
-- **PR #1246**: papers/README: rows for the flow-revised versions
-- **PR #1244**: Antenna paper v12: reorder and gloss for reading flow
-- **PR #1245**: Transmon paper v23: reading-flow revision
-- **PR #1243**: Motor paper v22: reading-flow revision of v21
-- **PR #1242**: Motor paper v21: coarse/validation simulation terminology and future work
-- **PR #1240**: fix(security): remove lexical backend from Gmsh parser
-- **PR #1238**: fix(security): patch compatible Rust dependencies
-- **PR #1235**: Papers: short titles (antenna v11, transmon v22, motor v20)
-- **Issue #1247** (closed): fix(security): update Ratatui core to remove vulnerable LRU
-- **Issue #1239** (closed): Replace the Gmsh lexical backend while preserving numeric input compatibility
-- **Issue #1236** (closed): Patch current TLS and RustSec lockfile findings
-
-### 2026-10-22
-
-- **PR #1234**: Papers: v1 Zenodo release versions (antenna v10, transmon v21, motor v19)
-- **PR #1233**: Transmon paper v20: coauthor clarity revision
-- **PR #1232**: Cargo.lock: bump rustls-webpki and webpki-roots (patch)
-- **PR #1230**: Transmon paper v19: reader-clarity revision and coauthor
-- **PR #1229**: Motor paper v18: reader-clarity revision and coauthor
-- **PR #1228**: Antenna paper v9: address reader feedback (terminology, geometry diagram, ISM claim)
-- **PR #1227**: Motor paper v17: v16 audit fixes, complete raw-trace archive (audit 0 critical)
-- **PR #1226**: Motor paper v11–v16: FD-SLSQP ablations (cold + warm), reviews 42/40
 

@@ -482,7 +482,7 @@ fn check_at_order_two_reports_exact_counts_and_ratios() {
 #[test]
 fn element_order_two_rejects_unsupported_combinations() {
     type Edit = fn(&mut serde_json::Value);
-    let cases: [(&str, &str, Edit); 6] = [
+    let cases: [(&str, &str, Edit); 5] = [
         ("iterative", "iterative", |v| {
             v["solver"] = serde_json::json!({"mode": "iterative"});
         }),
@@ -493,9 +493,6 @@ fn element_order_two_rejects_unsupported_combinations() {
             v["absorbing_regions"] = serde_json::json!([
                 {"physical_group": "dielectric", "thickness": 1.0, "sigma_0": 1.0}
             ]);
-        }),
-        ("wave-ports", "wave_ports", |v| {
-            v["wave_ports"] = serde_json::json!([{"physical_group": "port"}]);
         }),
         ("capacitance", "capacitance", |v| {
             v["capacitance"] = serde_json::json!({
@@ -523,9 +520,7 @@ fn element_order_two_rejects_unsupported_combinations() {
             "{name}: {msg}"
         );
     }
-    // Sensitivities name the unblocking phase; wave ports name what the
-    // order-2 CLI path does not wire (the library's order-2 hybrid and
-    // geometric ports run without it, issue #1908).
+    // Sensitivities name the unblocking phase.
     let spec = edited_spec("p2-reject-sensitivity", |v| {
         v["element_order"] = serde_json::json!(2);
         v["sensitivity"] = serde_json::json!({"parameters": []});
@@ -537,19 +532,10 @@ fn element_order_two_rejects_unsupported_combinations() {
         msg.contains("sensitivity") && msg.contains("Phase 4"),
         "{msg}"
     );
-
-    let spec = edited_spec("p2-reject-hybrid-ports", |v| {
-        v["element_order"] = serde_json::json!(2);
-        v["wave_ports"] = serde_json::json!([{"physical_group": "port"}]);
-    });
-    let out = geode(&["check", spec.to_str().unwrap()]);
-    assert!(!out.status.success());
-    let msg = json(&out)["error"]["message"].as_str().unwrap().to_string();
-    assert!(
-        msg.contains("wave_ports") && msg.contains("not wired to the order-2 CLI path"),
-        "{msg}"
-    );
-    assert!(!msg.contains("Phase 3b"), "{msg}");
+    // Wave ports run at order 2 (issue #2007): the order-2 run itself is
+    // `tests/wave_port_driven.rs` and `tests/hybrid_wave_port.rs`; what
+    // stays rejected is per feature — the adaptive sweep above, and a
+    // lossy hybrid face once the mesh is read (`hybrid_wave_port.rs`).
 }
 
 /// Library parity (issue #1265): the CLI's order-2 eigen result is exactly

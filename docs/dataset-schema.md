@@ -52,10 +52,11 @@ the report's `results` order) or an eigenmode (in `modes` order).
   the per-tet volume physical tag (`0` = untagged), named by the root
   attribute `physical_groups`.
 * **Parameters.** `params/values[i]` is the point the gradient was taken
-  at and `params/bounds[i] = [lower, upper]` the parameter kind's
+  at and `params/bounds[i] = [lower, upper]` the parameter's
   physical domain (`±inf` = unbounded; the spec carries no bounds of its
-  own). Names and kinds are in the root attribute `parameters`, in the same
-  order.
+  own). Driven diagonal permittivity components have unbounded real
+  domains and have report kind `eps_r`. Names and kinds are in the root
+  attribute `parameters`, in the same order.
 * **Field.** `field/e_edges` are the edge DOFs in `mesh.edges()` order
   (each edge oriented low → high node index): driven, every port driven at
   its incident voltage, the same solve `--outdir` exports; eigen, the
