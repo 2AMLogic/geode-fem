@@ -11,6 +11,7 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ### 2026-12-23
 
+- **Issue #1929** (closed): capability: Palace at the vendored pin on a fleet host, blocks the #1581 cross-check
 - **Issue #926** (closed): CUDA f32 matmul runs as TF32 on Ampere+: matrix-free driven COCG stagnates on A100 (audit remaining f32 matmul sites)
 - **Issue #1063** (closed): Transmon paper v8: operator decisions (title, anchor meaning, validation claim) + v7 review carry-overs
 
