@@ -1116,7 +1116,7 @@ fn fitted_slope(x: &[f64], y: &[f64]) -> Option<f64> {
     let my = y.iter().sum::<f64>() / n;
     let sxx: f64 = x.iter().map(|v| (v - mx) * (v - mx)).sum();
     let sxy: f64 = x.iter().zip(y).map(|(a, b)| (a - mx) * (b - my)).sum();
-    (sxx > 0.0).then(|| sxy / sxx)
+    (sxx > 0.0).then_some(sxy / sxx)
 }
 
 /// One budget-respecting refinement.
@@ -1319,12 +1319,10 @@ pub fn adapt_with<S: LevelSolver>(
             n_dofs: out.n_dofs,
             eta: worst.eta,
             eta_rel,
-            eta_rel_bracket: (!pre_asymptotic).then(|| {
-                (
-                    eta_rel / VALIDATED_EFFECTIVITY.max,
-                    eta_rel / VALIDATED_EFFECTIVITY.min,
-                )
-            }),
+            eta_rel_bracket: (!pre_asymptotic).then_some((
+                eta_rel / VALIDATED_EFFECTIVITY.max,
+                eta_rel / VALIDATED_EFFECTIVITY.min,
+            )),
             pre_asymptotic,
             min_points_per_wavelength: min_ppw,
             coverage_complete,

@@ -1277,7 +1277,7 @@ pub const TM_GUARD_REACH_CUTOFF_WAVELENGTHS: f64 = 3.0;
 /// `∞` (every tet over the face) if neither `k_c` nor `k` is finite and
 /// positive.
 pub fn tm_guard_axial_reach(k_c: f64, k: f64) -> f64 {
-    let wavelength = |x: f64| (x.is_finite() && x > 0.0).then(|| std::f64::consts::TAU / x);
+    let wavelength = |x: f64| (x.is_finite() && x > 0.0).then_some(std::f64::consts::TAU / x);
     match (wavelength(k_c), wavelength(k)) {
         (None, None) => f64::INFINITY,
         (c, k) => (TM_GUARD_REACH_CUTOFF_WAVELENGTHS * c.unwrap_or(0.0)).max(k.unwrap_or(0.0)),
