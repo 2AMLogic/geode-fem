@@ -166,7 +166,7 @@ The full roadmap, with epics, sequencing and non-goals, is in **[`docs/ROADMAP.m
 - **v0.4–v0.7 (released):** the `geode` CLI for EDA flows: `check` / `driven` / `eigen` / `extract`, Touchstone, `geode mesh`, C/L + SPICE, lossy eigen, sensitivities, and the adaptive sweep.
 - **v0.8.0 (released 2026-10-04):** physics breadth (Epic #756): dispersive, anisotropic and rough materials; mixed, filled and walled wave ports; and hybrid microstrip/stripline ports (Epic #778).
 - **v0.9.0 (released 2026-10-26):** the library side of the four roadmap epics: p=2 driven, eigen and geometric wave ports; N-port ∂S, including designs that move hybrid port faces; CLI N-port sensitivities with shape parameters; the `geode-optimize` crate; the H(curl) error estimator and the adaptive loop; periodic, Bloch and Floquet unit cells.
-- **Shipped on `main` since v0.9.0 (toward v0.10.0):**
+- **v0.10.0 (released 2026-12-24):**
   - `geode optimize` gradient-driven `L-BFGS-B` / `MMA` design loop with mesh-quality guard, multi-rung `remesh` and checkpoint/resume (#841, #1261);
   - `p = 2` sensitivities and CLI `element_order` (#836, #1264, #1265);
   - `adaptive_mesh` goal-oriented DWR loop in the CLI (#835, #1266);

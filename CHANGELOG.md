@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Breaking changes to the `geode-core` public API are recorded as a `**Breaking (`geode-core` library):**` bullet under `### Changed` (pre-1.0, a minor version bump may break; a patch bump will not).
 
-## [Unreleased]
+## [0.10.0] - 2026-12-24
 
 ### Added
 

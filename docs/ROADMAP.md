@@ -24,9 +24,9 @@ Rules that every release follows:
 | v0.4–v0.7 | CLI Phases 1–3 (Epics #673/#680/#702): `check` / `driven` / `eigen` / `extract`, Touchstone, `geode mesh`, C/L + SPICE, lossy eigen, sensitivities, adaptive sweep | Released |
 | v0.8.0 | Physics breadth for EDA (Epic #756) and hybrid wave ports (Epic #778) | Released 2026-10-04 |
 | v0.9.0 | Library side of #836 (p=2), #841 (differentiable EDA), #835 (AMR), #837 (Floquet), plus `geode-optimize` and CLI N-port sensitivities | Released 2026-10-26 |
-| v0.10.0 | The same epics' CLI phases | Not cut. `Cargo.toml` is at 0.9.0 and the newest tag is `v0.9.0` |
+| v0.10.0 | The same epics' CLI phases | Released 2026-12-24 |
 
-Merged on `main` since v0.9.0 (per the tracker and `CHANGELOG.md` `[Unreleased]`):
+Shipped in v0.10.0 (see `CHANGELOG.md` `[0.10.0]`):
 
 - **#835 adaptive meshing: epic closed** (2026-12-09, acceptance verified on #1892). CLI `adaptive_mesh` (#1267), interior lumped-port sheets (#1340), the goal-oriented DWR code (#1266) and its CLI `goal = {"s_param": [i, j]}` (#1897), and port-face-driven refinement (#1884, #1898).
 - **#836 p=2:** sensitivities at p=2 (#1264), CLI `element_order` (#1265), and Phase 3b, hybrid ports at p=2 in the library: the face pencil, its lossy form, line impedances and the driven path (#1890, #1904–#1908). Wave-port specs run on the order-2 CLI path (#2007: the p=2 geometric and hybrid sweeps, a warn-only TM guard). Phase 5b is held on #1891; Phase 6 (curved geometry) is unfiled.
@@ -43,7 +43,6 @@ Can start today, or is already in review.
 
 | Item | Done when | Issue / PR | State |
 |---|---|---|---|
-| Bring `CHANGELOG.md` `[Unreleased]` up to date | Every user-visible feature merged since v0.9.0 has an entry | #1626, PR #1648 | PR is far behind `main` with stale red CI; needs a branch update and fresh CI before review resumes |
 | Close out layout schema v2 (#1251 Phase 1b) | The parent's acceptance criteria are verified against the merged children and #1255 closes | #1255 | Dependency hold cleared 2026-12-21; awaiting curation |
 | Cap the `mshio` parse-error hex dump | PR merged | #1299, PR #1313 | In review, parked |
 | Test-fixture consolidation | PRs merged, test suite unchanged | #1998, #2001 | Building |
@@ -54,7 +53,6 @@ Unblocked once a named item above lands.
 
 | Item | Done when | Issue | Waits on |
 |---|---|---|---|
-| Cut v0.10.0 | Tag `v0.10.0`, workspace version bumped, `[Unreleased]` renamed | none | #1626 |
 | Default element order (#836 Phase 5b): p=2, `auto`, or stay at p=1 | Operator decision recorded on the issue | #1891 | The first release containing `element_order` (#1265) shipping green, i.e. v0.10.0 |
 | Design A: Palace Floquet cross-check | geode p=2 and Palace feed reflection compared at broadside and the p=2 worst point, inputs and logs committed or linked | #1581 | #1929 |
 | Design A: re-centre at p=2 | A design vector found with the solve at p=2, evaluated against the −4.50 dB floor at all 50 grid points, cost stated before and recorded after | #1928 | #1581; the method is undecided (see the questions below) |
