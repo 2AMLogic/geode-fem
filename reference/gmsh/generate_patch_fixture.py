@@ -51,6 +51,15 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from generate_spiral_fixture import (
+    _norm,
+    _sub,
+    parse_msh,
+    parse_simple_yaml,
+    quality_report,
+    signed_volume,
+)
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 GEO_SCRIPT = SCRIPT_DIR / "patch_antenna.geo"
 
@@ -104,52 +113,6 @@ C_MM_PER_S = 299_792_458.0e3
 MIN_BEND_VOL_RATIO = 0.2
 
 
-def parse_simple_yaml(path: Path) -> dict:
-    """Parse the flat two-level YAML subset used by the parameter files.
-
-    Supports:  ``section:`` headers, two-space-indented ``key: value``
-    scalars (float / int / string), and ``#`` comments. This is NOT a
-    general YAML parser — it covers exactly the schema of the patch
-    parameter files so the wrapper has no dependencies beyond the
-    Python stdlib (mirrors ``generate_spiral_fixture.py``).
-    """
-    data: dict = {}
-    section: dict | None = None
-    for raw in path.read_text().splitlines():
-        line = raw.split("#", 1)[0].rstrip()
-        if not line.strip():
-            continue
-        indented = line.startswith("  ")
-        key, _, value = line.strip().partition(":")
-        key = key.strip()
-        value = value.strip()
-        if not indented:
-            if value:  # top-level scalar
-                data[key] = _coerce(value)
-                section = None
-            else:  # section header
-                section = {}
-                data[key] = section
-        else:
-            if section is None:
-                raise ValueError(f"{path}: indented key {key!r} outside any section")
-            section[key] = _coerce(value)
-    return data
-
-
-def _coerce(value: str):
-    value = value.strip().strip('"').strip("'")
-    try:
-        return int(value)
-    except ValueError:
-        pass
-    try:
-        return float(value)
-    except ValueError:
-        pass
-    return value
-
-
 def run_gmsh(params: dict, output: Path) -> str:
     """Invoke the gmsh CLI; returns the gmsh version string."""
     version = subprocess.run(
@@ -171,79 +134,6 @@ def run_gmsh(params: dict, output: Path) -> str:
         sys.stderr.write(proc.stderr)
         raise RuntimeError(f"gmsh failed (exit {proc.returncode})")
     return gmsh_version
-
-
-# ---------------------------------------------------------------------------
-# Minimal MSH 4.1 ASCII parsing (mirrors the geode-core reader's needs).
-# ---------------------------------------------------------------------------
-
-
-def _section(text: str, name: str) -> str:
-    start = text.index(f"${name}") + len(name) + 1
-    end = text.index(f"$End{name}")
-    return text[start:end]
-
-
-def parse_msh(path: Path):
-    """Returns (nodes, tets, tris, group_names, entity_phys)."""
-    text = path.read_text()
-
-    group_names = {}
-    if "$PhysicalNames" in text:
-        lines = [l for l in _section(text, "PhysicalNames").splitlines() if l.strip()]
-        for line in lines[1:]:
-            dim, tag, name = line.split(maxsplit=2)
-            group_names[(int(dim), int(tag))] = name.strip().strip('"')
-
-    # $Entities -> (dim, entity_tag) -> physical tag
-    entity_phys = {}
-    ent_lines = [l for l in _section(text, "Entities").splitlines() if l.strip()]
-    n_pts, n_crv, n_srf, n_vol = (int(t) for t in ent_lines[0].split())
-    row = 1
-    for _ in range(n_pts):  # points: tag x y z numPhys phys...
-        toks = ent_lines[row].split()
-        if int(toks[4]) >= 1:
-            entity_phys[(0, int(toks[0]))] = int(toks[5])
-        row += 1
-    for dim, count in ((1, n_crv), (2, n_srf), (3, n_vol)):
-        for _ in range(count):  # tag bbox(6) numPhys phys... numBnd ...
-            toks = ent_lines[row].split()
-            if int(toks[7]) >= 1:
-                entity_phys[(dim, int(toks[0]))] = int(toks[8])
-            row += 1
-
-    nodes = {}
-    node_lines = [l for l in _section(text, "Nodes").splitlines() if l.strip()]
-    n_blocks = int(node_lines[0].split()[0])
-    row = 1
-    for _ in range(n_blocks):
-        n_in_block = int(node_lines[row].split()[3])
-        row += 1
-        tags = [int(node_lines[row + i]) for i in range(n_in_block)]
-        row += n_in_block
-        for i, tag in enumerate(tags):
-            x, y, z = (float(t) for t in node_lines[row + i].split()[:3])
-            nodes[tag] = (x, y, z)
-        row += n_in_block
-
-    tets, tris = [], []
-    elem_lines = [l for l in _section(text, "Elements").splitlines() if l.strip()]
-    n_blocks = int(elem_lines[0].split()[0])
-    row = 1
-    for _ in range(n_blocks):
-        ent_dim, ent_tag, elem_type, n_in_block = (int(t) for t in elem_lines[row].split())
-        phys = entity_phys.get((ent_dim, ent_tag), 0)
-        row += 1
-        for i in range(n_in_block):
-            toks = elem_lines[row + i].split()
-            conn = [int(t) for t in toks[1:]]
-            if elem_type == 4:  # Tet4
-                tets.append((phys, conn))
-            elif elem_type == 2:  # Tri3
-                tris.append((phys, conn))
-        row += n_in_block
-
-    return nodes, tets, tris, group_names, entity_phys
 
 
 # ---------------------------------------------------------------------------
@@ -476,86 +366,6 @@ def patch_rim_edge_stats(nodes, tris, half_w, half_l, band=0.5, tag=12):
 # ---------------------------------------------------------------------------
 # Quality checks.
 # ---------------------------------------------------------------------------
-
-
-def _sub(a, b):
-    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
-
-
-def _cross(a, b):
-    return (
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    )
-
-
-def _dot(a, b):
-    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-
-
-def _norm(a):
-    return math.sqrt(_dot(a, a))
-
-
-def signed_volume(v0, v1, v2, v3) -> float:
-    return _dot(_sub(v1, v0), _cross(_sub(v2, v0), _sub(v3, v0))) / 6.0
-
-
-def min_dihedral_deg(v) -> float:
-    """Minimum dihedral angle (degrees) of tet with vertices v[0..3]."""
-    faces = [(1, 2, 3), (0, 2, 3), (0, 1, 3), (0, 1, 2)]
-    normals = []
-    for a, b, c in faces:
-        n = _cross(_sub(v[b], v[a]), _sub(v[c], v[a]))
-        normals.append(n)
-    worst = 180.0
-    for k in range(4):
-        for l in range(k + 1, 4):
-            cosang = -_dot(normals[k], normals[l]) / (
-                _norm(normals[k]) * _norm(normals[l])
-            )
-            cosang = max(-1.0, min(1.0, cosang))
-            ang = math.degrees(math.acos(cosang))
-            worst = min(worst, ang)
-    return worst
-
-
-def quality_report(nodes, tets, tris, group_names) -> dict:
-    inverted = 0
-    min_dih = 180.0
-    vol_total = 0.0
-    edges = set()
-    tet_phys_counts: dict = {}
-    for phys, conn in tets:
-        v = [nodes[t] for t in conn]
-        sv = signed_volume(*v)
-        vol_total += sv
-        if sv <= 0.0:
-            inverted += 1
-        min_dih = min(min_dih, min_dihedral_deg(v))
-        for i in range(4):
-            for j in range(i + 1, 4):
-                a, b = conn[i], conn[j]
-                edges.add((a, b) if a < b else (b, a))
-        tet_phys_counts[phys] = tet_phys_counts.get(phys, 0) + 1
-
-    tri_phys_counts: dict = {}
-    for phys, _ in tris:
-        tri_phys_counts[phys] = tri_phys_counts.get(phys, 0) + 1
-
-    return {
-        "n_nodes": len(nodes),
-        "n_tets": len(tets),
-        "n_tris": len(tris),
-        "n_edges": len(edges),
-        "inverted_tets": inverted,
-        "min_dihedral_deg": min_dih,
-        "total_volume": vol_total,
-        "tet_phys_counts": tet_phys_counts,
-        "tri_phys_counts": tri_phys_counts,
-        "group_names": group_names,
-    }
 
 
 def check_quality(report: dict, max_edges: int = MAX_EDGES) -> list:
