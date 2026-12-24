@@ -494,7 +494,7 @@ impl BlochCell {
         let lambda_max = (0..n)
             .filter_map(|j| {
                 let (kd, md) = (diag(&k_full, j), diag(&m_full, j));
-                (md > 0.0).then(|| kd / md)
+                (md > 0.0).then_some(kd / md)
             })
             .fold(0.0, f64::max);
         let lambda_floor = f64::EPSILON * lambda_max;
