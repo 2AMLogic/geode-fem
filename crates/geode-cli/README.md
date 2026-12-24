@@ -3190,7 +3190,9 @@ parse) does not need a hand-built `.msh`:
    `inductance`: see [Static-extraction starter
    specs](#static-extraction-starter-specs---analysis-issue-720)) wired
    to the generated names. The driven spec: every slab's `eps_r`,
-   `pec = ["outer_boundary", <conductor groups>…]`, one lumped port per layout port (explicit
+   `pec = ["outer_boundary", <conductor groups without conductivity_s_m>…]`
+   (the others go to `leontovich`; see **Finite conductivity** below), one
+   lumped port per layout port (explicit
    `e_hat` / `width` / `length`), `absorbing_regions` for a UPML
    boundary, direct solver, and a **placeholder 1 GHz** frequency list to
    edit. It is always in the report (`starter_spec`); `--spec-out` also
@@ -3198,13 +3200,15 @@ parse) does not need a hand-built `.msh`:
    directory. `-o` is the report, as for every subcommand; the mesh
    defaults to the layout path with a `.msh` extension.
 
-   The unedited starter spec models every conductor as **PEC**, so it
-   gives **L only**: `R ≈ 0` (lossless conductors), and `Q` is limited
-   only by dielectric loss and the UPML. That L is meaningful — on the
-   spiral benchmark layout it lands within ~1 % of the same PEC model on
-   the committed hand-built mesh. For R / Q, move the conductor groups
-   from `pec` to `leontovich` (keep `outer_boundary` PEC), subject to the
-   thick-conductor caveat below:
+   A conductor layer without `conductivity_s_m` (see **Finite
+   conductivity** below) is modelled as **PEC** by the unedited starter
+   spec. A layout of only such layers gives **L only**: `R ≈ 0`
+   (lossless conductors), and `Q` is limited only by dielectric loss and
+   the UPML. That L is meaningful — on the spiral benchmark layout it
+   lands within ~1 % of the same PEC model on the committed hand-built
+   mesh. For R / Q, set `conductivity_s_m` on the conductor layers, or
+   move the conductor groups from `pec` to `leontovich` by hand (keep
+   `outer_boundary` PEC), subject to the thick-conductor caveat below:
 
    ```json
    "boundary_conditions": {
@@ -3250,7 +3254,7 @@ Automatically named physical groups:
 |---|---|---|---|
 | 3 | `<dielectric name>` | 1, 2, … (stack order) | each dielectric slab (thick-conductor interiors and current-path volumes excluded) |
 | 3 | `<path conductor group>` | next (inductance only) | a current-path conductor kept as a meshed **solid** (role `conductor_volume`) |
-| 2 | `<conductor layer name>` | 101, … | the layer's un-netted polygons: sheets, or the exterior (cavity-wall) faces of hollowed shells (PEC) |
+| 2 | `<conductor layer name>` | 101, … | the layer's un-netted polygons: sheets, or the exterior (cavity-wall) faces of hollowed shells (PEC unless the layer sets `conductivity_s_m`) |
 | 2 | `<net name>` | next | the polygons of that net, on any layer, the same way |
 | 2 | `<port name>` | next (driven only) | the port rectangle |
 | 2 | `<contact name>` | next (inductance only) | the faces a path conductor shares with its contact's `to` group |
@@ -3265,7 +3269,8 @@ optional `conductivity_s_m` (S/m, `> 0`). With `--analysis driven`, the
 starter spec then lists that layer's group (and any net it belongs to)
 under `boundary_conditions.leontovich` instead of `pec`; unset layers stay
 PEC. Every layer of one net must use the same value. The geometry and mesh
-are unchanged.
+are unchanged. Only `--analysis driven` uses the field; the other
+analyses ignore it.
 
 ### Static-extraction starter specs (`--analysis`, issue #720)
 
@@ -3303,7 +3308,7 @@ absorber, and the grounded / PEC outer walls close the domain):
 
 | `--analysis` | conductor bodies | starter spec |
 |---|---|---|
-| `driven` (default) | sheets / hollow shells | as above: `pec` = `outer_boundary` + every conductor group, lumped ports, 1 GHz placeholder |
+| `driven` (default) | sheets / hollow shells | as above: `pec` = `outer_boundary` + every conductor group without `conductivity_s_m` (the others go to `leontovich`), lumped ports, 1 GHz placeholder |
 | `capacitance` | sheets / hollow shells | `capacitance.terminals` = every conductor group not in `ground` (group order); `capacitance.ground` = `["outer_boundary", <ground>…]`; every slab's `Re eps_r` (loss dropped); no `boundary_conditions`, ports or frequencies |
 | `inductance` | path conductors **solid** (a dimension-3 group, left out of the hollowing), others sheets / hollow shells | one `inductance.paths[]` entry per path conductor (`name` = `conductor` = the group, `source` / `sink` = its contacts); `pec` = `outer_boundary` + every other conductor group (the return); vacuum (`materials` empty, `mu_r = 1`); no ports or frequencies |
 
@@ -3407,10 +3412,10 @@ the m1 underpass and the vias):
 | `dielectrics[].z_bottom`, `.thickness` | length, thickness > 0 | slab extent |
 | `dielectrics[].eps_r` | `[re, im]`, `im ≤ 0`, default `[1, 0]` | complex permittivity (spec convention) |
 | `dielectrics[].conductivity_s_m` | optional, > 0 (additive, issue #1288) | volumetric σ in S/m, e.g. a semiconductor substrate; carried into the **driven** starter spec's `materials[].conductivity_s_m`, and left out of the static and eigen starters, which have no conduction term |
-| `conductors[]` | | conductor layers, all modelled as **PEC** |
+| `conductors[]` | | conductor layers, each modelled as **PEC** unless it sets `conductivity_s_m` |
 | `conductors[].name` | name | surface group name |
 | `conductors[].z_bottom` | length | strictly inside the stack |
-| `conductors[].thickness` | length ≥ 0, default `0` | `0`: zero-thickness PEC **sheets** at `z_bottom`; `> 0`: closed PEC **shells** (the extruded solid is subtracted from the dielectric stack; the group is its exterior cavity walls; see "Thick conductors and Leontovich" above). Vias are conductor layers spanning the metal layers they join |
+| `conductors[].thickness` | length ≥ 0, default `0` | `0`: zero-thickness **sheets** at `z_bottom`; `> 0`: closed **shells** (the extruded solid is subtracted from the dielectric stack; the group is its exterior cavity walls; see "Thick conductors and Leontovich" above). Vias are conductor layers spanning the metal layers they join |
 | `conductors[].polygons[]` | ≥ 1 | shapes of the layer |
 | `….polygons[].name` | name, optional | unique within the layer; referenced by `ports[].between` |
 | `….polygons[].net` | name, optional | puts the polygon in the conductor group named after the net (any layer) instead of the layer's group; net names share the group namespace |
@@ -3418,6 +3423,7 @@ the m1 underpass and the vias):
 | `….polygons[].holes` | list of rings, default `[]` | interior rings with the same edge rules; each must lie strictly inside `outer` and clear of the other holes, and must not meet the footprint of a same-net polygon on a layer whose z-range touches the polygon's (a via must land on metal). Errors name the conductor and polygon |
 | `….polygons[].edge_radius` | length ≥ 0, default `0` | rounds every **convex** corner of `outer` with a tangent circular arc of this radius (in the layer plane, extruded through the thickness; reflex corners and hole rings stay sharp). `0` is the unchanged sharp path. Only axis-parallel outer rings can be rounded, and the radius must not exceed half the shortest outer edge (rejected otherwise, naming the conductor and polygon). The layer's target size is refined near the arcs to a quarter arc / 4 elements (`π r / 8`). A rounded polygon is meshed as a polygon extrusion, so, like holes and 45° edges, it cannot be an `--analysis inductance` path conductor or contact group |
 | `conductors[].mesh_size` | length > 0, optional | per-layer target size (default `mesh.size_conductor`) |
+| `conductors[].conductivity_s_m` | float > 0, S/m, optional (additive, issue #1255) | finite conductivity σ of the layer. The **driven** starter spec lists the layer's group (and any net it belongs to) under `boundary_conditions.leontovich` with this σ instead of `pec`; an unset (or `null`) layer stays PEC. Every layer of one net must state the same value, else `invalid_spec`. The other analyses ignore the field, and the geometry and mesh do not depend on it. `--stackup` may supply it for a layer matched by name; a value in the layout wins |
 | `ports[]` | ≥ 1 for `--analysis driven`, else optional (not meshed) | lumped **gap** ports, horizontal, at the layer's mid-height |
 | `ports[].name` | name | surface group name |
 | `ports[].kind` | `"gap"` (default) | the only v1 kind |
@@ -3444,10 +3450,9 @@ inductance` path conductors or their contacts' return groups (a contact
 face is only defined for rectangles); other analyses accept them.
 
 **Not in v1** (natural follow-ups): edges at angles other than
-axis-parallel and ±45°, curved edges; Leontovich / finite-conductivity conductor
-models in the starter spec; wave ports and non-horizontal
-ports; per-layer curvature / sloped sidewalls; GDS ingestion (owned by
-klayout-tools, by design).
+axis-parallel and ±45°; curved edges other than the `edge_radius` corner
+rounds; wave ports and non-horizontal ports; per-layer curvature / sloped
+sidewalls; GDS ingestion (owned by klayout-tools, by design).
 
 The report (`kind = "mesh"`) carries the provenance fields plus `layout`
 / `geo` (`path`, `sha256`), `gmsh` (`path`, `version`), `mesh` (`path`,
