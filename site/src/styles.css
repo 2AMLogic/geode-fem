@@ -130,6 +130,7 @@ code, pre, .mono {
   letter-spacing: 0.16em;
   color: var(--neon-orange);
   text-decoration: none;
+  white-space: nowrap;
   text-shadow:
     0 0 6px rgb(255 160 40 / 0.9),
     0 0 24px rgb(255 160 40 / 0.45),
@@ -151,6 +152,7 @@ code, pre, .mono {
   font-weight: 700;
   font-size: 0.95rem;
   color: #ffffff;
+  white-space: nowrap;
 }
 
 .instrument-tag {
@@ -214,6 +216,7 @@ code, pre, .mono {
   border: 1px solid var(--night-700);
   background: var(--night-950);
   color: var(--fog-200);
+  white-space: nowrap;
 }
 
 .gh-link:hover {
@@ -555,20 +558,25 @@ input[type="range"]::-moz-range-thumb {
 /* Two- and Three-Column Instrument Scope Layouts */
 .duo-grid {
   display: grid;
-  grid-template-columns: 1.22fr 1fr;
+  grid-template-columns: minmax(0, 1.22fr) minmax(0, 1fr);
   gap: 10px;
 }
 
 .tri-grid {
   display: grid;
-  grid-template-columns: 1.05fr 1.05fr 1.1fr;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.05fr) minmax(0, 1.1fr);
   gap: 10px;
+}
+
+.duo-grid > *,
+.tri-grid > * {
+  min-width: 0;
 }
 
 @media (max-width: 1120px) {
   .tri-grid,
   .duo-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -818,4 +826,74 @@ canvas {
 
 .footer-dot {
   color: var(--night-700);
+}
+
+@media (max-width: 680px) {
+  .instrument-tag {
+    display: none;
+  }
+  .topbar {
+    padding: 6px 10px;
+    gap: 5px;
+  }
+  .owl-sign {
+    width: 34px;
+    height: 28px;
+  }
+  .brand-cluster {
+    gap: 6px;
+  }
+  .brand-wordmark {
+    font-size: 0.78rem;
+    letter-spacing: 0.11em;
+  }
+  .instrument-id {
+    font-size: 0.82rem;
+  }
+  .topbar-right {
+    order: 2;
+    gap: 4px;
+  }
+  .gh-link {
+    padding: 3px 6px;
+    font-size: 10px;
+  }
+  .header-mode-tabs {
+    order: 3;
+    width: 100%;
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 4px;
+  }
+  .mode-tab {
+    flex: 1 1 0;
+    padding: 5px 4px;
+    font-size: 9.5px;
+    letter-spacing: 0;
+    text-align: center;
+  }
+  .shell {
+    padding: 8px 10px 14px;
+  }
+  .panel,
+  .panel-dark {
+    padding: 8px 9px;
+  }
+  .subtab-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 4px;
+  }
+  .subtab-btn {
+    white-space: nowrap;
+    flex: 1 1 0;
+    padding: 5px 5px;
+    font-size: 9.5px;
+    text-align: center;
+  }
+  .param-row {
+    grid-template-columns: 102px minmax(0, 1fr) 62px;
+    gap: 6px;
+  }
 }

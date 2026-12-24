@@ -28,7 +28,14 @@ function setupHiDPICanvas(canvas) {
   const cssW = rect.width > 20 ? rect.width : Number(canvas.getAttribute("width")) || 420;
   const attrW = Number(canvas.getAttribute("width")) || 420;
   const attrH = Number(canvas.getAttribute("height")) || 320;
-  const cssH = Math.round(cssW * (attrH / attrW));
+  let cssH = Math.round(cssW * (attrH / attrW));
+  if (cssW < 460) {
+    if (canvas.id === "canvas-tline-field") cssH = 190;
+    else if (canvas.id === "canvas-tline-conv") cssH = 228;
+    canvas.style.height = `${cssH}px`;
+  } else if (canvas.style.height) {
+    canvas.style.height = "";
+  }
   const pxW = Math.round(cssW * dpr);
   const pxH = Math.round(cssH * dpr);
   if (canvas.width !== pxW || canvas.height !== pxH) {
@@ -1120,12 +1127,16 @@ function drawTLineResponseAndConvergence(res) {
   ctx.fillRect(0, 0, w, h);
   ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
 
-  const mid = Math.floor(w * 0.52);
+  const stacked = w < 460;
+  const mid = stacked ? w : Math.floor(w * 0.52);
+  const splitY = stacked ? Math.floor(h * 0.5) : h;
 
-  // --- LEFT HALF: 25 mm Coupled Line Return Loss |S_dd11(f)| & |S_cc11(f)| (1..40 GHz) ---
-  const padL = { l: 38, r: 12, t: 20, b: 24 };
+  // --- SUBPLOT 1: 25 mm Coupled Line Return Loss |S_dd11(f)| & |S_cc11(f)| (1..40 GHz) ---
+  const padL = stacked
+    ? { l: 34, r: 12, t: 18, b: 20 }
+    : { l: 38, r: 12, t: 20, b: 24 };
   const pw1 = mid - padL.l - padL.r;
-  const ph1 = h - padL.t - padL.b;
+  const ph1 = splitY - padL.t - padL.b;
   const fMin = 1.0, fMax = 40.0;
   const dbMin = -50.0, dbMax = 0.0;
   const x1 = (f) => padL.l + ((f - fMin) / (fMax - fMin)) * pw1;
@@ -1149,7 +1160,7 @@ function drawTLineResponseAndConvergence(res) {
   ctx.fillStyle = COLORS.fog400;
   ctx.textAlign = "center";
   for (const fg of [1, 10, 20, 30, 40]) {
-    ctx.fillText(`${fg}G`, x1(fg), padL.t + ph1 + 14);
+    ctx.fillText(`${fg}G`, x1(fg), padL.t + ph1 + 13);
   }
 
   // Exact quasi-TEM 2-port input reflection of length L = 25 mm section into Z_target
@@ -1159,7 +1170,6 @@ function drawTLineResponseAndConvergence(res) {
     const betaL = (2.0 * Math.PI * fGhz * 1e9 * Math.sqrt(epsEff) * lenM) / c0;
     const s = Math.sin(betaL);
     const c = Math.cos(betaL);
-    // Gamma_in = j (Z_line^2 - Z_ref^2) sin(beta L) / (2 Z_line Z_ref cos(beta L) + j (Z_line^2 + Z_ref^2) sin(beta L))
     const num = Math.abs((zLine * zLine - zRef * zRef) * s);
     const denRe = 2.0 * zLine * zRef * c;
     const denIm = (zLine * zLine + zRef * zRef) * s;
@@ -1188,18 +1198,23 @@ function drawTLineResponseAndConvergence(res) {
 
   ctx.textAlign = "left";
   ctx.fillStyle = COLORS.orange;
-  ctx.fillText("── |S_dd11|", padL.l + 2, 13);
+  ctx.fillText("── |S_dd11|", padL.l + 2, 12);
   ctx.fillStyle = COLORS.cyan;
-  ctx.fillText("-- |S_cc11| (L=25mm)", padL.l + 78, 13);
+  ctx.fillText("-- |S_cc11| (L=25mm)", padL.l + 78, 12);
 
-  // Center divider
+  // Divider (horizontal when stacked, vertical on desktop)
   ctx.strokeStyle = COLORS.night700;
   ctx.beginPath();
-  ctx.moveTo(mid, 8);
-  ctx.lineTo(mid, h - 8);
+  if (stacked) {
+    ctx.moveTo(8, splitY);
+    ctx.lineTo(w - 8, splitY);
+  } else {
+    ctx.moveTo(mid, 8);
+    ctx.lineTo(mid, h - 8);
+  }
   ctx.stroke();
 
-  // --- RIGHT HALF: L-BFGS-B Adjoint Convergence log10 ||dZ|| vs Step ---
+  // --- SUBPLOT 2: L-BFGS-B Adjoint Convergence log10 ||dZ|| vs Step ---
   const traj =
     state.tlineHistory.length > 0
       ? state.tlineHistory
@@ -1211,7 +1226,10 @@ function drawTLineResponseAndConvergence(res) {
         );
   const isLiveRun = state.tlineHistory.length > 0;
 
-  const padR = { l: mid + 40, r: 14, t: 20, b: 24 };
+  const topOff = stacked ? splitY : 0;
+  const padR = stacked
+    ? { l: 38, r: 12, t: topOff + 19, b: 19 }
+    : { l: mid + 40, r: 14, t: 20, b: 24 };
   const pw2 = w - padR.l - padR.r;
   const ph2 = h - padR.t - padR.b;
   const maxStep = Math.max(5, traj.length - 1);
@@ -1244,7 +1262,7 @@ function drawTLineResponseAndConvergence(res) {
   ctx.fillStyle = COLORS.fog400;
   ctx.textAlign = "center";
   for (let s = 0; s <= maxStep; s++) {
-    ctx.fillText(`k=${s}`, x2(s), padR.t + ph2 + 14);
+    ctx.fillText(`k=${s}`, x2(s), padR.t + ph2 + 13);
   }
 
   ctx.save();
@@ -1279,7 +1297,7 @@ function drawTLineResponseAndConvergence(res) {
   ctx.fillText(
     isLiveRun ? "── L-BFGS-B ‖ΔZ‖ (converged)" : "-- Projected L-BFGS-B ‖ΔZ‖ (● cur)",
     padR.l + 2,
-    13
+    topOff + 13
   );
 }
 
@@ -1486,7 +1504,8 @@ function drawTLineFieldCanvas(res) {
   ctx.font = "10.5px ui-monospace, SFMono-Regular, Menlo, monospace";
   ctx.fillStyle = COLORS.fog200;
   ctx.textAlign = "left";
-  ctx.fillText(`ε_r = ${p.eps_r.toFixed(2)} · h = ${p.h.toFixed(0)} µm`, xPx0 + 8, toY(0.45 * p.h));
+  const subLblY = cw < 460 ? pad.t + 25 : toY(0.45 * p.h);
+  ctx.fillText(`ε_r = ${p.eps_r.toFixed(2)} · h = ${p.h.toFixed(0)} µm`, xPx0 + 8, subLblY);
   ctx.fillStyle = isOdd ? COLORS.orange : COLORS.cyan;
   ctx.textAlign = "center";
   ctx.fillText(
