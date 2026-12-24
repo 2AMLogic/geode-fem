@@ -1,5 +1,5 @@
 /**
- * geode-fem Workbench — Client-Side 2D Quasi-TEM Finite-Element & Exact Discrete Adjoint Engine
+ * geode-fem Workbench - Client-Side 2D Quasi-TEM Finite-Element & Exact Discrete Adjoint Engine
  *
  * Solves -div(eps(x, y; p) grad(phi)) = 0 on a body-fitted, corner-graded P1 triangular mesh
  * over the symmetric right half-cross-section [0, W_half] x [0, H_box] with:

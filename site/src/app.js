@@ -110,16 +110,17 @@ const state = {
   motorWall: 32,
   motorPlayTimer: null,
 
-  // Mode 02 (Live 2D T-Line Adjoint Synthesizer)
+  // Tab 01 (Live 2D T-Line Adjoint Synthesizer - default active)
   tlineTopo: "microstrip", // "microstrip" | "gcpw"
   tlineViewMode: "odd", // "odd" | "even"
+  tlineSubTab: "sliders", // "sliders" | "jacobian" | "cli"
   tlineParams: { w: 225.0, s: 265.0, t: 18.0, h: 100.0, eps_r: 4.2 },
   tlineTarget: { zDiff: 100.0, zComm: 28.0 },
   tlineHistory: [],
   tlineConvergeTimer: null,
   tlineLayoutBox: null, // cached transform for canvas dragging
 
-  // Mode 03 (Oracle Ledger)
+  // Tab 03 (Oracle Ledger)
   ledgerFilter: "all",
 };
 
@@ -138,8 +139,8 @@ function setMode(modeId) {
     panel.classList.toggle("active", panel.id === modeId);
   });
 
-  if (modeId === "mode-01") renderMode01();
-  if (modeId === "mode-02") updateTLine(true);
+  if (modeId === "mode-01") updateTLine(true);
+  if (modeId === "mode-02") renderRaceMode();
   if (modeId === "mode-03") renderMode03();
 }
 
@@ -163,7 +164,7 @@ function stopAllTimers() {
 }
 
 // ============================================================================
-// MODE 01 // CAPSTONE A — 38-PARAMETER CONFORMAL PATCH ANTENNA
+// TAB 02 // CAPSTONE A - 38-PARAMETER CONFORMAL PATCH ANTENNA
 // ============================================================================
 function getPatchStateAtSolve(cp, solve) {
   const steps = cp.adjoint_steps;
@@ -253,7 +254,7 @@ function drawPatchShapeCanvas(cp, active) {
   const toY = (y) => cy - y * scale;
 
   // Background grid every 10 mm
-  ctx.strokeStyle = "#141922";
+  ctx.strokeStyle = COLORS.night800;
   ctx.lineWidth = 1;
   for (let s = -30; s <= 30; s += 10) {
     ctx.beginPath();
@@ -270,7 +271,7 @@ function drawPatchShapeCanvas(cp, active) {
 
   // Fixed curved FR-4 board (62 x 53 mm)
   const subW = 62.0, subL = 53.0;
-  ctx.fillStyle = "#10171f";
+  ctx.fillStyle = COLORS.night900;
   ctx.strokeStyle = COLORS.night700;
   ctx.lineWidth = 1.2;
   ctx.fillRect(toX(-subW / 2), toY(subL / 2), subW * scale, subL * scale);
@@ -421,7 +422,7 @@ function drawPatchS11Canvas(cp, active) {
   ctx.textAlign = "right";
   for (const db of [0, -5, -10, -15, -20, -25]) {
     const yy = toY(db);
-    ctx.strokeStyle = db === -10 ? COLORS.orangeDim : "#181e28";
+    ctx.strokeStyle = db === -10 ? COLORS.orangeDim : COLORS.night800;
     ctx.lineWidth = db === -10 ? 1.2 : 1;
     ctx.save();
     if (db === -10) ctx.setLineDash([5, 4]);
@@ -457,7 +458,7 @@ function drawPatchS11Canvas(cp, active) {
   const optPts = cp.s11_sweeps.opt_design_a_l1;
 
   ctx.save();
-  ctx.strokeStyle = "#5c6675";
+  ctx.strokeStyle = COLORS.fog400;
   ctx.lineWidth = 1.2;
   ctx.setLineDash([4, 4]);
   ctx.beginPath();
@@ -504,7 +505,7 @@ function drawPatchS11Canvas(cp, active) {
 
     const p2r = cp.s11_sweeps.design_c_palace_p2_rim020;
     ctx.save();
-    ctx.strokeStyle = "#d8e2ec";
+    ctx.strokeStyle = COLORS.fog200;
     ctx.lineWidth = 1.25;
     ctx.setLineDash([3, 3]);
     ctx.beginPath();
@@ -531,8 +532,8 @@ function drawPatchS11Canvas(cp, active) {
   ctx.fillText("ISM", xIsm0 + 4, pad.t + 12);
   if (state.patchPalaceOverlay || state.patchDesign === "design_c") {
     ctx.fillStyle = COLORS.orange;
-    ctx.fillText("— Palace p=3 (Design C)", pad.l + 6, pad.t + ph - 20);
-    ctx.fillStyle = "#d8e2ec";
+    ctx.fillText("── Palace p=3 (Design C)", pad.l + 6, pad.t + ph - 20);
+    ctx.fillStyle = COLORS.fog200;
     ctx.fillText("-- Palace p=2 0.2mm rim", pad.l + 6, pad.t + ph - 7);
   } else {
     ctx.fillStyle = markerColor;
@@ -607,13 +608,13 @@ function drawPatchRaceCanvas(cp, solve) {
   }
 
   // Gradient-free baselines
-  const gfColors = [COLORS.cyan, "#297a82", "#7b88a1", "#5a667a", "#926845"];
+  const gfColors = [COLORS.cyan, COLORS.cyanDim, COLORS.fog400, COLORS.night700, COLORS.orangeDim];
   cp.gf_curves.forEach((gfc, idx) => {
     plotStepSeries(gfc.points, gfColors[idx % gfColors.length], idx === 0 ? 1.6 : 1.0, idx > 1);
   });
 
   // FD L-BFGS
-  plotStepSeries(cp.fd_curve, "#9ca3af", 1.3, true);
+  plotStepSeries(cp.fd_curve, COLORS.fog400, 1.3, true);
 
   // Adjoint L-BFGS (lead orange)
   const adjPts = cp.adjoint_steps.map((s) => [s.solves, s.best_db]);
@@ -624,7 +625,7 @@ function drawPatchRaceCanvas(cp, solve) {
     [35, COLORS.orange],
     [385, COLORS.cyan],
   ];
-  if (maxX > 1365) milestones.push([1365, "#d1d5db"]);
+  if (maxX > 1365) milestones.push([1365, COLORS.fog200]);
   for (const [ms, col] of milestones) {
     if (ms <= maxX) {
       ctx.fillStyle = col;
@@ -654,15 +655,15 @@ function drawPatchRaceCanvas(cp, solve) {
 
   ctx.textAlign = "left";
   ctx.fillStyle = COLORS.orange;
-  ctx.fillText("— Adjoint L-BFGS (35)", lx + 7, ly + 13);
+  ctx.fillText("── Adjoint L-BFGS (35)", lx + 7, ly + 13);
   ctx.fillStyle = COLORS.cyan;
-  ctx.fillText("— Fastest CMA-ES (385)", lx + 7, ly + 25);
-  ctx.fillStyle = "#9ca3af";
+  ctx.fillText("── Fastest CMA-ES (385)", lx + 7, ly + 25);
+  ctx.fillStyle = COLORS.fog400;
   ctx.fillText("-- FD L-BFGS (1,365)", lx + 7, ly + 37);
 }
 
 // ============================================================================
-// MODE 01 // CAPSTONE B — NONLINEAR PM MOTOR TORQUE-RIPPLE
+// TAB 02 // CAPSTONE B - NONLINEAR PM MOTOR TORQUE-RIPPLE
 // ============================================================================
 function renderCapstoneB() {
   const mot = state.wb.nonlinear_motor;
@@ -744,8 +745,8 @@ function drawMotorGeomAndWaveform(mot, adjRel) {
   }
 
   // Stator core (r = 45..67.5 mm) & Rotor core (r = 16..44 mm)
-  fillAnnularSector(45.0, 67.5, "#151c27", COLORS.night700);
-  fillAnnularSector(16.2, 44.0, "#121822", COLORS.night700);
+  fillAnnularSector(45.0, 67.5, COLORS.night800, COLORS.night700);
+  fillAnnularSector(16.2, 44.0, COLORS.night900, COLORS.night700);
 
   // Stator winding slots (6 slots across 60° sector at 65, 75, 85, 95, 105, 115 deg)
   ctx.fillStyle = "rgba(255, 160, 40, 0.14)";
@@ -829,7 +830,7 @@ function drawMotorGeomAndWaveform(mot, adjRel) {
   // Mean floor line
   const yFloor = wy(mot.waveforms.mean_floor_nm);
   ctx.save();
-  ctx.strokeStyle = "#334155";
+  ctx.strokeStyle = COLORS.night700;
   ctx.setLineDash([3, 3]);
   ctx.beginPath();
   ctx.moveTo(pad.l, yFloor);
@@ -839,7 +840,7 @@ function drawMotorGeomAndWaveform(mot, adjRel) {
 
   // Initial ripple wave (dashed)
   ctx.save();
-  ctx.strokeStyle = "#64748b";
+  ctx.strokeStyle = COLORS.fog400;
   ctx.lineWidth = 1.2;
   ctx.setLineDash([4, 3]);
   ctx.beginPath();
@@ -864,7 +865,7 @@ function drawMotorGeomAndWaveform(mot, adjRel) {
 
   ctx.fillStyle = COLORS.fog400;
   ctx.textAlign = "left";
-  ctx.fillText("T(θ) N·m (full load): -- initial  — adjoint opt", pad.l, topH + 13);
+  ctx.fillText("T(θ) N·m (full load): -- initial  ── adjoint opt", pad.l, topH + 13);
   ctx.textAlign = "right";
   ctx.fillText("1.52", pad.l - 4, wy(1.52) + 3);
   ctx.fillText("1.44", pad.l - 4, wy(1.44) + 3);
@@ -897,7 +898,7 @@ function drawMotorRaceCanvas(mot, tr, sp, wall) {
   ]) {
     const yy = toY(val);
     ctx.save();
-    ctx.strokeStyle = hi ? COLORS.orangeDim : "#1e2634";
+    ctx.strokeStyle = hi ? COLORS.orangeDim : COLORS.night700;
     ctx.lineWidth = hi ? 1.2 : 1;
     if (hi) ctx.setLineDash([4, 3]);
     ctx.beginPath();
@@ -937,9 +938,9 @@ function drawMotorRaceCanvas(mot, tr, sp, wall) {
     ctx.restore();
   }
 
-  drawLogStep(tr.rbf_l1, "#4b5563", 1.1, true);
-  drawLogStep(tr.fd_cold, "#94a3b8", 1.3, true);
-  drawLogStep(tr.fd_warm, "#67e8f9", 1.3, true);
+  drawLogStep(tr.rbf_l1, COLORS.night700, 1.1, true);
+  drawLogStep(tr.fd_cold, COLORS.fog400, 1.3, true);
+  drawLogStep(tr.fd_warm, COLORS.cyanDim, 1.3, true);
   drawLogStep(tr.cobyqa_l1, COLORS.cyan, 1.8, false);
   drawLogStep(tr.adjoint_l1, COLORS.orange, 2.4, false);
 
@@ -963,10 +964,10 @@ function drawMotorRaceCanvas(mot, tr, sp, wall) {
 
   ctx.textAlign = "left";
   ctx.fillStyle = COLORS.orange;
-  ctx.fillText("— SLSQP + Adjoint", lx + 7, ly + 13);
+  ctx.fillText("── SLSQP + Adjoint", lx + 7, ly + 13);
   ctx.fillStyle = COLORS.cyan;
-  ctx.fillText("— COBYQA (no grad)", lx + 7, ly + 25);
-  ctx.fillStyle = "#67e8f9";
+  ctx.fillText("── COBYQA (no grad)", lx + 7, ly + 25);
+  ctx.fillStyle = COLORS.cyanDim;
   ctx.fillText("-- FD-warm / FD-cold", lx + 7, ly + 37);
 }
 
@@ -1013,7 +1014,7 @@ function drawMotorDecompCanvas(mot, sp) {
     xCur += wGrad;
 
     // Coarse forward & mesh motion
-    ctx.fillStyle = "#334155";
+    ctx.fillStyle = COLORS.night700;
     ctx.fillRect(xCur, yc - bh / 2, wRest, bh);
     xCur += wRest;
 
@@ -1029,11 +1030,11 @@ function drawMotorDecompCanvas(mot, sp) {
   ctx.fillText("■ L2 Validation", pad.l - 110, h - 8);
   ctx.fillStyle = COLORS.orange;
   ctx.fillText("■ Gradient Cost", pad.l + 4, h - 8);
-  ctx.fillStyle = "#64748b";
+  ctx.fillStyle = COLORS.fog400;
   ctx.fillText("■ Coarse Forward", pad.l + 118, h - 8);
 }
 
-function renderMode01() {
+function renderRaceMode() {
   if (!state.wb) return;
   const isPatch = state.capstone === "patch";
   document.getElementById("capstone-a-view").style.display = isPatch ? "block" : "none";
@@ -1093,21 +1094,193 @@ function updateTLine(runFdVerification = true) {
   zcEl.className = Math.abs(errComm) <= 0.5 ? "tele-val cyan" : Math.abs(errComm) <= 2.0 ? "tele-val orange" : "tele-val red";
 
   document.getElementById("tline-read-epsodd").textContent =
-    `ε_eff,odd = ${res.epsEffOdd.toFixed(3)} · Δ = ${errDiff >= 0 ? "+" : "−"}${Math.abs(errDiff).toFixed(2)} Ω`;
+    `(ε_eff ${res.epsEffOdd.toFixed(2)} · Δ ${errDiff >= 0 ? "+" : "−"}${Math.abs(errDiff).toFixed(2)} Ω)`;
   document.getElementById("tline-read-epseven").textContent =
-    `ε_eff,even = ${res.epsEffEven.toFixed(3)} · Δ = ${errComm >= 0 ? "+" : "−"}${Math.abs(errComm).toFixed(2)} Ω`;
+    `(ε_eff ${res.epsEffEven.toFixed(2)} · Δ ${errComm >= 0 ? "+" : "−"}${Math.abs(errComm).toFixed(2)} Ω)`;
 
   const timeTxt = res.elapsedMs < 0.2 ? "< 1.0 ms" : `${res.elapsedMs.toFixed(1)} ms`;
   document.getElementById("tline-solver-stats").textContent =
-    `Solved 4 P1 Laplace systems (${res.nFreeOdd} free DOFs, ${res.nTrisHalf} tris/half) via Float64 banded Cholesky + discrete ∂K/∂p contraction in ${timeTxt}.`;
+    `4× P1 Laplace (${res.nFreeOdd} DOFs, ${res.nTrisHalf} tris/half) · Float64 Cholesky + ∂K/∂p in ${timeTxt}`;
 
   drawTLineFieldCanvas(res);
+  drawTLineResponseAndConvergence(res);
 
   if (runFdVerification) {
     const fdCheck = verifyAdjointVsFD(state.tlineParams, state.tlineTopo);
     renderTLineJacobianTable(fdCheck);
   }
   renderTLineCliSpec(res);
+}
+
+function drawTLineResponseAndConvergence(res) {
+  const canvas = document.getElementById("canvas-tline-conv");
+  if (!canvas) return;
+  const { ctx, w, h } = setupHiDPICanvas(canvas);
+  ctx.fillStyle = COLORS.night950;
+  ctx.fillRect(0, 0, w, h);
+  ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
+
+  const mid = Math.floor(w * 0.52);
+
+  // --- LEFT HALF: 25 mm Coupled Line Return Loss |S_dd11(f)| & |S_cc11(f)| (1..40 GHz) ---
+  const padL = { l: 38, r: 12, t: 20, b: 24 };
+  const pw1 = mid - padL.l - padL.r;
+  const ph1 = h - padL.t - padL.b;
+  const fMin = 1.0, fMax = 40.0;
+  const dbMin = -50.0, dbMax = 0.0;
+  const x1 = (f) => padL.l + ((f - fMin) / (fMax - fMin)) * pw1;
+  const y1 = (db) => padL.t + ((dbMax - Math.max(dbMin, Math.min(dbMax, db))) / (dbMax - dbMin)) * ph1;
+
+  for (const db of [0, -15, -25, -40]) {
+    const yy = y1(db);
+    ctx.save();
+    ctx.strokeStyle = db === -25 ? COLORS.orangeDim : COLORS.night800;
+    if (db === -25) ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(padL.l, yy);
+    ctx.lineTo(padL.l + pw1, yy);
+    ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = db === -25 ? COLORS.orange : COLORS.fog400;
+    ctx.textAlign = "right";
+    ctx.fillText(`${db}`.replace("-", "−"), padL.l - 4, yy + 3);
+  }
+
+  ctx.fillStyle = COLORS.fog400;
+  ctx.textAlign = "center";
+  for (const fg of [1, 10, 20, 30, 40]) {
+    ctx.fillText(`${fg}G`, x1(fg), padL.t + ph1 + 14);
+  }
+
+  // Exact quasi-TEM 2-port input reflection of length L = 25 mm section into Z_target
+  const lenM = 0.025;
+  const c0 = 299792458.0;
+  function s11Db(zLine, zRef, epsEff, fGhz) {
+    const betaL = (2.0 * Math.PI * fGhz * 1e9 * Math.sqrt(epsEff) * lenM) / c0;
+    const s = Math.sin(betaL);
+    const c = Math.cos(betaL);
+    // Gamma_in = j (Z_line^2 - Z_ref^2) sin(beta L) / (2 Z_line Z_ref cos(beta L) + j (Z_line^2 + Z_ref^2) sin(beta L))
+    const num = Math.abs((zLine * zLine - zRef * zRef) * s);
+    const denRe = 2.0 * zLine * zRef * c;
+    const denIm = (zLine * zLine + zRef * zRef) * s;
+    const mag = num / Math.max(Math.hypot(denRe, denIm), 1e-15);
+    return 20.0 * Math.log10(Math.max(mag, 1e-5));
+  }
+
+  const plotS11 = (zLine, zRef, epsEff, col, dashed) => {
+    ctx.save();
+    ctx.strokeStyle = col;
+    ctx.lineWidth = dashed ? 1.5 : 2.0;
+    if (dashed) ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    for (let i = 0; i <= 100; i++) {
+      const fg = fMin + ((fMax - fMin) * i) / 100;
+      const db = s11Db(zLine, zRef, epsEff, fg);
+      if (i === 0) ctx.moveTo(x1(fg), y1(db));
+      else ctx.lineTo(x1(fg), y1(db));
+    }
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  plotS11(res.zComm, state.tlineTarget.zComm, res.epsEffEven, COLORS.cyan, true);
+  plotS11(res.zDiff, state.tlineTarget.zDiff, res.epsEffOdd, COLORS.orange, false);
+
+  ctx.textAlign = "left";
+  ctx.fillStyle = COLORS.orange;
+  ctx.fillText("── |S_dd11|", padL.l + 2, 13);
+  ctx.fillStyle = COLORS.cyan;
+  ctx.fillText("-- |S_cc11| (L=25mm)", padL.l + 78, 13);
+
+  // Center divider
+  ctx.strokeStyle = COLORS.night700;
+  ctx.beginPath();
+  ctx.moveTo(mid, 8);
+  ctx.lineTo(mid, h - 8);
+  ctx.stroke();
+
+  // --- RIGHT HALF: L-BFGS-B Adjoint Convergence log10 ||dZ|| vs Step ---
+  const traj =
+    state.tlineHistory.length > 0
+      ? state.tlineHistory
+      : synthesizeImpedanceTarget(
+          state.tlineParams,
+          state.tlineTarget.zDiff,
+          state.tlineTarget.zComm,
+          state.tlineTopo
+        );
+  const isLiveRun = state.tlineHistory.length > 0;
+
+  const padR = { l: mid + 40, r: 14, t: 20, b: 24 };
+  const pw2 = w - padR.l - padR.r;
+  const ph2 = h - padR.t - padR.b;
+  const maxStep = Math.max(5, traj.length - 1);
+  const logLo = -2.5, logHi = 1.6;
+  const x2 = (st) => padR.l + (st / maxStep) * pw2;
+  const y2 = (err) => {
+    const lv = Math.log10(Math.max(10 ** logLo, Math.min(10 ** logHi, err)));
+    return padR.t + ((logHi - lv) / (logHi - logLo)) * ph2;
+  };
+
+  for (const [ev, lbl, hi] of [
+    [10.0, "10Ω", false],
+    [1.0, "1Ω", false],
+    [0.05, "0.05Ω", true],
+  ]) {
+    const yy = y2(ev);
+    ctx.save();
+    ctx.strokeStyle = hi ? COLORS.cyanDim : COLORS.night800;
+    if (hi) ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(padR.l, yy);
+    ctx.lineTo(padR.l + pw2, yy);
+    ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = hi ? COLORS.cyan : COLORS.fog400;
+    ctx.textAlign = "right";
+    ctx.fillText(lbl, padR.l - 4, yy + 3);
+  }
+
+  ctx.fillStyle = COLORS.fog400;
+  ctx.textAlign = "center";
+  for (let s = 0; s <= maxStep; s++) {
+    ctx.fillText(`k=${s}`, x2(s), padR.t + ph2 + 14);
+  }
+
+  ctx.save();
+  ctx.strokeStyle = isLiveRun ? COLORS.orange : COLORS.cyanDim;
+  ctx.lineWidth = isLiveRun ? 2.1 : 1.5;
+  if (!isLiveRun) ctx.setLineDash([4, 3]);
+  ctx.beginPath();
+  traj.forEach((pt, idx) => {
+    const err = Math.hypot(pt.zDiff - state.tlineTarget.zDiff, pt.zComm - state.tlineTarget.zComm);
+    if (idx === 0) ctx.moveTo(x2(pt.step), y2(err));
+    else ctx.lineTo(x2(pt.step), y2(err));
+  });
+  ctx.stroke();
+  ctx.restore();
+
+  traj.forEach((pt, idx) => {
+    const err = Math.hypot(pt.zDiff - state.tlineTarget.zDiff, pt.zComm - state.tlineTarget.zComm);
+    ctx.fillStyle = isLiveRun
+      ? idx === traj.length - 1 && err < 0.05
+        ? COLORS.cyan
+        : COLORS.orange
+      : idx === 0
+      ? COLORS.orange
+      : COLORS.cyanDim;
+    ctx.beginPath();
+    ctx.arc(x2(pt.step), y2(err), idx === 0 || isLiveRun ? 3.4 : 2.5, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  ctx.textAlign = "left";
+  ctx.fillStyle = isLiveRun ? COLORS.orange : COLORS.fog200;
+  ctx.fillText(
+    isLiveRun ? "── L-BFGS-B ‖ΔZ‖ (converged)" : "-- Projected L-BFGS-B ‖ΔZ‖ (● cur)",
+    padR.l + 2,
+    13
+  );
 }
 
 function renderTLineJacobianTable(fdCheck) {
@@ -1218,17 +1391,18 @@ function drawTLineFieldCanvas(res) {
       const band = Math.abs(((Math.abs(signedPhi) * 6.0 + 0.5) % 1.0) - 0.5);
       const isIso = Math.abs(signedPhi) > 0.04 && Math.abs(signedPhi) < 0.97 && band < 0.055;
 
+      const tInt = 0.80 * Math.pow(normE, 1.32);
       let r = 11, g = 14, b = 19;
       if (signedPhi >= 0) {
-        // Cyan -> warm orange hot spots near corners
-        r = Math.round(11 + normE * 52 + Math.pow(normE, 2.4) * 190);
-        g = Math.round(14 + normE * 175);
-        b = Math.round(19 + normE * 195 * (1 - 0.45 * Math.pow(normE, 2)));
+        // +1V conductor field: pure night-950 (#0b0e13) -> neon-orange (#ffa028)
+        r = Math.round(11 + tInt * (255 - 11));
+        g = Math.round(14 + tInt * (160 - 14));
+        b = Math.round(19 + tInt * (40 - 19));
       } else {
-        // Odd-mode negative conductor side: deep nocturnal cyan-blue -> warm highlight
-        r = Math.round(11 + Math.pow(normE, 2.2) * 220);
-        g = Math.round(14 + normE * 115);
-        b = Math.round(19 + normE * 205);
+        // -1V conductor field: pure night-950 (#0b0e13) -> neon-cyan (#3ee0e8)
+        r = Math.round(11 + tInt * (62 - 11));
+        g = Math.round(14 + tInt * (224 - 14));
+        b = Math.round(19 + tInt * (232 - 19));
       }
 
       if (isIso) {
@@ -1250,7 +1424,7 @@ function drawTLineFieldCanvas(res) {
   ctx.stroke();
 
   // Bottom ground plane (y = 0)
-  ctx.fillStyle = "#94a3b8";
+  ctx.fillStyle = COLORS.fog400;
   ctx.fillRect(xPx0, by, xPx1 - xPx0, 4);
 
   // Left and Right Signal Copper Traces
@@ -1282,10 +1456,10 @@ function drawTLineFieldCanvas(res) {
       const gw = xView - gStart;
       const ry = toY(p.h + p.t);
       const rh = Math.max(3, p.t * scale);
-      ctx.fillStyle = "#64748b";
+      ctx.fillStyle = COLORS.night700;
       ctx.fillRect(toX(gStart), ry, gw * scale, rh);
       ctx.fillRect(toX(-xView), ry, gw * scale, rh);
-      ctx.strokeStyle = "#cbd5e1";
+      ctx.strokeStyle = COLORS.fog200;
       ctx.strokeRect(toX(gStart), ry, gw * scale, rh);
       ctx.strokeRect(toX(-xView), ry, gw * scale, rh);
     }
@@ -1624,7 +1798,7 @@ function drawLedgerChart(canvas, item) {
     // MoM & Mohan oracle lines
     for (const [val, col, lab] of [
       [item.data.l0_mom_nh, COLORS.orange, `MoM PEEC ${item.data.l0_mom_nh.toFixed(3)} nH`],
-      [item.data.l0_mohan_nh, "#94a3b8", `Mohan ${item.data.l0_mohan_nh.toFixed(3)} nH`],
+      [item.data.l0_mohan_nh, COLORS.fog400, `Mohan ${item.data.l0_mohan_nh.toFixed(3)} nH`],
     ]) {
       ctx.save();
       ctx.strokeStyle = col;
@@ -1671,7 +1845,7 @@ function drawLedgerChart(canvas, item) {
     ctx.fillText(`Q=${qMax.toFixed(0)}`, pad.l + pw + 4, pad.t + 8);
     ctx.fillStyle = COLORS.fog400;
     ctx.textAlign = "center";
-    ctx.fillText(`Frequency 0.1–${fMax} GHz (SRF = ${item.data.srf_ghz} GHz) · — L(f)  -- Q(f)`, pad.l + pw * 0.5, h - 6);
+    ctx.fillText(`Frequency 0.1–${fMax} GHz (SRF = ${item.data.srf_ghz} GHz) · ── L(f)  -- Q(f)`, pad.l + pw * 0.5, h - 6);
     return;
   }
 
@@ -1700,14 +1874,14 @@ function drawLedgerChart(canvas, item) {
       ctx.arc(toX(p.ka), toY(p.q_ext_fine), 4.0, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.strokeStyle = "#64748b";
+      ctx.strokeStyle = COLORS.fog400;
       ctx.lineWidth = 1.2;
       ctx.strokeRect(toX(p.ka) - 3, toY(p.q_ext_coarse) - 3, 6, 6);
     });
 
     ctx.fillStyle = COLORS.fog200;
     ctx.textAlign = "left";
-    ctx.fillText("— Analytic Mie Q_ext(ka)   ● Fine 5.9k-node FEM   □ Coarse 774-node", pad.l, 15);
+    ctx.fillText("── Analytic Mie Q_ext(ka)   ● Fine 5.9k-node FEM   □ Coarse 774-node", pad.l, 15);
     ctx.fillStyle = COLORS.fog400;
     ctx.textAlign = "center";
     drv.forEach((p) => ctx.fillText(`ka=${p.ka.toFixed(1)} (${p.rel_err_fine_pct}%)`, toX(p.ka), h - 7));
@@ -1722,7 +1896,7 @@ function drawLedgerChart(canvas, item) {
     const toX = (deg) => pad.l + (deg / 180.0) * pw;
     const toY = (t) => pad.t + ((21.0 - t) / 42.0) * ph;
 
-    ctx.strokeStyle = "#1e2634";
+    ctx.strokeStyle = COLORS.night700;
     ctx.beginPath();
     ctx.moveTo(pad.l, toY(0));
     ctx.lineTo(pad.l + pw, toY(0));
@@ -1750,7 +1924,7 @@ function drawLedgerChart(canvas, item) {
 
     ctx.fillStyle = COLORS.fog200;
     ctx.textAlign = "left";
-    ctx.fillText("— Exact Analytic Interaction Torque   ● FEM Arkkio (0.713% L2)", pad.l, 15);
+    ctx.fillText("── Exact Analytic Interaction Torque   ● FEM Arkkio (0.713% L2)", pad.l, 15);
     ctx.fillStyle = COLORS.fog400;
     ctx.textAlign = "right";
     ctx.fillText("+18.7", pad.l - 5, toY(18.66) + 3);
@@ -1792,16 +1966,16 @@ function bindEvents() {
     btn.addEventListener("click", () => setMode(btn.dataset.mode));
   });
 
-  // Capstone A / B switcher
+  // Capstone A / B switcher (Tab 02)
   document.getElementById("cap-btn-patch").addEventListener("click", () => {
     stopAllTimers();
     state.capstone = "patch";
-    renderMode01();
+    renderRaceMode();
   });
   document.getElementById("cap-btn-motor").addEventListener("click", () => {
     stopAllTimers();
     state.capstone = "motor";
-    renderMode01();
+    renderRaceMode();
   });
 
   // Capstone A controls
@@ -1937,7 +2111,24 @@ function bindEvents() {
     }, 120);
   });
 
-  // Mode 02 controls
+  // Tab 01 right-column sub-tabs
+  document.querySelectorAll("[data-tline-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tab = btn.dataset.tlineTab;
+      state.tlineSubTab = tab;
+      document.querySelectorAll("[data-tline-tab]").forEach((b) => {
+        const act = b === btn;
+        b.classList.toggle("active", act);
+        b.setAttribute("aria-selected", act ? "true" : "false");
+      });
+      ["sliders", "jacobian", "cli"].forEach((k) => {
+        const panel = document.getElementById(`tline-panel-${k}`);
+        if (panel) panel.classList.toggle("active", k === tab);
+      });
+    });
+  });
+
+  // Tab 01 controls
   document.getElementById("tline-topo-ms").addEventListener("click", () => {
     state.tlineTopo = "microstrip";
     document.getElementById("tline-topo-ms").classList.add("active");
@@ -2083,7 +2274,7 @@ function bindEvents() {
     if (ev.key === "1") setMode("mode-01");
     else if (ev.key === "2") setMode("mode-02");
     else if (ev.key === "3") setMode("mode-03");
-    else if (state.activeMode === "mode-01" && state.capstone === "patch") {
+    else if (state.activeMode === "mode-02" && state.capstone === "patch") {
       if (ev.key === "ArrowLeft") {
         ev.preventDefault();
         document.getElementById("patch-step-prev").click();
@@ -2095,24 +2286,24 @@ function bindEvents() {
   });
 
   window.addEventListener("resize", () => {
-    if (state.activeMode === "mode-01") renderMode01();
-    else if (state.activeMode === "mode-02") updateTLine(false);
+    if (state.activeMode === "mode-01") updateTLine(false);
+    else if (state.activeMode === "mode-02") renderRaceMode();
     else if (state.activeMode === "mode-03") renderMode03();
   });
 }
 
 function applyUrlHash() {
   const h = (window.location.hash || "").toLowerCase();
-  if (h === "#synth" || h === "#mode-02") {
-    setMode("mode-02");
+  if (h === "#synth" || h === "#mode-01") {
+    setMode("mode-01");
   } else if (h === "#ledger" || h === "#palace" || h === "#mode-03") {
     setMode("mode-03");
   } else if (h === "#motor") {
     state.capstone = "motor";
-    setMode("mode-01");
-  } else if (h === "#race" || h === "#mode-01") {
+    setMode("mode-02");
+  } else if (h === "#race" || h === "#mode-02") {
     state.capstone = "patch";
-    setMode("mode-01");
+    setMode("mode-02");
   }
 }
 
@@ -2126,7 +2317,7 @@ async function init() {
   if (window.location.hash) {
     applyUrlHash();
   } else {
-    renderMode01();
+    updateTLine(true);
   }
 }
 

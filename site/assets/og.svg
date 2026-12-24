@@ -29,8 +29,8 @@
 
   <!-- Top Instrument Header -->
   <text x="68" y="84" fill="#ffa028" font-family="ui-sans-serif, -apple-system, Helvetica, Arial, sans-serif" font-size="22" font-weight="800" letter-spacing="5" filter="url(#glow-orange)">2AM LOGIC</text>
-  <text x="262" y="84" fill="#232a36" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22">//</text>
-  <text x="302" y="84" fill="#3ee0e8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22" font-weight="700" filter="url(#glow-cyan)">geode-fem</text>
+  <text x="262" y="84" fill="#8d97a5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22">//</text>
+  <text x="302" y="84" fill="#ffffff" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22" font-weight="700">geode-fem</text>
   <rect x="944" y="58" width="188" height="34" rx="17" fill="#161b24" stroke="#cc7d1a" stroke-width="1"/>
   <text x="1038" y="80" text-anchor="middle" fill="#ffa028" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" letter-spacing="1.5">RUST · H(CURL) FEM</text>
 

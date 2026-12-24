@@ -344,7 +344,7 @@ def extract_conformal_patch() -> dict:
         "fd_checks": fd_checks,
         "geometry": {
             "design_a": {
-                "label": "Design A — Cold-Start L1 Adjoint Optimum (δ = 0 MHz)",
+                "label": "Design A: Cold-Start L1 Adjoint Optimum (δ = 0 MHz)",
                 "outline_initial": outline_init_a,
                 "outline_final": outline_final_a,
                 "design_vector": [round(float(v), 5) for v in geo_a["design_vector"]],
@@ -356,7 +356,7 @@ def extract_conformal_patch() -> dict:
                 "inset_final": round(float(geo_a["inset_moved_mm"]), 4),
             },
             "design_c": {
-                "label": "Design C — Space-Mapped & AWS Palace p=3 Verified (δ = 57 MHz)",
+                "label": "Design C: Space-Mapped & AWS Palace p=3 Verified (δ = 57 MHz)",
                 "outline_initial": outline_init_c,
                 "outline_final": outline_final_c,
                 "design_vector": [round(float(v), 5) for v in geo_c["design_vector"]],
@@ -862,8 +862,8 @@ def build_og_card(out_png: Path) -> None:
 
   <!-- Top Instrument Header -->
   <text x="68" y="84" fill="#ffa028" font-family="ui-sans-serif, -apple-system, Helvetica, Arial, sans-serif" font-size="22" font-weight="800" letter-spacing="5" filter="url(#glow-orange)">2AM LOGIC</text>
-  <text x="262" y="84" fill="#232a36" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22">//</text>
-  <text x="302" y="84" fill="#3ee0e8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22" font-weight="700" filter="url(#glow-cyan)">geode-fem</text>
+  <text x="262" y="84" fill="#8d97a5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22">//</text>
+  <text x="302" y="84" fill="#ffffff" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22" font-weight="700">geode-fem</text>
   <rect x="944" y="58" width="188" height="34" rx="17" fill="#161b24" stroke="#cc7d1a" stroke-width="1"/>
   <text x="1038" y="80" text-anchor="middle" fill="#ffa028" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" letter-spacing="1.5">RUST · H(CURL) FEM</text>
 
@@ -939,11 +939,11 @@ def build_og_card(out_png: Path) -> None:
     rsvg = shutil.which("rsvg-convert")
     magick = shutil.which("magick")
     if rsvg:
-        subprocess.run([rsvg, "-w", "1200", "-h", "630", str(svg_path), "-o", str(out_png)], check=True)
-        rendered = True
+        res = subprocess.run([rsvg, "-w", "1200", "-h", "630", str(svg_path), "-o", str(out_png)], capture_output=True)
+        rendered = res.returncode == 0 and out_png.exists()
     elif magick:
-        subprocess.run([magick, "-background", "#0b0e13", str(svg_path), str(out_png)], check=True)
-        rendered = True
+        res = subprocess.run([magick, "-background", "#0b0e13", str(svg_path), str(out_png)], capture_output=True)
+        rendered = res.returncode == 0 and out_png.exists()
 
     if rendered:
         shutil.copy2(out_png, ASSETS_DIR / "og.png")
@@ -972,7 +972,13 @@ def main() -> None:
     wb_path.write_bytes(wb_bytes)
     wb_hash = sha256_bytes(wb_bytes)[:12]
 
-    # Copy static assets
+    # Copy static brand assets into site/public/assets/ (and root /2am.webp)
+    out_assets = OUT_DIR / "assets"
+    out_assets.mkdir(parents=True, exist_ok=True)
+    for brand_file in ("2am.webp", "owl-hero.webp", "owl-hero-blink.webp"):
+        src_brand = ASSETS_DIR / brand_file
+        if src_brand.exists():
+            shutil.copy2(src_brand, out_assets / brand_file)
     if (ASSETS_DIR / "2am.webp").exists():
         shutil.copy2(ASSETS_DIR / "2am.webp", OUT_DIR / "2am.webp")
     build_og_card(OUT_DIR / "og.png")
