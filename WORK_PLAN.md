@@ -4,7 +4,7 @@ Backlog snapshot generated from the current GitHub label state by the Loom Guide
 Everything between the markers below is regenerated; do not edit it by hand.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-23T16:36:49Z (snapshot; compare against live labels)_
+_Generated: 2026-12-24T12:01:11Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -15,7 +15,7 @@ _None._
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-- **#1626**: Bring CHANGELOG [Unreleased] up to date with features merged since v0.9.0
+_None._
 
 ## Important
 
@@ -35,7 +35,7 @@ _None._
 
 `loom:issue` issues an open linked PR already holds — native admission would refuse them (`OPEN_PR`); listed with the PR and its stage, not counted above.
 
-- **#1626**: Bring CHANGELOG [Unreleased] up to date with features merged since v0.9.0 — open PR #1648 (held)
+_None._
 
 ## In Progress
 
@@ -49,13 +49,12 @@ Issues currently being built (`loom:building`).
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#1313**: fix: cap hex dump in mshio parse error Display *(held)*
-- **#1648**: docs: cover every feature merged since v0.9.0 in CHANGELOG [Unreleased] *(held)*
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#2000**: build(deps): bump jsonschema from 0.63.2 to 0.64.1
+_None._
 
 ## Proposed
 
@@ -69,7 +68,6 @@ Issues carrying `loom:curated`.
 - **#1299**: mshio: error Display dumps unbounded hex of remaining input *(curated)*
 - **#1428**: Meep R2.5/R5 Spot runs on the optimized E4 geometry with harness v3 (split from #1427) *(curated)* *(held)*
 - **#1581**: [#1537 P4c-4] Design A: p=2 re-centre and Palace Floquet cross-check *(curated)*
-- **#1626**: Bring CHANGELOG [Unreleased] up to date with features merged since v0.9.0 *(curated)*
 - **#2006**: Design A driver: MMA loop at p=2 from a recorded design, with a per-iteration checkpoint *(curated)*
 
 ## Proposed (Architect / Hermit)
@@ -89,14 +87,14 @@ _None._
 | Bucket | Count |
 |------|-------|
 | Operator merge-risk holds | 0 |
-| Very important | 1 |
+| Very important | 0 |
 | Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 2 |
 | Held, no other bucket | 8 |
-| PRs awaiting review | 2 |
-| Approved PRs awaiting merge | 1 |
-| Curated | 10 |
+| PRs awaiting review | 1 |
+| Approved PRs awaiting merge | 0 |
+| Curated | 9 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 5 |
 <!-- guide:plan-body:end -->

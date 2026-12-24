@@ -9,8 +9,14 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 - [2026-10](work_log/WORK_LOG_2026-10.md)
 
+### 2026-12-24
+
+- **PR #1648**: docs: cover every feature merged since v0.9.0 in CHANGELOG [Unreleased]
+- **Issue #1626** (closed): Bring CHANGELOG [Unreleased] up to date with features merged since v0.9.0
+
 ### 2026-12-23
 
+- **PR #2000**: build(deps): bump jsonschema from 0.63.2 to 0.64.1
 - **Issue #1929** (closed): capability: Palace at the vendored pin on a fleet host, blocks the #1581 cross-check
 - **Issue #926** (closed): CUDA f32 matmul runs as TF32 on Ampere+: matrix-free driven COCG stagnates on A100 (audit remaining f32 matmul sites)
 - **Issue #1063** (closed): Transmon paper v8: operator decisions (title, anchor meaning, validation claim) + v7 review carry-overs
