@@ -31,7 +31,7 @@ function setupHiDPICanvas(canvas) {
   let cssH = Math.round(cssW * (attrH / attrW));
   if (cssW < 460) {
     if (canvas.id === "canvas-tline-field") cssH = 190;
-    else if (canvas.id === "canvas-tline-conv") cssH = 228;
+    else if (canvas.id === "canvas-tline-conv") cssH = 238;
     canvas.style.height = `${cssH}px`;
   } else if (canvas.style.height) {
     canvas.style.height = "";
@@ -389,10 +389,16 @@ function drawPatchShapeCanvas(cp, active) {
   ctx.textAlign = "left";
   ctx.fillText("FR-4 R=100mm (sagitta 1.8mm)", 10, 16);
   ctx.fillStyle = COLORS.orange;
-  ctx.fillText(`probe inset ${insetCur.toFixed(2)}mm · w_p ${probeW.toFixed(2)}mm`, 10, h - 10);
+  ctx.fillText(
+    w < 380
+      ? `inset ${insetCur.toFixed(2)}mm · w_p ${probeW.toFixed(2)}mm`
+      : `probe inset ${insetCur.toFixed(2)}mm · w_p ${probeW.toFixed(2)}mm`,
+    10,
+    h - 10
+  );
   ctx.fillStyle = COLORS.cyan;
   ctx.textAlign = "right";
-  ctx.fillText("s (arc mm) × y (axis mm)", w - 10, h - 10);
+  ctx.fillText(w < 380 ? "s × y (mm)" : "s (arc mm) × y (axis mm)", w - 10, h - 10);
 }
 
 function drawPatchS11Canvas(cp, active) {
@@ -578,16 +584,22 @@ function drawPatchRaceCanvas(cp, solve) {
   ctx.restore();
 
   ctx.font = "9.5px ui-monospace, SFMono-Regular, Menlo, monospace";
-  ctx.fillStyle = COLORS.fog400;
   ctx.textAlign = "right";
-  for (const db of [-2, -6, -9.5, -10]) {
-    ctx.fillStyle = db === -9.5 ? COLORS.orange : COLORS.fog400;
+  const targetDb = -9.5;
+  const yTarget = toY(targetDb);
+  for (const db of [-2, -6, -10]) {
+    if (Math.abs(toY(db) - yTarget) < 11) continue;
+    ctx.fillStyle = COLORS.fog400;
     ctx.fillText(`${db}`.replace("-", "−"), pad.l - 4, toY(db) + 3);
   }
+  ctx.fillStyle = COLORS.orange;
+  ctx.fillText(`${targetDb}`.replace("-", "−"), pad.l - 4, yTarget + 3);
 
   ctx.textAlign = "center";
   const xTicks = maxX <= 400 ? [0, 35, 100, 200, 300, 385] : [0, 35, 385, 750, 1100, 1365];
+  const x35 = toX(35);
   for (const xt of xTicks) {
+    if (xt !== 35 && Math.abs(toX(xt) - x35) < 18) continue;
     ctx.fillStyle = xt === 35 ? COLORS.orange : xt === 385 ? COLORS.cyan : COLORS.fog400;
     ctx.fillText(String(xt), toX(xt), pad.t + ph + 14);
   }
@@ -651,14 +663,16 @@ function drawPatchRaceCanvas(cp, solve) {
   ctx.lineTo(curX, pad.t + ph);
   ctx.stroke();
 
-  // Legend with crisp night-950 backing plate in open lower-middle region
-  const lx = pad.l + 48;
-  const ly = pad.t + ph - 52;
-  ctx.fillStyle = "rgba(11, 14, 19, 0.88)";
+  // Legend with crisp night-950 backing plate in open upper-right region (y ~ -2.4..-5.2 dB)
+  const legendW = 166;
+  const legendH = 42;
+  const lx = Math.max(pad.l + 6, pad.l + pw - legendW - 4);
+  const ly = Math.round(toY(-2.4));
+  ctx.fillStyle = "rgba(11, 14, 19, 0.94)";
   ctx.strokeStyle = COLORS.night700;
   ctx.lineWidth = 1;
-  ctx.fillRect(lx, ly, 166, 42);
-  ctx.strokeRect(lx, ly, 166, 42);
+  ctx.fillRect(lx, ly, legendW, legendH);
+  ctx.strokeRect(lx, ly, legendW, legendH);
 
   ctx.textAlign = "left";
   ctx.fillStyle = COLORS.orange;
@@ -1133,8 +1147,8 @@ function drawTLineResponseAndConvergence(res) {
 
   // --- SUBPLOT 1: 25 mm Coupled Line Return Loss |S_dd11(f)| & |S_cc11(f)| (1..40 GHz) ---
   const padL = stacked
-    ? { l: 34, r: 12, t: 18, b: 20 }
-    : { l: 38, r: 12, t: 20, b: 24 };
+    ? { l: 34, r: 12, t: 24, b: 20 }
+    : { l: 38, r: 12, t: 25, b: 24 };
   const pw1 = mid - padL.l - padL.r;
   const ph1 = splitY - padL.t - padL.b;
   const fMin = 1.0, fMax = 40.0;
@@ -1196,11 +1210,16 @@ function drawTLineResponseAndConvergence(res) {
   plotS11(res.zComm, state.tlineTarget.zComm, res.epsEffEven, COLORS.cyan, true);
   plotS11(res.zDiff, state.tlineTarget.zDiff, res.epsEffOdd, COLORS.orange, false);
 
+  const leg1A = "── |S_dd11|";
+  const leg1B = "-- |S_cc11| (L=25mm)";
+  const leg1W = Math.ceil(78 + ctx.measureText(leg1B).width + 6);
+  ctx.fillStyle = COLORS.night950;
+  ctx.fillRect(padL.l, 2, Math.min(pw1, leg1W), 16);
   ctx.textAlign = "left";
   ctx.fillStyle = COLORS.orange;
-  ctx.fillText("── |S_dd11|", padL.l + 2, 12);
+  ctx.fillText(leg1A, padL.l + 2, 13);
   ctx.fillStyle = COLORS.cyan;
-  ctx.fillText("-- |S_cc11| (L=25mm)", padL.l + 78, 12);
+  ctx.fillText(leg1B, padL.l + 78, 13);
 
   // Divider (horizontal when stacked, vertical on desktop)
   ctx.strokeStyle = COLORS.night700;
@@ -1228,8 +1247,8 @@ function drawTLineResponseAndConvergence(res) {
 
   const topOff = stacked ? splitY : 0;
   const padR = stacked
-    ? { l: 38, r: 12, t: topOff + 19, b: 19 }
-    : { l: mid + 40, r: 14, t: 20, b: 24 };
+    ? { l: 38, r: 12, t: topOff + 25, b: 19 }
+    : { l: mid + 40, r: 14, t: 25, b: 24 };
   const pw2 = w - padR.l - padR.r;
   const ph2 = h - padR.t - padR.b;
   const maxStep = Math.max(5, traj.length - 1);
@@ -1292,13 +1311,15 @@ function drawTLineResponseAndConvergence(res) {
     ctx.fill();
   });
 
+  const leg2Txt = isLiveRun
+    ? "── L-BFGS-B ‖ΔZ‖ (converged)"
+    : "-- Projected L-BFGS-B ‖ΔZ‖ (● cur)";
+  const leg2W = Math.ceil(ctx.measureText(leg2Txt).width + 8);
+  ctx.fillStyle = COLORS.night950;
+  ctx.fillRect(padR.l, topOff + 3, Math.min(pw2, leg2W), 16);
   ctx.textAlign = "left";
   ctx.fillStyle = isLiveRun ? COLORS.orange : COLORS.fog200;
-  ctx.fillText(
-    isLiveRun ? "── L-BFGS-B ‖ΔZ‖ (converged)" : "-- Projected L-BFGS-B ‖ΔZ‖ (● cur)",
-    padR.l + 2,
-    topOff + 13
-  );
+  ctx.fillText(leg2Txt, padR.l + 2, topOff + 14);
 }
 
 function renderTLineJacobianTable(fdCheck) {
@@ -1500,12 +1521,21 @@ function drawTLineFieldCanvas(res) {
   ctx.stroke();
   ctx.restore();
 
-  // Dimension labels
+  // Dimension labels (subtle night-950 pill in upper-left corner so field contours never slice text)
   ctx.font = "10.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+  const subLabel = `ε_r = ${p.eps_r.toFixed(2)} · h = ${p.h.toFixed(0)} µm`;
+  const subW = Math.ceil(ctx.measureText(subLabel).width) + 12;
+  const subH = 18;
+  const subBoxX = xPx0 + 4;
+  const subBoxY = cw < 460 ? pad.t + 18 : pad.t + 2;
+  ctx.fillStyle = "rgba(11, 14, 19, 0.94)";
+  ctx.strokeStyle = COLORS.night700;
+  ctx.lineWidth = 1;
+  ctx.fillRect(subBoxX, subBoxY, subW, subH);
+  ctx.strokeRect(subBoxX, subBoxY, subW, subH);
   ctx.fillStyle = COLORS.fog200;
   ctx.textAlign = "left";
-  const subLblY = cw < 460 ? pad.t + 25 : toY(0.45 * p.h);
-  ctx.fillText(`ε_r = ${p.eps_r.toFixed(2)} · h = ${p.h.toFixed(0)} µm`, xPx0 + 8, subLblY);
+  ctx.fillText(subLabel, subBoxX + 6, subBoxY + 12.5);
   ctx.fillStyle = isOdd ? COLORS.orange : COLORS.cyan;
   ctx.textAlign = "center";
   ctx.fillText(
