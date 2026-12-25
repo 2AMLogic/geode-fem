@@ -11,6 +11,8 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ### 2026-12-25
 
+- **PR #2058**: refactor(validation): share sphere_mie harness bodies via tests/common/sphere_mie_ref.rs
+- **Issue #2051** (closed): Consolidate the sphere-Mie reference test bodies copied across four backends into tests/common (~600 LOC)
 - **PR #2052**: docs(geode-cli): correct the PEC-only conductor statements in the layout section
 - **Issue #1255** (closed): [#1251 P1b] Layout schema v2 for IC stacks — holes, 45°, via nets, finite-σ shells, SG13G2 stackup import
 
@@ -862,15 +864,4 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 - **Issue #900** (closed): CI: post-merge live check of main-batch.yml dispatch and skip paths (follow-up to #899)
 - **Issue #1224** (closed): Motor exp 2c: warm-started finite-difference SLSQP arm (method F_w) — strongest FD baseline
 - **Issue #1218** (closed): Motor exp 2b: finite-difference SLSQP ablation (method F) to isolate the adjoint-gradient benefit
-
-### 2026-10-25
-
-- **PR #1268**: Papers: corresponding author (antenna v13, transmon v24, motor v23)
-- **Issue #659** (closed): ops(paper): publish conformal-antenna-diffopt on Zenodo — v5 revision, human read-through, then Publish (draft deposit 21480892)
-- **Issue #593** (closed): ops(paper): publish transmon-benchmark on Zenodo — fix #763 claim, resolve TODO(operator) markers, coauthor sign-off, then Publish
-
-### 2026-10-24
-
-- **PR #1250**: fix(security): replace legacy ZIP backends and update Tokio
-- **Issue #1249** (closed): fix(security): integrate ZIP compatibility fixes and Tokio update
 
