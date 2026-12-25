@@ -57,6 +57,7 @@ on:
       - 'reference/fixtures/sphere_pec/jax_baseline.json'
       - 'reference/fixtures/sphere_pec/baseline.json'
       - 'reference/fixtures/sphere_pec/sphere.msh'
+      - 'reference/fixture_utils.py'
       - '.github/workflows/jax-sphere-pec.yml'
   pull_request:
     branches: [main]
@@ -72,6 +73,7 @@ on:
       - 'reference/fixtures/sphere_pec/jax_baseline.json'
       - 'reference/fixtures/sphere_pec/baseline.json'
       - 'reference/fixtures/sphere_pec/sphere.msh'
+      - 'reference/fixture_utils.py'
       - '.github/workflows/jax-sphere-pec.yml'
   workflow_dispatch:
 
