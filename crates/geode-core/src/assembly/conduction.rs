@@ -37,6 +37,18 @@
 //! keeps the Dirichlet pin. `G` then describes the network including the
 //! series resistors, with terminal `i` at the external side of `R`.
 //!
+//! # Conductivity derivatives
+//!
+//! For unit drives i and j the bilinear energy is
+//! `G_ij = Σ_t σ_t V_t ∇φ_i·∇φ_j + Σ_k g_k (δ_ik − u_ik)(δ_jk − u_jk)`,
+//! where u is the metal potential and g the fixed series conductance.
+//! Varying φ_i gives `Σ_t σ_t V_t ∇δφ_i·∇φ_j − Σ_k g_k δu_ik(δ_jk − u_jk)`.
+//! This vanishes by the weak equation for drive j, since the variation
+//! vanishes on pinned nodes and is constant on each resistor contact.
+//! Likewise for φ_j. Thus only the explicit σ dependence remains:
+//! `∂G_ij/∂σ_r = Σ_{t in r} V_t ∇φ_i·∇φ_j`. Weighting all derivatives
+//! by their conductivities recovers G minus the resistor energy.
+//!
 //! # Zero conductivity
 //!
 //! A node touched only by `σ = 0` tets carries no current and is dropped
@@ -115,6 +127,22 @@ pub struct ConductionSystem<M = TetMesh> {
     lu: faer::sparse::linalg::solvers::Lu<usize, f64>,
     n_dof: usize,
     opts: ConductionOptions,
+}
+
+/// Conductance and its derivatives from the same unit-voltage solves.
+#[derive(Debug, Clone)]
+pub struct ConductanceSensitivity {
+    /// Forward matrix.
+    pub matrix: ConductanceMatrix,
+    /// Operating point with only the first terminal excited.
+    pub first: ConductionSolution,
+    /// `dg_dsigma[region][i][j]` in mesh length units.
+    pub dg_dsigma: Vec<Vec<Vec<f64>>>,
+}
+
+struct RegionGradients<'a> {
+    labels: &'a [Option<usize>],
+    dg: Vec<Vec<Vec<f64>>>,
 }
 
 /// Terminal conductance matrix `G` (S): `I_i = Σ_j G_ij V_j`.
@@ -632,7 +660,7 @@ impl<M> ConductionSystem<M> {
     ///
     /// As [`solve`](Self::solve).
     pub fn conductance_matrix(&self, mesh: &M) -> Result<ConductanceMatrix, ElectrostaticError> {
-        Ok(self.compute_conductance_matrix(mesh, false)?.0)
+        Ok(self.compute_conductance_matrix(mesh, false, None)?.0)
     }
 
     /// Compute the matrix and the operating point with the first terminal at
@@ -645,17 +673,59 @@ impl<M> ConductionSystem<M> {
         &self,
         mesh: &M,
     ) -> Result<(ConductanceMatrix, ConductionSolution), ElectrostaticError> {
-        let (matrix, first) = self.compute_conductance_matrix(mesh, true)?;
+        let (matrix, first) = self.compute_conductance_matrix(mesh, true, None)?;
         Ok((
             matrix,
             first.expect("assembly requires at least one terminal"),
         ))
     }
 
+    /// Differentiate G with respect to a uniform conductivity increment
+    /// in each design region. Label each element with its region index
+    /// or `None` to hold it fixed (required for insulating elements).
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::conductance_matrix`], or for invalid design labels.
+    pub fn conductance_sensitivity(
+        &self,
+        mesh: &M,
+        regions: &[Option<usize>],
+        n_regions: usize,
+    ) -> Result<ConductanceSensitivity, ElectrostaticError> {
+        if regions.len() != self.sigma.len() {
+            return Err(shape("expected one region label per element".into()));
+        }
+        for (t, &region) in regions.iter().enumerate() {
+            if let Some(r) = region {
+                if r >= n_regions {
+                    return Err(shape(format!(
+                        "element {t}: region {r} outside 0..{n_regions}"
+                    )));
+                }
+                if self.sigma[t] == 0.0 {
+                    return Err(shape(format!("region {r} contains insulating element {t}")));
+                }
+            }
+        }
+        let n = self.n_terminals();
+        let mut gradients = RegionGradients {
+            labels: regions,
+            dg: vec![vec![vec![0.0; n]; n]; n_regions],
+        };
+        let (matrix, first) = self.compute_conductance_matrix(mesh, true, Some(&mut gradients))?;
+        Ok(ConductanceSensitivity {
+            matrix,
+            first: first.expect("assembly requires at least one terminal"),
+            dg_dsigma: gradients.dg,
+        })
+    }
+
     fn compute_conductance_matrix(
         &self,
         mesh: &M,
         include_first_solution: bool,
+        mut sensitivity: Option<&mut RegionGradients<'_>>,
     ) -> Result<(ConductanceMatrix, Option<ConductionSolution>), ElectrostaticError> {
         if (self.dimensions)(mesh) != (self.n_nodes, self.volumes.len()) {
             return Err(shape("mesh differs from the assembled system".into()));
@@ -699,11 +769,22 @@ impl<M> ConductionSystem<M> {
                 let mut s = 0.0;
                 for (t, w) in wv.iter().enumerate() {
                     let (a, b) = (fields[i][t], fields[j][t]);
-                    s += w * (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]);
+                    let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+                    s += w * dot;
+                    if let Some(gradients) = &mut sensitivity
+                        && let Some(r) = gradients.labels[t]
+                    {
+                        gradients.dg[r][i][j] += self.volumes[t] * dot;
+                    }
                 }
                 for (k, gk) in self.g_hat.iter().enumerate() {
                     if let Some(gk) = gk {
                         s += gk * self.sigma_max * dv[i][k] * dv[j][k];
+                    }
+                }
+                if let Some(gradients) = &mut sensitivity {
+                    for d in &mut gradients.dg {
+                        d[j][i] = d[i][j];
                     }
                 }
                 g[i][j] = s;

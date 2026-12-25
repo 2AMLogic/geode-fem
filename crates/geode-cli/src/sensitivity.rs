@@ -2,7 +2,7 @@
 //! Phase 5): the spec's optional `sensitivity` section
 //! ([`crate::spec::SensitivitySpec`], resolved to
 //! [`crate::problem::SensitivityTarget`]) adds a `sensitivities` block
-//! ([`SensitivityReport`]) to the capacitance, inductance, eigen and driven
+//! ([`SensitivityReport`]) to the capacitance, conduction, inductance, eigen and driven
 //! reports.
 //!
 //! No new adjoint math lives here: each analysis wires the library's
@@ -62,6 +62,9 @@ use std::time::Instant;
 use burn::tensor::backend::BackendTypes;
 use faer::c64;
 use geode_core::adjoint::{capacitance_adjoint_gradient_p2, inductance_adjoint_sensitivity};
+use geode_core::assembly::conduction::{
+    ConductionOptions, ConductionTerminal, assemble_conduction,
+};
 use geode_core::assembly::electrostatic::{Electrode, assemble_electrostatic_p2};
 use geode_core::assembly::magnetostatic3d::{
     CurrentTerminal, assemble_magnetostatic3d, extract_inductance,
@@ -106,6 +109,8 @@ pub fn rel_error(a: f64, b: f64, floor: f64) -> f64 {
 /// The gradient of every observable component w.r.t. every parameter,
 /// before the optional FD check.
 struct Gradients {
+    /// Additional FD denominator floor, in gradient units, for roundoff at zero signal.
+    absolute_floor: f64,
     /// Per component: its index and its value (observable unit).
     components: Vec<(Vec<usize>, f64)>,
     /// `grad[parameter][component]`.
@@ -223,7 +228,7 @@ fn finish(
                     let fd = (plus[c] - minus[c]) / (p_plus - p_minus);
                     let e = &mut entries[k * n_comp + c];
                     let floor = FD_SCALE_FLOOR * (e.value / prm.value).abs();
-                    let rel = rel_error(e.gradient, fd, floor);
+                    let rel = rel_error(e.gradient, fd, floor.max(g.absolute_floor));
                     // A NaN disagreement ranks as the worst possible.
                     let key = if rel.is_nan() { f64::INFINITY } else { rel };
                     if worst.is_none() || key > max_rel {
@@ -271,7 +276,7 @@ fn finish(
                 axis: None,
                 pinned: Vec::new(),
                 moved_groups: None,
-                unit: None,
+                unit: (p.kind == SensitivityParameterKind::Sigma).then_some("S/m"),
             })
             .collect(),
         entries,
@@ -281,6 +286,92 @@ fn finish(
         forward_parity: None,
         warnings: Vec::new(),
     })
+}
+
+/// Report the forward energy contractions in SI. Both observables share
+/// the same perturbed matrix solves, including the original scaled r_ext.
+pub fn conduction(
+    p: &Problem,
+    sens: &SensitivityTarget,
+    terminals: &[ConductionTerminal],
+    g: &[Vec<f64>],
+    resistance: Option<f64>,
+    dg: &[Vec<Vec<f64>>],
+) -> Result<(SensitivityReport, Option<SensitivityReport>), CliError> {
+    let t0 = Instant::now();
+    let mesh = &p.tagged.mesh;
+    let scale = p.length_unit_m();
+    let sigma = &p
+        .conduction
+        .as_ref()
+        .expect("resolved conduction")
+        .sigma_s_m;
+    let n = terminals.len();
+    // An isolated contact's constant potential can leave O(eps²) energy.
+    // Keep the FD denominator at least one ulp of a mesh-scale length
+    // (the units of dG/dσ), even when every G entry is numerical noise.
+    let span = mesh
+        .nodes
+        .iter()
+        .flat_map(|x| (0..3).map(|d| (x[d] - mesh.nodes[0][d]).abs()))
+        .fold(0.0, f64::max);
+    let gradients = Gradients {
+        absolute_floor: f64::EPSILON * span * scale,
+        components: (0..n * n)
+            .map(|c| (vec![c / n, c % n], g[c / n][c % n]))
+            .collect(),
+        grad: dg
+            .iter()
+            .map(|d| d.iter().flatten().map(|x| x * scale).collect())
+            .collect(),
+    };
+    let mut perturbed_r = std::collections::HashMap::new();
+    let forward = |k: usize, value: f64| -> Result<Vec<f64>, CliError> {
+        let shifted =
+            with_region_value(sigma, &sens.region_of_tet, sens.parameters[k].region, value);
+        let matrix = assemble_conduction(mesh, &shifted, terminals, ConductionOptions::default())?
+            .conductance_matrix(mesh)?;
+        let values: Vec<_> = matrix.g.iter().flatten().map(|x| x * scale).collect();
+        if resistance.is_some() {
+            perturbed_r.insert((k, value.to_bits()), values[0].recip());
+        }
+        Ok(values)
+    };
+    let conductance = finish(
+        sens,
+        "g_siemens",
+        "S",
+        "self_adjoint_energy",
+        gradients,
+        |ij| format!("G[{}][{}]", terminals[ij[0]].name, terminals[ij[1]].name),
+        forward,
+        t0,
+    )?;
+    let Some(r) = resistance else {
+        return Ok((conductance, None));
+    };
+    let gradients = Gradients {
+        absolute_floor: 0.0,
+        components: vec![(vec![], r)],
+        grad: dg
+            .iter()
+            .map(|d| vec![-(d[0][0] * scale * r) * r])
+            .collect(),
+    };
+    let mut report = finish(
+        sens,
+        "resistance_ohm",
+        "ohm",
+        "self_adjoint_energy",
+        gradients,
+        |_| "resistance_ohm".into(),
+        |k, value| Ok(vec![perturbed_r[&(k, value.to_bits())]]),
+        Instant::now(),
+    )?;
+    if let Some(fd) = &mut report.fd_check {
+        fd.n_forward_solves = 0; // counted in the conductance check
+    }
+    Ok((conductance, Some(report)))
 }
 
 /// `∂C/∂ε_r` of the two-terminal (one terminal + ground) P2 capacitance.
@@ -308,6 +399,7 @@ pub fn capacitance(
         sens.n_regions,
     )?;
     let g = Gradients {
+        absolute_floor: 0.0,
         components: vec![(Vec::new(), res.capacitance * scale)],
         grad: sens
             .parameters
@@ -384,7 +476,11 @@ pub fn inductance(
                 .collect()
         })
         .collect();
-    let g = Gradients { components, grad };
+    let g = Gradients {
+        absolute_floor: 0.0,
+        components,
+        grad,
+    };
     // FD: the shipped forward (assemble_magnetostatic3d → extract_inductance).
     let forward = |k: usize, value: f64| -> Result<Vec<f64>, CliError> {
         let prm = &sens.parameters[k];
@@ -455,7 +551,11 @@ pub fn eigen(
         .iter()
         .map(|prm| dfreq.iter().map(|d| d[prm.region]).collect())
         .collect();
-    let g = Gradients { components, grad };
+    let g = Gradients {
+        absolute_floor: 0.0,
+        components,
+        grad,
+    };
     let base: Vec<f64> = sens.modes.iter().map(|&m| lambdas[m]).collect();
     // FD: re-solve the pencil and follow each mode to the nearest
     // perturbed eigenvalue.
@@ -573,6 +673,7 @@ pub fn eigen_lossy(
         q_base.push(q0.is_finite().then_some(q0));
     }
     let g = Gradients {
+        absolute_floor: 0.0,
         components,
         grad: dfreq,
     };
@@ -740,6 +841,7 @@ pub fn driven(
         Ok((res.objective, res.grad_eps_prime))
     })?;
     let g = Gradients {
+        absolute_floor: 0.0,
         components: per_freq
             .iter()
             .enumerate()
@@ -807,6 +909,60 @@ pub fn driven(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conduction_fd_detects_omitted_region() {
+        let spec = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "mesh": {"path": "../geode-core/tests/fixtures/coax_capacitance_smoke.msh", "length_unit_m": 1e-3},
+            "conduction": {"terminals":["inner","outer"]},
+            "materials": [
+                {"physical_group":"dielectric_inner","conductivity_s_m":2.0},
+                {"physical_group":"dielectric_outer","conductivity_s_m":1.0}
+            ],
+            "sensitivity": {"parameters":[{"kind":"sigma","physical_group":"dielectric_inner"}],"fd_check":{}}
+        })).unwrap();
+        let p = crate::problem::load_parsed(
+            spec,
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+            None,
+        )
+        .unwrap();
+        let target = p.conduction.as_ref().unwrap();
+        let terminals: Vec<_> = target
+            .terminals
+            .iter()
+            .map(|t| ConductionTerminal {
+                name: t.surface.name.clone(),
+                nodes: t.nodes.clone(),
+                r_ext: None,
+            })
+            .collect();
+        let mesh = &p.tagged.mesh;
+        let sys = assemble_conduction(
+            mesh,
+            &target.sigma_s_m,
+            &terminals,
+            ConductionOptions::default(),
+        )
+        .unwrap();
+        // Omit the design region from the contraction, but leave the
+        // resolved spec intact for the independent forward perturbations.
+        let wrong = sys
+            .conductance_sensitivity(mesh, &vec![None; mesh.n_tets()], 1)
+            .unwrap();
+        let g = crate::error::scaled_matrix(&wrong.matrix.g, p.length_unit_m(), "G").unwrap();
+        let error = conduction(
+            &p,
+            p.sensitivity.as_ref().unwrap(),
+            &terminals,
+            &g,
+            None,
+            &wrong.dg_dsigma,
+        )
+        .unwrap_err();
+        assert!(matches!(error, CliError::FdCheckFailed { .. }), "{error}");
+    }
 
     #[test]
     fn rel_error_is_symmetric_and_zero_safe() {

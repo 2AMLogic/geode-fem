@@ -1187,6 +1187,13 @@ pub struct ConductionReport {
     /// Two-terminal resistance in ohms, including external series resistors, when finite.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resistance_ohm: Option<f64>,
+    /// Conductance derivatives in S per (S/m), indexed by terminal pair.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sensitivities: Option<SensitivityReport>,
+    /// Two-terminal resistance derivatives in Ω per (S/m), present only
+    /// when sensitivities are requested and resistance is finite.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resistance_sensitivities: Option<SensitivityReport>,
     /// `max |G_ij − G_ji| / max(|G_ij|, |G_ji|)` over off-diagonal pairs.
     pub max_rel_asymmetry: f64,
     /// `max_i |Σ_j G_ij| / G_ii`.
@@ -2517,17 +2524,17 @@ pub struct SensitivityReport {
     /// The differentiated observable: `"c_farad_p2"` (two-terminal P2
     /// capacitance — distinct from, and about the P1 discretization
     /// error off, the report's own `c_farad`), `"l_henry"`
-    /// (inductance-matrix entries), `"frequency_hz"` (eigenmode
+    /// (inductance-matrix entries), `"g_siemens"`, `"resistance_ohm"`, `"frequency_hz"` (eigenmode
     /// resonant frequency; on a lossy / open pencil each entry also carries
     /// `∂Q/∂parameter`, `q_gradient`) or `"s11_mag_sq"` (driven: the squared
     /// reflection magnitude `|S11|²` of the single lumped port).
     pub observable: &'static str,
-    /// Unit of every entry's `value` and `gradient`: `"F"`, `"H"`, `"Hz"`
+    /// Unit of every entry's `value`: `"S"`, `"ohm"`, `"F"`, `"H"`, `"Hz"`
     /// or `"1"` (dimensionless `|S11|²`).
     pub observable_unit: &'static str,
     /// How the gradient was computed: `"adjoint_p2"` (capacitance: one
     /// forward + one adjoint solve on a shared factorization),
-    /// `"self_adjoint_energy"` (inductance: a local contraction of the
+    /// `"self_adjoint_energy"` (inductance and conduction: a local contraction of the
     /// forward solutions, no extra solve) or `"hellmann_feynman"` (eigen:
     /// `∂λ/∂ε_k = −λ·xᵀM_k x` on the converged simple eigenpair, chained
     /// through `f = c√λ / (2π L)`) or `"adjoint_port_loaded"` (driven:
@@ -2538,7 +2545,7 @@ pub struct SensitivityReport {
     /// indexes this list).
     pub parameters: Vec<SensitivityParameterSummary>,
     /// One entry per (parameter, observable component): capacitance one
-    /// per parameter, inductance `N × N` per parameter (row-major `i`,
+    /// per parameter, inductance and conductance `N × N` per parameter (row-major `i`,
     /// `j`), eigen one per `sensitivity.modes` entry per parameter, driven
     /// one per swept frequency per parameter.
     pub entries: Vec<SensitivityEntry>,
@@ -2614,11 +2621,11 @@ pub struct SensitivityParameterSummary {
     pub physical_group: String,
     /// `"eps_r"` (real relative permittivity), `"eps_r_imag"` (loss
     /// `ε″ = −Im ε_r`), `"tan_delta"`, `"nu_r"` (relative reluctivity
-    /// `1/μ_r`), `"mu_r"` (relative permeability), `"shape"`, or (issue
+    /// `1/μ_r`), `"sigma"` (S/m), `"mu_r"` (relative permeability), `"shape"`, or (issue
     /// #1330) a Leontovich wall parameter: `"wall_sigma"`,
     /// `"wall_rms_roughness"`, `"wall_ball_radius"`, `"wall_ball_density"`.
     pub kind: &'static str,
-    /// Parameter value at which the gradient was taken (dimensionless; a
+    /// Parameter value at which the gradient was taken (`sigma` in S/m; a
     /// shape parameter in metres: the stretch extent, or `0` for a
     /// translation; one component of an `eps_r_diag` group: `Re ε_aa`).
     pub value: f64,
@@ -2646,7 +2653,7 @@ pub struct SensitivityParameterSummary {
     pub moved_groups: Option<Vec<String>>,
     /// Unit of the parameter (`"1"` material, `"m"` shape, `"S/m"` / `"m"` /
     /// `"1/m^2"` wall); present on the
-    /// N-port path. Gradients are in observable unit per parameter unit.
+    /// N-port and conduction paths. Gradients are in observable unit per parameter unit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<&'static str>,
 }
@@ -2656,8 +2663,8 @@ pub struct SensitivityParameterSummary {
 pub struct SensitivityEntry {
     /// Index into the report's `parameters`.
     pub parameter: usize,
-    /// Observable component: `[]` for the scalar capacitance, `[i, j]`
-    /// (path indices) for `l_henry[i][j]`, `[mode]` (index into the
+    /// Observable component: `[]` for scalar capacitance or resistance, `[i, j]`
+    /// (path indices) for `l_henry[i][j]` or terminal indices for `g_siemens[i][j]`, `[mode]` (index into the
     /// report's `modes`) for `frequency_hz`, `[i]` (index into the
     /// report's `results`) for `s11_mag_sq`.
     pub index: Vec<usize>,
@@ -2682,6 +2689,8 @@ pub struct SensitivityEntry {
     /// at 1 % of the component's natural (log-derivative) scale so a
     /// structurally ~zero component is not judged against
     /// central-difference round-off (present only with `fd_check`).
+    /// For conductance the denominator is also at least machine epsilon
+    /// times the mesh span in metres, including on an open circuit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fd_rel_error: Option<f64>,
     /// Lossy / open eigen path (issue #1329): the mode's quality factor
@@ -2715,7 +2724,8 @@ pub struct FdCheckSummary {
     /// Largest `fd_rel_error` over the entries (`≤ tolerance`).
     pub max_rel_error: f64,
     /// Extra forward solves the check ran (`2` per parameter; on the
-    /// N-port path, `2` full forward sweeps per parameter).
+    /// N-port path, `2` full forward sweeps per parameter). Conduction
+    /// counts matrix evaluations here. Resistance reuses them at zero extra cost.
     pub n_forward_solves: usize,
 }
 

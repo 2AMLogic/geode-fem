@@ -577,6 +577,17 @@ fn conduction_and_eqs_reports_validate() {
     }));
     let v = run_and_validate(&["conduction", &write_spec(&dir, "conduction", &spec)]);
     assert_eq!(v["kind"], "conduction");
+    let mut spec = spec;
+    spec["sensitivity"] = json!({"parameters":[{"kind":"sigma","physical_group":"layer2"}]});
+    let v = run_and_validate(&[
+        "conduction",
+        &write_spec(&dir, "conduction-gradient", &spec),
+    ]);
+    assert_eq!(v["sensitivities"]["observable"], "g_siemens");
+    assert_eq!(
+        v["resistance_sensitivities"]["observable"],
+        "resistance_ohm"
+    );
 
     // The cookbook EQS spec with a short transient and an absolute mesh path.
     let mut spec = load_doc(&manifest_dir().join("examples/eqs/eqs_two_layer.json"));

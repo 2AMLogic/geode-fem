@@ -229,7 +229,7 @@ Driven example (the spiral-inductor golden input,
 | `materials[].physical_group` | string | name of a **dimension-3** physical group |
 | `materials[].eps_r` | `[re, im]`, `im ≤ 0` (eigen: `re > 0`; capacitance: `im = 0`, `re > 0`; inductance: omit or `[1, 0]`); default `[1, 0]` (vacuum, for every analysis: a `materials` entry may omit `eps_r`) | complex relative permittivity, `exp(+jωt)` convention: `ε_r = ε'(1 − j·tan δ)`. `im > 0` (gain) is rejected |
 | `materials[].mu_r` | float > 0, default `1` (additive in v1, issue #714) | real relative permeability. Honoured **only by `geode inductance`**; every other analysis rejects `mu_r ≠ 1` (for a permeable region in `driven` / `extract` / `eigen` give `mu_r_diag`, three equal components for an isotropic one) |
-| `materials[].conductivity_s_m` | float `≥ 0`, S/m; omit for a non-conducting region (additive, issue #1254); `driven` / `extract` only | **volumetric conductivity**: adds the conduction term `jωσM` to the driven operator (`exp(+jωt)`, so `Im ε_eff = −σ/ω`; natural units `σ·η₀·length_unit_m`, like `leontovich[].conductivity_s_m`). Absent or `0` leaves the spec byte-identical. A Drude region with `ω_p² = σγ/ε₀`, `γ → ∞` is the same medium. A geometric wave port whose face the material fills takes the same medium — `ε_t − jσ/ω` at each frequency (issue #2024) — and a port face whose tets differ in `σ` alone is inhomogeneous (hybrid path). `driven` `sensitivity` differentiates it (`kind: "sigma"`, port term included); `eigen` / `capacitance` / `inductance` reject `σ > 0` — see [`spiral_inductor_sigma.json`](examples/driven/README.md#explicit-conductivity-silicon-issue-1254) |
+| `materials[].conductivity_s_m` | float `≥ 0`, S/m; omit for a non-conducting region (additive, issue #1254); required for each listed DC conduction material | **volumetric conductivity**: adds the conduction term `jωσM` to the driven operator (`exp(+jωt)`, so `Im ε_eff = −σ/ω`; natural units `σ·η₀·length_unit_m`, like `leontovich[].conductivity_s_m`). Absent or `0` leaves the spec byte-identical. A Drude region with `ω_p² = σγ/ε₀`, `γ → ∞` is the same medium. A geometric wave port whose face the material fills takes the same medium — `ε_t − jσ/ω` at each frequency (issue #2024) — and a port face whose tets differ in `σ` alone is inhomogeneous (hybrid path). `driven` `sensitivity` differentiates it (`kind: "sigma"`, port term included); `eigen` / `capacitance` / `inductance` reject `σ > 0` — see [`spiral_inductor_sigma.json`](examples/driven/README.md#explicit-conductivity-silicon-issue-1254) |
 | `materials[].eps_r_diag` | optional `{"xx": [re, im], "yy": …, "zz": …}`, each `im ≤ 0` (additive, issue #760) | **diagonal anisotropic** permittivity in mesh axes; replaces `eps_r` (omit it) and cannot be combined with `dispersion`. `driven` / `extract` / `eigen` (eigen: every `re > 0`) and `capacitance` (every component real, `> 0`); rejected by `inductance`. A `driven` `sensitivity` differentiates its components (`eps_r` → `<group>.eps_r_xx` / `_yy` / `_zz`, issue #1259); the other analyses reject it with `sensitivity` — see [Anisotropic materials](#anisotropic-materials-issue-760) |
 | `materials[].mu_r_diag` | optional `{"xx": μ, "yy": μ, "zz": μ}`, each finite `> 0` (additive, issue #760) | **diagonal anisotropic** real permeability in mesh axes; replaces `mu_r` (omit it). `driven` / `extract` / `eigen` and `inductance`; rejected by `capacitance` and with `sensitivity` |
 | `materials[].dispersion` | optional (additive, #757 / #761); driven / extract dense sweeps only | frequency-dependent permittivity, one of `{"model": "djordjevic_sarkar", "eps_r": ε′, "tan_delta": tan δ, "f_ref_hz": f_ref}` (optional `f_low_hz` = `1e3`, `f_high_hz` = `1e12`), `{"model": "debye", "eps_inf": ε∞, "poles": [{"delta_eps": Δε, "tau_s": τ}, …]}` or `{"model": "drude", "eps_inf": ε∞, "omega_p_rad_s": ω_p, "gamma_rad_s": γ}`; replaces `eps_r` (which must then be omitted) — see [Dispersive dielectrics](#dispersive-dielectrics-issue-757) |
@@ -1592,17 +1592,29 @@ consumed by that subcommand.
 | analysis (subcommand) | observable | `kind` | method | cost on top of the solve |
 |---|---|---|---|---|
 | `capacitance`, **exactly one** terminal | two-terminal `C` (F) at **P2** | `eps_r` | discrete adjoint (`capacitance_adjoint_gradient_p2`) | one P2 forward + one adjoint solve, one factorization |
+| 3-D `conduction` | every `G_ij` (S) and finite two-terminal `resistance_ohm` (Ω) | `sigma` (S/m) | self-adjoint energy form | reuses the terminal fields, zero extra solves |
 | `inductance` | every `L_ij` (H) | `nu_r` (= `1/μ_r`), `mu_r` | self-adjoint energy form (`inductance_adjoint_sensitivity`), `∂L/∂μ_r = −ν_r² ∂L/∂ν_r` | the forward solves again on one factorization; no adjoint solve |
 | `eigen`, **lossless** (real `eps_r`, no `absorbing_regions`) | `frequency_hz` of each `modes[]` entry | `eps_r` | Hellmann–Feynman (`EigenSensitivity::deigenvalue_deps`), `∂f/∂ε = (f/2λ) ∂λ/∂ε` | a local contraction; no solve |
 | `driven`, **exactly one** lumped port, no `wave_ports` / `absorbing_regions`, direct solver, dense sweep (issue #739) | `s11_mag_sq` = `\|S11\|²` at **every** swept frequency (dimensionless) | `eps_r` | port-loaded discrete adjoint (`driven_material_adjoint_gradient_ports` + `s11_sq_objective`) | per frequency: one assembly + LU of the port-loaded `A(ω)`, one forward + one adjoint back-solve |
 | `driven` with `observables`, `frequencies`, a non-`eps_r` kind, an `eps_r_diag` material or any other port set — lumped, wave (geometric, filled), mixed, walled, hybrid (issue #883) | `driven_observables`: any `S_ij` (`mag` / `mag_sq` / `db` / `phase_deg` / `real` / `imag`), `Σ\|S_ij\|²`, a hybrid port's `z0` / `eps_eff` | `eps_r` (on an `eps_r_diag` group: its three components), `eps_r_imag`, `tan_delta`, `sigma`, `shape`, `wall_sigma`, `wall_rms_roughness`, `wall_ball_radius`, `wall_ball_density`, `dispersion` (lumped and geometric wave ports) | N-port S-matrix adjoint (`s_matrix_sensitivity_sweep`; reciprocity) | per frequency: one LU (the forward's own excitation solves, **zero** extra solves) — see [N-port driven sensitivities](#n-port-driven-sensitivities-issue-883) |
 
-- **Parameters.** `physical_group` is any dimension-3 group (listed in
-  `materials` or not — an unlisted group is differentiated at its vacuum
-  default). Every tet of the group shares the parameter; the gradient is
-  taken at the spec's material values. The parameters are
-  dimensionless, so a `gradient` has the unit of its observable
-  (`observable_unit`).
+- **Material parameters.** Each `physical_group` names a dimension-3
+  group. Its tets share a parameter evaluated at the spec's material
+  value. Gradients have units of `observable_unit` per parameter unit.
+  Relative permittivity and permeability are dimensionless.
+- **DC conduction.** Add a parameter such as
+  `{"kind":"sigma","physical_group":"copper"}` to `sensitivity.parameters`.
+  The group must have positive `conductivity_s_m`. Unlisted groups and
+  groups with zero conductivity are insulating and cannot be design
+  parameters. Axisymmetric meshes and shape parameters are unsupported.
+  `sensitivities.entries` gives every `∂G_ij/∂σ` in S per (S/m), indexed
+  by `[i,j]` in terminal order. With a finite two-terminal resistance,
+  `resistance_sensitivities` gives `−R² ∂G_00/∂σ` in Ω per (S/m) at
+  index `[]`. Both hold `r_ext` fixed. The optional `fd_check` runs two
+  perturbed matrix solves per parameter and reuses them for resistance,
+  so only the conductance check counts these solves. For disconnected
+  contacts the conductance check also floors the denominator at machine
+  epsilon times the mesh span in metres to tolerate roundoff in zero fields.
 - **Capacitance observable.** The library's capacitance adjoint is P2,
   so the differentiated `C` is the P2 two-terminal capacitance, named
   `"c_farad_p2"` and reported as each entry's `value`; the report's own

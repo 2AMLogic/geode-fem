@@ -426,3 +426,105 @@ fn meridian_open_circuit_omits_resistance_in_both_terminal_orders() {
     let analytic = 2.0_f64.ln() / (std::f64::consts::TAU * 1e-12 * 3.0 * UNIT_M);
     assert!(rel(r["resistance_ohm"].as_f64().unwrap(), analytic) < 1e-3);
 }
+
+/// The EQS example is a 10 mm cube split into equal layers. Request
+/// derivatives in reverse tag order to check the parameter mapping.
+fn split_bar() -> Value {
+    let mesh = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/eqs/two_layer.msh");
+    spec(
+        &mesh,
+        json!({
+            "conduction": {"terminals":["a","b"]},
+            "materials": [{"physical_group":"layer2","conductivity_s_m":2.0},
+                          {"physical_group":"layer1","conductivity_s_m":5.0}],
+            "sensitivity":{"parameters":[{"physical_group":"layer2","kind":"sigma"},
+                                         {"physical_group":"layer1","kind":"sigma"}],
+                           "fd_check":{"relative_step":1e-5,"tolerance":1e-6}}
+        }),
+    )
+}
+
+#[test]
+fn conduction_sensitivity_series_bar_in_si() {
+    let dir = Scratch::new("geode-", "conduction-gradient");
+    let mut s = split_bar();
+    for series in [0.0, 120.0] {
+        if series > 0.0 {
+            s["conduction"]["r_ext"] = json!({"a":series});
+        }
+        let report = run(&dir, "conduction", "series", &s).unwrap();
+        let length_over_area = 0.5 / (10.0 * UNIT_M);
+        let r = length_over_area * (0.5 + 0.2) + series;
+        assert!(rel(report["resistance_ohm"].as_f64().unwrap(), r) < 1e-11);
+        let g = &report["sensitivities"];
+        let resistance = &report["resistance_sensitivities"];
+        assert_eq!(g["observable"], "g_siemens");
+        assert_eq!(g["entries"].as_array().unwrap().len(), 8);
+        assert_eq!(g["fd_check"]["n_forward_solves"], 4);
+        assert_eq!(resistance["fd_check"]["n_forward_solves"], 0);
+        for (k, sigma) in [2.0, 5.0].into_iter().enumerate() {
+            assert_eq!(g["parameters"][k]["unit"], "S/m");
+            let dr = -length_over_area / (sigma * sigma);
+            let entry = &resistance["entries"][k];
+            assert!(rel(entry["gradient"].as_f64().unwrap(), dr) < 1e-11);
+            assert!(rel(entry["fd_gradient"].as_f64().unwrap(), dr) < 1e-6);
+            for c in 0..4 {
+                let entry = &g["entries"][4 * k + c];
+                assert_eq!(entry["parameter"], k);
+                assert_eq!(entry["index"], json!([c / 2, c % 2]));
+                let expected = if c == 0 || c == 3 { -dr } else { dr } / (r * r);
+                assert!(rel(entry["gradient"].as_f64().unwrap(), expected) < 1e-11);
+                assert!(rel(entry["fd_gradient"].as_f64().unwrap(), expected) < 1e-6);
+            }
+        }
+    }
+    s["sensitivity"].as_object_mut().unwrap().remove("fd_check");
+    let analytic = run(&dir, "conduction", "analytic", &s).unwrap();
+    assert!(analytic["sensitivities"].get("fd_check").is_none());
+    assert!(analytic["resistance_sensitivities"]["entries"][0]["gradient"].is_number());
+    s.as_object_mut().unwrap().remove("sensitivity");
+    let plain = run(&dir, "conduction", "plain", &s).unwrap();
+    assert!(plain.get("sensitivities").is_none());
+    assert!(plain.get("resistance_sensitivities").is_none());
+}
+
+#[test]
+fn conduction_sensitivity_open_circuit_and_invalid_parameters() {
+    let dir = Scratch::new("geode-", "conduction-sensitivity-errors");
+    let mut s = split_bar();
+    s["materials"].as_array_mut().unwrap().pop();
+    s["sensitivity"]["parameters"].as_array_mut().unwrap().pop();
+    let open = run(&dir, "conduction", "open", &s).unwrap();
+    assert!(open["resistance_ohm"].is_null());
+    assert!(open["resistance_sensitivities"].is_null());
+    assert!(
+        open["sensitivities"]["fd_check"]["max_rel_error"]
+            .as_f64()
+            .unwrap()
+            < 1e-6
+    );
+    for (group, kind, why) in [
+        ("layer1", "sigma", "insulating"),
+        ("absent", "sigma", "absent"),
+        ("layer2", "shape", "shape"),
+        ("layer2", "sigma", "insulating"),
+    ] {
+        if group == "layer2" && kind == "sigma" {
+            s["materials"][0]["conductivity_s_m"] = json!(0.0);
+        }
+        s["sensitivity"]["parameters"][0] = json!({"physical_group":group,"kind":kind});
+        let msg = run(&dir, "conduction", "invalid", &s).unwrap_err();
+        assert!(msg.contains(why), "{msg}");
+        let mut axis = s.clone();
+        axis["mesh"]["geometry"] = json!("axisymmetric");
+        axis["mesh"]["path"] = json!(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/conduction_annulus.msh")
+        );
+        axis["conduction"]["terminals"] = json!(["inner", "outer"]);
+        let msg = run(&dir, "conduction", "axis", &axis).unwrap_err();
+        assert!(
+            msg.contains("axisymmetric") && msg.contains("sensitivity"),
+            "{msg}"
+        );
+    }
+}

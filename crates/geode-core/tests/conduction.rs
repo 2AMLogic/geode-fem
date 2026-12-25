@@ -446,3 +446,63 @@ fn meridian_annulus_resistance_and_current_balance() {
         assert!(sol.power_rel_mismatch < 1e-10);
     }
 }
+
+#[test]
+fn conductance_sensitivity_matches_all_three_terminal_differences_and_euler() {
+    let mut m = bar(4, 2.0, 1.0, 1.0);
+    // Break symmetry and regular spacing without moving the outer faces.
+    for (i, p) in m.nodes.iter_mut().enumerate() {
+        if p[0] > 0.0 && p[0] < 2.0 {
+            p[0] += 0.06 * (i as f64).sin();
+        }
+    }
+    let mut contacts = ends(&m, 2.0);
+    contacts.push(term(
+        "tap",
+        nodes_where(&m, |p| p[2] == 1.0 && (p[0] - 1.0).abs() < 0.2),
+        None,
+    ));
+    let labels: Vec<_> = (0..m.n_tets())
+        .map(|t| Some((3.0 * centroid(&m, t)[1]) as usize))
+        .collect();
+    let sigma = [1.3, 3.1, 0.7];
+    for series in [None, Some(0.4)] {
+        contacts[0].r_ext = series;
+        let assemble = |values: [f64; 3]| {
+            let per_element: Vec<_> = labels.iter().map(|r| values[r.unwrap()]).collect();
+            assemble_conduction(&m, &per_element, &contacts, ConductionOptions::default()).unwrap()
+        };
+        let sys = assemble(sigma);
+        let result = sys.conductance_sensitivity(&m, &labels, 3).unwrap();
+        let g = &result.matrix.g;
+        assert_eq!(*g, sys.conductance_matrix(&m).unwrap().g);
+        for k in 0..3 {
+            let h = sigma[k] * 1e-5;
+            let shifted = |delta| {
+                let mut values = sigma;
+                values[k] += delta;
+                assemble(values).conductance_matrix(&m).unwrap().g
+            };
+            let plus = shifted(h);
+            let minus = shifted(-h);
+            for i in 0..3 {
+                for j in 0..3 {
+                    let fd = (plus[i][j] - minus[i][j]) / (2.0 * h);
+                    let exact = result.dg_dsigma[k][i][j];
+                    assert!(
+                        rel(exact, fd) < 1e-6,
+                        "{series:?} region {k} G[{i},{j}]: {exact} vs {fd}"
+                    );
+                }
+            }
+        }
+        for i in 0..3 {
+            for j in 0..3 {
+                let field: f64 = (0..3).map(|k| sigma[k] * result.dg_dsigma[k][i][j]).sum();
+                // Resistor drop under drive i is R G_0i.
+                let resistor = series.unwrap_or(0.0) * g[0][i] * g[0][j];
+                assert!((field + resistor - g[i][j]).abs() < 1e-13);
+            }
+        }
+    }
+}
