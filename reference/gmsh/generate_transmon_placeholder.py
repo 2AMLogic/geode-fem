@@ -31,15 +31,16 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-# Reuse the spiral wrapper's MSH parser + quality helpers (stdlib-only,
-# no behavior fork).
+# Reuse the spiral wrapper's gmsh runner, MSH parser + quality gates
+# (stdlib-only, no behavior fork).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from generate_spiral_fixture import (  # noqa: E402
+    check_quality,
     parse_msh,
     parse_simple_yaml,
     quality_report,
+    run_gmsh,
 )
-import subprocess  # noqa: E402
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 GEO_SCRIPT = SCRIPT_DIR / "transmon_placeholder.geo"
@@ -70,54 +71,6 @@ GEO_PARAMS = {
 }
 
 
-def run_gmsh(params: dict, output: Path) -> str:
-    version = subprocess.run(
-        ["gmsh", "--version"], capture_output=True, text=True, check=True
-    )
-    gmsh_version = (version.stdout + version.stderr).strip()
-
-    cmd = ["gmsh", "-3", "-format", "msh41", "-o", str(output)]
-    for section, keys in GEO_PARAMS.items():
-        for key in keys:
-            if section in params and key in params[section]:
-                cmd += ["-setnumber", key, str(float(params[section][key]))]
-    cmd.append(str(GEO_SCRIPT))
-
-    print(f"+ {' '.join(cmd)}")
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    if proc.returncode != 0 or "Error" in proc.stdout or "Error" in proc.stderr:
-        sys.stderr.write(proc.stdout)
-        sys.stderr.write(proc.stderr)
-        raise RuntimeError(f"gmsh failed (exit {proc.returncode})")
-    return gmsh_version
-
-
-def check_quality(report: dict) -> list:
-    failures = []
-    if report["inverted_tets"]:
-        failures.append(f"{report['inverted_tets']} inverted tets (signed volume <= 0)")
-    if report["min_dihedral_deg"] < MIN_DIHEDRAL_DEG:
-        failures.append(
-            f"min dihedral angle {report['min_dihedral_deg']:.2f} deg "
-            f"< gate {MIN_DIHEDRAL_DEG} deg"
-        )
-    if report["n_edges"] > MAX_EDGES:
-        failures.append(f"{report['n_edges']} edges exceeds budget {MAX_EDGES}")
-    for dim, tag, name in EXPECTED_GROUPS:
-        if report["group_names"].get((dim, tag)) != name:
-            failures.append(f"missing physical group (dim={dim}, tag={tag}) {name!r}")
-            continue
-        counts = report["tet_phys_counts"] if dim == 3 else report["tri_phys_counts"]
-        if counts.get(tag, 0) == 0:
-            failures.append(f"physical group {name!r} (dim={dim}, tag={tag}) has no elements")
-    n_tagged = sum(report["tet_phys_counts"].values()) - report["tet_phys_counts"].get(0, 0)
-    if n_tagged != report["n_tets"]:
-        failures.append(
-            f"only {n_tagged} of {report['n_tets']} tets carry a 3D physical tag"
-        )
-    return failures
-
-
 def main(argv: list) -> int:
     if len(argv) != 3:
         sys.stderr.write(__doc__ or "")
@@ -126,7 +79,7 @@ def main(argv: list) -> int:
     out_path = Path(argv[2])
 
     params = parse_simple_yaml(yaml_path)
-    gmsh_version = run_gmsh(params, out_path)
+    gmsh_version = run_gmsh(params, out_path, geo_script=GEO_SCRIPT, geo_params=GEO_PARAMS)
 
     nodes, tets, tris, group_names, _ = parse_msh(out_path)
     report = quality_report(nodes, tets, tris, group_names)
@@ -144,7 +97,12 @@ def main(argv: list) -> int:
         kind = "tets" if dim == 3 else "tris"
         print(f"  ({dim},{tag:>2}) {name:<18} {counts.get(tag, 0):>7} {kind}")
 
-    failures = check_quality(report)
+    failures = check_quality(
+        report,
+        max_edges=MAX_EDGES,
+        min_dihedral_deg=MIN_DIHEDRAL_DEG,
+        expected_groups=EXPECTED_GROUPS,
+    )
     if failures:
         print("\nQUALITY GATES FAILED:")
         for f in failures:
