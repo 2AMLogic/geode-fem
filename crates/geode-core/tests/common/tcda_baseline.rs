@@ -146,6 +146,7 @@ pub struct ElementBox {
 
 /// Everything the cell was assembled from (#1578), kept so a shape or
 /// material design can re-assemble a morphed copy. See the module docs.
+#[derive(Debug)]
 pub struct BaselineParts {
     /// The base mesh, as assembled (node coordinates included).
     pub mesh: TetMesh,

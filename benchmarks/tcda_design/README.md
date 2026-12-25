@@ -499,3 +499,208 @@ design misses the recorded floor at p=2, by 0.64 dB.
 run, #1929); settle the near-degenerate-tet caveat of the #1579 section, the
 mesh being the same at both orders (`min_tet_volume_ratio = 2.8e-5` in both
 records); or show that p=2 is itself converged.
+
+---
+
+# Design A re-centre at p=2: the restartable MMA driver (issue #2006)
+
+The driver for **#1928**: the #1579 MMA loop run at element order 2, from
+the recorded #1579 design, in pieces shorter than a session. It changes no
+method - same #1579 parameterization, same `MinMaxPoints` evaluator, same
+MMA and active-margin mathematics, default exact margin - and delivers no
+re-centred design: that outcome is #1928's run. What it adds is that the
+run can be stopped anywhere and resumed without losing or repeating a solve.
+
+The forward half above is the reason: the p=1 record reads -3.86 dB at p=2,
+0.64 dB on the wrong side of the floor. The adjoint behind the loop already
+runs at p=2 (`floquet_sensitivity.rs`, both orders since #1683;
+`p2_edge_gamma_vjp_matches_central_fd_with_one_factorization`), and
+`TcdaDesign::vjp_at` hands it the cell at whatever order the driver was
+built. Only the driver stopped at p=1. The cost is the other reason: on the
+recorded grid one p=2 iteration projects to about 10,600 s (7,279 s forward
+plus some 23 adjoints at 145 s), which is the length of a session.
+
+## Fresh start and resume
+
+```sh
+# once: a dedicated run directory outside the repository; keep the printed path
+RUN_DIR=$(mktemp -d)
+echo "$RUN_DIR"
+
+# the p=2 cost probe, for #1928's budget: one 50-point pass and one adjoint (hours)
+TCDA_DESIGN_TIMING_ONLY=1 TCDA_DESIGN_ORDER=2 TCDA_DESIGN_START_FROM=benchmarks/tcda_design/results.toml \
+    TCDA_DESIGN_MAX_ITER=40 TCDA_DESIGN_DIR="$RUN_DIR" \
+    cargo run --release -j2 -p geode-core --example tcda_design_run
+
+# the re-centre, from the #1579 design vector in [run].final_theta_mm
+TCDA_DESIGN_ORDER=2 TCDA_DESIGN_START_FROM=benchmarks/tcda_design/results.toml \
+    TCDA_DESIGN_MAX_ITER=40 TCDA_DESIGN_BUDGET_S=9000 TCDA_DESIGN_DIR="$RUN_DIR" \
+    cargo run --release -j2 -p geode-core --example tcda_design_run
+```
+
+**Resume is the same command with the same `TCDA_DESIGN_DIR`.** A paused
+invocation exits with code 3 and prints `paused (...) after N new solves`;
+a wrapper that reruns the command until it exits 0 is the whole procedure:
+
+```sh
+while true; do
+  TCDA_DESIGN_ORDER=2 TCDA_DESIGN_START_FROM=benchmarks/tcda_design/results.toml \
+      TCDA_DESIGN_MAX_ITER=40 TCDA_DESIGN_BUDGET_S=9000 TCDA_DESIGN_DIR="$RUN_DIR" \
+      cargo run --release -j2 -p geode-core --example tcda_design_run && break
+  status=$?
+  [ "$status" -eq 3 ] || exit "$status"
+done
+```
+
+Three files in the run directory carry the state:
+
+| file | what it is |
+|---|---|
+| `run.json` | the run identity, written before the first solve: order, grid, mesh and parameterization, start vector and its source record, box, active margin, `TCDA_DESIGN_MAX_ITER`, the MMA options and the backend |
+| `solves.journal` | one line per solve, appended and flushed as it completes: the complex `Gamma_active` of every forward point and the gradient of every adjoint, keyed by the exact design vector and point index, with the solve's own seconds |
+| `checkpoint.json` | `Optimizer::checkpoint_json` - the full MMA state and options, bit-exact - after initialization and after every completed iteration, with the best feasible iterate and the logical adjoint count beside it |
+
+On resume the identity is compared first and a mismatch is refused before
+anything is solved: another order, start vector, grid, mesh, box, margin or
+`TCDA_DESIGN_MAX_ITER` is another run. An optimizer checkpoint whose MMA
+options differ from the invocation's is refused the same way. The budget,
+the timing-only flag and `TCDA_DESIGN_STOP_AFTER_SOLVES` are per invocation
+and not part of the identity.
+
+An interrupted iteration is **replayed**, not continued. MMA's per-step
+state (the dual multipliers of the trial in flight, its backoff fraction) is
+not serializable, so the next invocation reloads the checkpoint after the
+last completed iteration and runs that step again from its start. The same
+checkpoint gives the same trial vectors bit for bit, so every solve the
+interrupted step had completed is answered from the journal and only the
+missing ones run. That is why the logical counters - evaluations, failed
+evaluations, adjoint passes, the `t` history - come out as the uninterrupted
+run's, while the record separately states what was new and what was
+replayed. The check is a test: a p=1 run stopped after **every** solve ends
+with the uninterrupted run's record to the digit
+(`a_run_stopped_after_every_solve_resumes_to_the_uninterrupted_result`, in
+`examples/tcda_design_run.rs`).
+
+Resume requires the executable's build revision to match the revision in
+the run identity. The journal header contains a SHA-256 digest of the full
+run identity, checked before any replay, even before the first checkpoint.
+Each checkpoint includes that identity and the length and SHA-256 digest
+of the journal prefix at the end of its iteration. Copy the
+identity, checkpoint and journal together for a worker handoff. A journal
+with additional rows can replay those solves. A missing or changed prefix
+stops the run before the probe. Runs created by the earlier prototype lack
+these bindings and require a fresh directory.
+
+Writes are durable in order. A journal line is one `write` followed by
+`sync_all`, so a kill can only lose the file's tail; that torn line is cut
+off on load and nothing before it is lost. The checkpoint is written to
+`checkpoint.json.tmp` and renamed over `checkpoint.json`, so a kill
+mid-write leaves the previous complete checkpoint and a stray temporary
+that the next invocation sweeps away. No factorization is persisted, only
+its result: a design that is asked for again at the same vector - the
+start design in the initial evaluation, the recorded best iterate in the
+final sweep - is not assembled at all.
+
+## Budget
+
+`TCDA_DESIGN_BUDGET_S` covers the **whole invocation**: the probe, the
+initialization, every MMA iteration and the final reporting sweep. It is
+checked before every solve, and the budget has to fit one more solve of the
+longest length on record plus a 5 s margin for the checkpoint write. The
+limit is soft in one place, by design: a fresh run has no solve length on
+record, so its first solve can overrun. The five-second margin still
+applies before the first solve. If an invocation pauses with zero new
+solves, increase the budget before retrying. A pause flushes
+what it has (the journal is already complete after every line; the
+checkpoint after every iteration) and exits without writing the record, so
+a partial run cannot publish a completed result. A budget pause is not a
+failed MMA trial: the in-memory state it interrupted is dropped, not
+checkpointed, and `failed_evaluations` in the record is the uninterrupted
+run's.
+
+`TCDA_DESIGN_TIMING_ONLY=1` resumes within the same budget: the probe's
+solves are journaled like any other, so an interrupted probe is finished by
+the next invocation. A probe that is entirely on record solves nothing and
+reports the first invocation's per-solve seconds, labelled `replayed`.
+
+## Output accounting
+
+The result is `optimizer_p<order>.toml` in the run directory - `results.toml`'s
+layout (so `TCDA_DESIGN_FORWARD_FROM` can re-solve it) plus an `[optimize]`
+table. `results.toml` and `results_p2.toml` remain the committed reference records,
+and the uncheckpointed p=1 run is still the default. The optimizer and
+forward re-solve write design vectors and the minimum signed tet-volume
+ratio at round-trip precision so the saved geometry can be assembled again.
+
+| field | what it states |
+|---|---|
+| `[optimize].order` | the element order the run solved at (2 for the re-centre) |
+| `[optimize].start_kind`, `source_record`, `start_theta_mm` | `baseline` (`theta0 = 0`) or `record`, the record's path and the vector taken from it |
+| `[optimize].solves_forward`, `solves_adjoint`, `solves_total` | physical solves, from every invocation: one journal line each |
+| `[optimize].solver_seconds_total` | their measured seconds, from when each ran |
+| `[optimize].sessions_new_solves`, `sessions_replayed_solves` | the final invocation's: new solves versus journal replays |
+| `[cost].forward_pass_s`, `adjoint_pass_s`, `projected_s_per_iteration` | the start design's own solves, measured or as first recorded - never a replay's wall time |
+| `[cost].evaluations`, `failed_evaluations`, `adjoint_passes` | logical counters, as an uninterrupted run would show them (`adjoint_passes` counts every adjoint the epigraph asked for, replays included) |
+| `[cost].wall_clock_s` | the final invocation's MMA loop only, replays included |
+| `[history].iterations` | the MMA iteration history, one row per iteration |
+
+`[design].order` carries the order too, and the record is written once, when
+MMA has finished and the final sweep has every point.
+
+When forwarding an optimizer record, the comparison reads its `[design].order`
+(defaulting to 1 for legacy records). The new record reports
+`[meta].source_order` and the reference worst case in
+`[shift].p1_worst_db` or `[shift].p2_worst_db` accordingly.
+
+## Restart verification
+
+CI compiles the example. The driver's own tests (`cargo test --release -p geode-core --example tcda_design_run`)
+run at p=1 on a two-point grid and are release-only, like the solves in
+`tcda_design.rs`:
+
+- a run stopped after every single solve - in the probe, in the start
+  evaluation's adjoints, inside both iterations' trials, in the final sweep -
+  resumes each time and ends with the uninterrupted run's history, best
+  feasible design, final grid values, logical counters and physical solve
+  count, to the digit;
+- a budget spent before the first solve pauses with nothing solved, no
+  checkpoint and no record; a torn journal tail, a leftover checkpoint
+  temporary and a corrupt journal line are each handled without losing a
+  solve; a budget pause leaves `failed_evaluations` at 0;
+- resumes with another order, start vector, grid, `TCDA_DESIGN_MAX_ITER`,
+  active margin or box are refused and solve nothing, after which the
+  original options still complete;
+- a start record's count, parameterization, units and box are checked
+  without a solve; the run directory must be dedicated; the journal
+  round-trips exactly, and an unterminated row is discarded even if its
+  truncated numeric field is parseable;
+- invalid numeric restart options are rejected before the run directory
+  is created, and forwarded records are compared against their declared
+  source order.
+
+The p=2 checks are out of band, each one p=2 factorization being about 130 s
+and 25 GB. The FD check exercises `TcdaDesign::gradient` at p=2 at the p=1 reference's
+oblique point and at a design with a nonzero feed-moving column. It takes ten factorizations
+(one adjoint and nine forward solves). It is the `#[ignore]`d
+`p2_gradient_through_the_driver_matches_central_differences`:
+
+```sh
+cargo test --release -j2 -p geode-core --test tcda_design -- --ignored --nocapture \
+    p2_gradient_through_the_driver_matches_central_differences
+```
+
+The p=2 timing probe that fixes #1928's budget is the first command above.
+Neither was run on the Builder host that wrote this (23 GB free against
+25 GB peak); both are to be attached to the PR from a memory-capable host.
+
+## What this does and does not establish
+
+**Does**: make the #1579 MMA loop runnable at p=2 from a recorded design,
+with every solve and every completed iteration durable, a per-invocation
+budget that covers the whole invocation, and a record that separates
+measured solver time from replay.
+
+**Does not**: re-centre the design (#1928), measure the p=2 adjoint or
+iteration cost (the probe command above, not run here), touch the Palace
+cross-check (#1929), or change the default p=1 run, the forward re-solve
+or the optimizer library.

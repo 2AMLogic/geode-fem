@@ -108,10 +108,12 @@ jobs:
     # #772) left under 4 min of headroom on the slowest runs and the check
     # could go red for every PR from a slower runner alone; raised to 60.
     # Issue #1713: cancelling the job discards its log, so the a-m
-    # default-tier step also carries its own timeout-minutes: 30 bound — a
-    # hung test target then fails the step (log retained, target nameable)
-    # instead of exceeding this job bound (log discarded).
-    timeout-minutes: 60
+    # default-tier step also carries its own timeout-minutes bound — a
+    # hung test target then fails the step (log retained, target nameable).
+    # PR #2016's two attempts reached different hybrid-port targets at the
+    # 27-minute watchdog, with passing tests throughout. Allow 42 minutes
+    # for the full test list and leave room for build and log collection.
+    timeout-minutes: 75
     env:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: short
@@ -236,7 +238,8 @@ jobs:
         # hung --test target. A step-level bound fails the step instead: the
         # job finishes normally and the retained step log (with cargo's
         # "Running tests/<target>.rs" lines) names the target. Normal is
-        # 16m25s; 30 min leaves room for the job bound after the 17-23 min
+        # 16m25s at the time; the enlarged suite now needs more headroom.
+        # 45 min leaves room within the 75-min job bound after the 17-23 min
         # build and the ~3 min release-only step. Diagnosability bound only:
         # no retry/skip logic; the underlying hang is a follow-up issue once
         # the target is named.
@@ -256,9 +259,9 @@ jobs:
         # and signals the whole group, so a plainly surviving orphan holding
         # an inherited pipe is not the mechanism. The bound is therefore
         # enforced so that it does not depend on killing anything that may
-        # be unkillable: an in-script watchdog TERMs cargo by pid at 27m
-        # (KILL after 60s) — 28 min, inside the 30-min step bound, ending by
-        # ~49 min into the job — and cargo's output goes to a file instead
+        # be unkillable: an in-script watchdog TERMs cargo by pid at 42m
+        # (KILL after 60s) — 43 min, inside the 45-min step bound — and
+        # cargo's output goes to a file instead
         # of the step log, so NO descendant can hold the step's log pipe;
         # EOF follows from the step shell exiting, whatever survives the
         # signals. The step below tails that file `if: always()`, retaining
@@ -275,11 +278,11 @@ jobs:
         # plain `cargo test` (its coverage gate). A cut run exits with
         # cargo's 143/137 (not timeout's 124). timeout-minutes stays as the
         # outer backstop.
-        timeout-minutes: 30
+        timeout-minutes: 45
         run: |
-          echo "cargo output goes to $RUNNER_TEMP/am-integration.log; a hung run is cut at 27m"
+          echo "cargo output goes to $RUNNER_TEMP/am-integration.log; a hung run is cut at 42m"
           set -m
-          ( sleep 1620 && pkill -TERM -f 'geode[-]core --release'; sleep 60 && pkill -KILL -f 'geode[-]core --release' ) >/dev/null 2>&1 &
+          ( sleep 2520 && pkill -TERM -f 'geode[-]core --release'; sleep 60 && pkill -KILL -f 'geode[-]core --release' ) >/dev/null 2>&1 &
           WATCHDOG=$!
           cargo test -p geode-core --release --features spade-mesh \
               --test adapt_loop \
@@ -366,7 +369,7 @@ jobs:
         # grandchild cannot hold the step's log pipe open; this step puts the
         # "Running tests/<target>.rs" lines back into the retained job log.
         # `always()`, not `failure()`: `failure()` is false when the job is
-        # cancelled — exactly the 60-min-bound scenario issue #1729 exists
+        # cancelled — exactly the job-timeout scenario issue #1729 exists
         # for — and on a green run it would retain none of the 68 targets'
         # per-target output, so a cargo run that exited 0 having run nothing
         # would produce a log byte-identical to a healthy one. Best-effort
@@ -386,7 +389,7 @@ jobs:
     # rebuilt on every change to geode-core anyway.
     name: cargo test -p geode-core --release (integration targets m-z, linux)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: short
@@ -495,14 +498,15 @@ jobs:
               --test waveguide_gauge_higher_order
 
       - name: geode-core integration targets m-z (default tier)
-        # Recent green jobs spent up to 24m28s before this step and 14m06s
-        # running it. An 18m cutoff plus 60s grace leaves time to print the
-        # log within the 45m job limit. See core-tests-a for the mechanism.
-        timeout-minutes: 20
+        # PR #2016 hit the previous 18m cutoff during tcda_design, then
+        # completed the full shard on retry. A 27m cutoff plus 60s grace
+        # accommodates runner variation and retains the log within the
+        # 60m job limit. See core-tests-a for the mechanism.
+        timeout-minutes: 30
         run: |
-          echo "cargo output goes to $RUNNER_TEMP/mz-integration.log; a hung run is cut at 18m"
+          echo "cargo output goes to $RUNNER_TEMP/mz-integration.log; a hung run is cut at 27m"
           set -m
-          ( sleep 1080 && pkill -TERM -f 'geode[-]core --release'; sleep 60 && pkill -KILL -f 'geode[-]core --release' ) >/dev/null 2>&1 &
+          ( sleep 1620 && pkill -TERM -f 'geode[-]core --release'; sleep 60 && pkill -KILL -f 'geode[-]core --release' ) >/dev/null 2>&1 &
           WATCHDOG=$!
           cargo test -p geode-core --release --features spade-mesh \
               --test mesh_numeric_compatibility \

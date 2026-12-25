@@ -59,7 +59,29 @@
 //! an inverted tet (`min_tet_volume_ratio ≤ 0`): a solve on an inverted
 //! mesh is meaningless, and MMA backs the step off instead of optimizing a
 //! fiction (the #589 rule).
+//!
+//! # The solve journal (issue #2006)
+//!
+//! A p=2 factorization of this mesh is minutes, so an MMA run at p=2
+//! outlasts any session that starts it. [`SolveJournal`] makes every solve
+//! boundary durable: attached to a [`TcdaDesign`] with
+//! [`TcdaDesign::set_journal`], it answers `values` and `gradient` from what
+//! it already holds — keyed by the exact design vector and the point index —
+//! and appends each new solve to `solves.journal` as soon as it completes.
+//! A design whose every forward point is journaled is not assembled at all.
+//! It also carries the invocation's limits ([`InvocationLimits`]): at every
+//! point boundary it pauses ([`Pause`]) with an [`EvalError`] when the
+//! wall-clock budget cannot fit one more solve, which MMA sees as a failed
+//! trial in memory only — the run's durable state is the journal and the
+//! driver's per-iteration checkpoint, never that memory.
 #![allow(dead_code)] // each test binary uses a subset
+
+use std::collections::HashMap;
+use std::fmt;
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use faer::c64;
 
@@ -107,6 +129,538 @@ pub fn grid_points(grid: &ScanGrid) -> Vec<ScanPoint> {
         }
     }
     out
+}
+
+// ------------------------------------------------------ the solve journal
+
+/// The journal's file name inside a run directory.
+pub const SOLVE_JOURNAL_FILE: &str = "solves.journal";
+
+/// Seconds a point-boundary check keeps free for the checkpoint write that
+/// ends an iteration. One solve may overrun the budget (the soft limit), but
+/// the iteration it completed is still written.
+pub const PERSIST_MARGIN_S: f64 = 5.0;
+
+/// Why an invocation of a restartable run stopped early.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pause {
+    /// The wall-clock budget cannot fit one more solve and a checkpoint.
+    Budget,
+    /// [`InvocationLimits::stop_after_solves`] asked for a controlled stop.
+    StopAfter,
+}
+
+impl fmt::Display for Pause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Pause::Budget => "wall-clock budget",
+            Pause::StopAfter => "controlled stop after a point",
+        })
+    }
+}
+
+/// What one invocation of a restartable run may spend. The budget covers the
+/// whole invocation — probe, initialization, MMA iterations and the final
+/// sweep — and is checked at every point boundary.
+#[derive(Debug, Clone, Copy)]
+pub struct InvocationLimits {
+    /// When the invocation started.
+    pub started: Instant,
+    /// Wall-clock budget in seconds (`None`: none).
+    pub budget_s: Option<f64>,
+    /// Pause after this many new solves in this invocation (`None`: never).
+    /// A controlled stop for tests and diagnostics: the budget's path
+    /// without a clock.
+    pub stop_after_solves: Option<usize>,
+}
+
+impl InvocationLimits {
+    /// No budget, no controlled stop.
+    #[must_use]
+    pub fn none() -> Self {
+        Self {
+            started: Instant::now(),
+            budget_s: None,
+            stop_after_solves: None,
+        }
+    }
+}
+
+/// Which pass a journaled solve belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SolveKind {
+    /// One `Γ_active(ω_k, θ_k, φ_k)` at a design.
+    Forward,
+    /// One `floquet_edge_gamma_vjp` at a design and point.
+    Adjoint,
+}
+
+/// A journaled solve.
+#[derive(Debug, Clone)]
+pub struct RecordedSolve {
+    /// `Γ_active` of a forward solve.
+    pub gamma: Option<c64>,
+    /// `∇ₓ |Γ_active|²` of an adjoint solve, in the parameterization's order.
+    pub grad: Option<Vec<f64>>,
+    /// How long the solve took, seconds.
+    pub seconds: f64,
+}
+
+/// Every solve of a restartable run, appended as it completes and replayed
+/// on resume (module docs).
+///
+/// The file is one record per line, floats in Rust's round-trip form, so a
+/// torn last line is dropped and everything before it is kept:
+///
+/// ```text
+/// # geode-tcda-solve-journal 2 order=1 n_params=4 n_points=2 identity_sha256=<digest>
+/// D 0 0.0 0.0 0.0 0.0                      # design vector, journal id 0
+/// F 0 0 -0.123 0.456 4.5                   # forward: id, point k, Γ, seconds
+/// A 0 1 0.1 -0.2 0.3 0.4 5.1               # adjoint: id, k, ∂a_k/∂θ, seconds
+/// ```
+///
+/// A design is keyed by its exact bit pattern, so a replayed MMA trial —
+/// the same checkpoint, the same dual solve — hits, and a miss only costs a
+/// solve. Nothing is journaled for a design that fails to assemble or
+/// solve: that evaluation fails the same way again on resume.
+pub struct SolveJournal {
+    file: fs::File,
+    path: PathBuf,
+    n_params: usize,
+    n_points: usize,
+    /// The design vectors by journal id.
+    designs: Vec<Vec<f64>>,
+    /// Exact design bits → journal id.
+    ids: HashMap<Vec<u64>, usize>,
+    /// `(design id, kind, point)` → the solve.
+    solves: HashMap<(usize, SolveKind, usize), RecordedSolve>,
+    started: Instant,
+    deadline: Option<Instant>,
+    /// The longest solve on record: what one more point is expected to cost.
+    reserve_s: f64,
+    stop_after_solves: Option<usize>,
+    /// Solves performed in this invocation.
+    pub n_new: usize,
+    /// Adjoint solves performed in this invocation.
+    pub n_new_adjoint: usize,
+    /// Journaled solves replayed in this invocation.
+    pub n_replayed: usize,
+    /// Adjoint solves replayed in this invocation.
+    pub n_replayed_adjoint: usize,
+    /// Set once an invocation is to stop; no further solve runs.
+    pub paused: Option<Pause>,
+}
+
+fn write_exact(v: f64) -> String {
+    format!("{v:?}")
+}
+
+/// The journal key of a design vector: its bits, with `-0.0` folded into
+/// `0.0` so the two spellings of "no displacement" are one design.
+fn design_key(theta: &[f64]) -> Vec<u64> {
+    theta.iter().map(|v| (*v + 0.0).to_bits()).collect()
+}
+
+fn parse_f64(s: &str, what: &str) -> Result<f64, String> {
+    let v = s
+        .parse::<f64>()
+        .map_err(|e| format!("{what} {s:?} is not a float: {e}"))?;
+    if v.is_finite() {
+        Ok(v)
+    } else {
+        Err(format!("{what} {s:?} is not finite"))
+    }
+}
+
+fn open_append(path: &Path) -> Result<fs::File, String> {
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| format!("opening {}: {e}", path.display()))
+}
+
+fn usize_field(f: &[&str], i: usize) -> Result<usize, String> {
+    f.get(i)
+        .ok_or_else(|| format!("record has {} fields, expected at least {}", f.len(), i + 1))?
+        .parse::<usize>()
+        .map_err(|e| format!("field {i} is not an index: {e}"))
+}
+
+impl SolveJournal {
+    /// The pause as the evaluation error MMA backs off from. It is never
+    /// journaled or checkpointed: the run resumes from its durable state.
+    fn pause_error(pause: Pause) -> EvalError {
+        EvalError::new(format!("paused before the solve: {pause}"))
+    }
+
+    /// Opens the journal at `path`, loading what is there, for a run with
+    /// `n_params` design variables, `n_points` grid points at element order
+    /// `order`, bound to the full run `identity`, under `limits`.
+    ///
+    /// # Errors
+    ///
+    /// The file is missing its identity header or belongs to another run, a line
+    /// other than a torn last one is malformed, or it cannot be opened.
+    pub fn load(
+        path: &Path,
+        order: u8,
+        n_params: usize,
+        n_points: usize,
+        identity: &serde_json::Value,
+        limits: InvocationLimits,
+    ) -> Result<Self, String> {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(identity.to_string().as_bytes());
+        let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        let header = format!(
+            "# geode-tcda-solve-journal 2 order={order} n_params={n_params} n_points={n_points} identity_sha256={digest}"
+        );
+        let mut journal = Self {
+            file: open_append(path)?,
+            path: path.to_path_buf(),
+            n_params,
+            n_points,
+            designs: Vec::new(),
+            ids: HashMap::new(),
+            solves: HashMap::new(),
+            started: limits.started,
+            deadline: limits
+                .budget_s
+                .filter(|b| *b > 0.0)
+                .map(|b| limits.started + Duration::from_secs_f64(b)),
+            reserve_s: 0.0,
+            stop_after_solves: limits.stop_after_solves,
+            n_new: 0,
+            n_new_adjoint: 0,
+            n_replayed: 0,
+            n_replayed_adjoint: 0,
+            paused: None,
+        };
+        let text = match fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("reading {}: {e}", path.display())),
+        };
+        // A newline commits a record. A truncated numeric field may still
+        // parse successfully, so discard any bytes after the last newline
+        // before applying records or appending new ones.
+        let intact_end = text.rfind('\n').map_or(0, |i| i + 1);
+        let mut lines = text[..intact_end].lines();
+        if intact_end != 0 && lines.next() != Some(header.as_str()) {
+            return Err(format!(
+                "{} has a missing or mismatched run identity header; it cannot be resumed",
+                path.display()
+            ));
+        }
+        for (i, line) in lines.enumerate() {
+            journal.apply_line(line).map_err(|e| {
+                format!(
+                    "{} is corrupt at line {}: {e}; it cannot be resumed",
+                    path.display(),
+                    i + 2
+                )
+            })?;
+        }
+        if intact_end < text.len() {
+            eprintln!(
+                "journal: dropping an unterminated last line; any incomplete solve is redone"
+            );
+            journal
+                .file
+                .set_len(intact_end as u64)
+                .and_then(|()| journal.file.sync_all())
+                .map_err(|e| format!("truncating {}: {e}", path.display()))?;
+        }
+        if intact_end == 0 {
+            journal.write_line(format!("{header}\n"))?;
+        }
+        Ok(journal)
+    }
+
+    fn apply_line(&mut self, line: &str) -> Result<(), String> {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let Some(tag) = f.first().copied() else {
+            return Ok(());
+        };
+        let id = usize_field(&f, 1)?;
+        let k = usize_field(&f, 2).ok();
+        match tag {
+            "D" => {
+                if id != self.designs.len() {
+                    return Err(format!(
+                        "design id {id} out of order, expected {}",
+                        self.designs.len()
+                    ));
+                }
+                let theta = f[2..]
+                    .iter()
+                    .map(|s| parse_f64(s, "design entry"))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if theta.len() != self.n_params {
+                    return Err(format!(
+                        "design {id} has {} entries, the run has {}",
+                        theta.len(),
+                        self.n_params
+                    ));
+                }
+                self.ids.insert(design_key(&theta), id);
+                self.designs.push(theta);
+            }
+            "F" => {
+                let k = k.ok_or("a forward record has no point index")?;
+                self.check_target(id, k)?;
+                if f.len() != 6 {
+                    return Err(format!(
+                        "a forward record has {} fields, expected 6",
+                        f.len()
+                    ));
+                }
+                let gamma = c64::new(parse_f64(f[3], "Γ.re")?, parse_f64(f[4], "Γ.im")?);
+                let seconds = parse_f64(f[5], "seconds")?;
+                self.solves.insert(
+                    (id, SolveKind::Forward, k),
+                    RecordedSolve {
+                        gamma: Some(gamma),
+                        grad: None,
+                        seconds,
+                    },
+                );
+                self.reserve_s = self.reserve_s.max(seconds);
+            }
+            "A" => {
+                let k = k.ok_or("an adjoint record has no point index")?;
+                self.check_target(id, k)?;
+                if f.len() != self.n_params + 4 {
+                    return Err(format!(
+                        "an adjoint record has {} fields, expected {}",
+                        f.len(),
+                        self.n_params + 4
+                    ));
+                }
+                let grad = f[3..3 + self.n_params]
+                    .iter()
+                    .map(|s| parse_f64(s, "gradient entry"))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let seconds = parse_f64(f[3 + self.n_params], "seconds")?;
+                self.solves.insert(
+                    (id, SolveKind::Adjoint, k),
+                    RecordedSolve {
+                        gamma: None,
+                        grad: Some(grad),
+                        seconds,
+                    },
+                );
+                self.reserve_s = self.reserve_s.max(seconds);
+            }
+            other => return Err(format!("unknown record {other:?}")),
+        }
+        Ok(())
+    }
+
+    fn check_target(&self, id: usize, k: usize) -> Result<(), String> {
+        if id >= self.designs.len() {
+            return Err(format!("solve names design {id}, which is not journaled"));
+        }
+        if k >= self.n_points {
+            return Err(format!(
+                "grid point {k} is off the {}-point grid",
+                self.n_points
+            ));
+        }
+        Ok(())
+    }
+
+    fn write_line(&mut self, line: String) -> Result<(), String> {
+        self.file
+            .write_all(line.as_bytes())
+            .and_then(|()| self.file.sync_all())
+            .map_err(|e| format!("appending to {}: {e}", self.path.display()))
+    }
+
+    /// The journal id of `theta`, appending the design if it is new.
+    fn design_id(&mut self, theta: &[f64]) -> usize {
+        let key = design_key(theta);
+        if let Some(id) = self.ids.get(&key) {
+            return *id;
+        }
+        let id = self.designs.len();
+        let list = theta
+            .iter()
+            .map(|v| write_exact(*v + 0.0))
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.write_line(format!("D {id} {list}\n"))
+            .expect("the journal is writable");
+        self.ids.insert(key, id);
+        self.designs.push(theta.iter().map(|v| *v + 0.0).collect());
+        id
+    }
+
+    /// Checked at every point boundary. Pauses when the invocation must
+    /// stop: already paused, at the controlled stop, or when the budget
+    /// cannot fit one more solve of the length seen so far plus the
+    /// checkpoint margin. The limit is soft by design: before the first
+    /// solve nothing is known about its length, so that one can overrun.
+    /// The checkpoint margin applies even before the first solve.
+    ///
+    /// # Errors
+    ///
+    /// [`EvalError`] once the invocation is to stop.
+    fn boundary(&mut self, needs_solve: bool) -> Result<(), EvalError> {
+        if let Some(p) = self.paused {
+            return Err(Self::pause_error(p));
+        }
+        if self.stop_after_solves.is_some_and(|n| self.n_new >= n) {
+            self.paused = Some(Pause::StopAfter);
+            return Err(Self::pause_error(Pause::StopAfter));
+        }
+        let need = if needs_solve {
+            Duration::from_secs_f64(self.reserve_s + PERSIST_MARGIN_S)
+        } else {
+            Duration::ZERO
+        };
+        if let Some(deadline) = self.deadline
+            && Instant::now() + need >= deadline
+        {
+            self.paused = Some(Pause::Budget);
+            return Err(Self::pause_error(Pause::Budget));
+        }
+        Ok(())
+    }
+
+    /// The journaled `Γ_active` of forward point `k` at `theta`, if any.
+    #[must_use]
+    pub fn forward(&self, theta: &[f64], k: usize) -> Option<c64> {
+        let id = *self.ids.get(&design_key(theta))?;
+        self.solves.get(&(id, SolveKind::Forward, k))?.gamma
+    }
+
+    /// `|Γ_active|²` of every point at `theta` once all of them are
+    /// journaled, else `None`.
+    #[must_use]
+    pub fn forward_values(&self, theta: &[f64]) -> Option<Vec<f64>> {
+        let id = *self.ids.get(&design_key(theta))?;
+        (0..self.n_points)
+            .map(|k| {
+                self.solves
+                    .get(&(id, SolveKind::Forward, k))?
+                    .gamma
+                    .map(|g| g.norm_sqr())
+            })
+            .collect()
+    }
+
+    /// The journaled `∇ₓ |Γ_active|²` of point `k` at `theta`, if any.
+    #[must_use]
+    pub fn adjoint(&self, theta: &[f64], k: usize) -> Option<&[f64]> {
+        let id = *self.ids.get(&design_key(theta))?;
+        self.solves
+            .get(&(id, SolveKind::Adjoint, k))?
+            .grad
+            .as_deref()
+    }
+
+    pub fn count_replays(&mut self, kind: SolveKind, n: usize) {
+        for _ in 0..n {
+            match kind {
+                SolveKind::Forward => self.n_replayed += 1,
+                SolveKind::Adjoint => {
+                    self.n_replayed += 1;
+                    self.n_replayed_adjoint += 1;
+                }
+            }
+        }
+    }
+
+    /// Records forward point `k` at `theta`: `Γ_active`, which took
+    /// `seconds`. Appended and flushed before the caller goes on.
+    pub fn record_forward(&mut self, theta: &[f64], k: usize, gamma: c64, seconds: f64) {
+        let id = self.design_id(theta);
+        self.write_line(format!(
+            "F {id} {k} {} {} {seconds:.3}\n",
+            write_exact(gamma.re),
+            write_exact(gamma.im)
+        ))
+        .expect("the journal is writable");
+        self.solves.insert(
+            (id, SolveKind::Forward, k),
+            RecordedSolve {
+                gamma: Some(gamma),
+                grad: None,
+                seconds,
+            },
+        );
+        self.reserve_s = self.reserve_s.max(seconds);
+        self.n_new += 1;
+    }
+
+    /// Records the adjoint of point `k` at `theta`: its gradient, which
+    /// took `seconds`. Appended and flushed before the caller goes on.
+    pub fn record_adjoint(&mut self, theta: &[f64], k: usize, grad: &[f64], seconds: f64) {
+        let id = self.design_id(theta);
+        let list = grad
+            .iter()
+            .map(|v| write_exact(*v))
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.write_line(format!("A {id} {k} {list} {seconds:.3}\n"))
+            .expect("the journal is writable");
+        self.solves.insert(
+            (id, SolveKind::Adjoint, k),
+            RecordedSolve {
+                gamma: None,
+                grad: Some(grad.to_vec()),
+                seconds,
+            },
+        );
+        self.reserve_s = self.reserve_s.max(seconds);
+        self.n_new += 1;
+        self.n_new_adjoint += 1;
+    }
+
+    /// Solves of `kind` on record, from every invocation.
+    #[must_use]
+    pub fn n_recorded(&self, kind: SolveKind) -> usize {
+        self.solves.keys().filter(|(_, s, _)| *s == kind).count()
+    }
+
+    /// Solver seconds of `kind` on record: measured when each solve ran,
+    /// never the time a replay took to read it back.
+    #[must_use]
+    pub fn solver_seconds(&self, kind: SolveKind) -> f64 {
+        self.solves
+            .iter()
+            .filter(|((_, s, _), _)| *s == kind)
+            .map(|(_, r)| r.seconds)
+            .sum()
+    }
+
+    /// Solves of `kind` on record at `theta`, and their solver seconds —
+    /// measured when each ran. `(0, 0.0)` for a design nothing is journaled
+    /// for.
+    #[must_use]
+    pub fn design_solves(&self, theta: &[f64], kind: SolveKind) -> (usize, f64) {
+        let Some(id) = self.ids.get(&design_key(theta)).copied() else {
+            return (0, 0.0);
+        };
+        self.solves
+            .iter()
+            .filter(|((d, s, _), _)| *d == id && *s == kind)
+            .fold((0, 0.0), |(n, t), (_, r)| (n + 1, t + r.seconds))
+    }
+
+    /// Solver time recorded for one point, independent of later adjoints.
+    pub fn point_seconds(&self, theta: &[f64], kind: SolveKind, k: usize) -> Option<f64> {
+        let id = *self.ids.get(&design_key(theta))?;
+        Some(self.solves.get(&(id, kind, k))?.seconds)
+    }
+
+    /// Seconds this invocation has run so far.
+    #[must_use]
+    pub fn elapsed(&self) -> f64 {
+        self.started.elapsed().as_secs_f64()
+    }
 }
 
 /// The knobs of the #1535 parameterization the driver builds, grouped so
@@ -158,6 +712,13 @@ pub struct TcdaDesign {
     pub n_factorizations: usize,
     /// Cells the driver has assembled (forward + adjoint passes).
     pub n_assemblies: usize,
+    /// The solve journal of a restartable run (module docs); `None` solves
+    /// every time.
+    journal: Option<SolveJournal>,
+    /// Adjoint requests answered, a journaled replay included: the logical
+    /// count an uninterrupted run would show, where `n_factorizations` is
+    /// the physical one of this instance.
+    pub n_gradient_calls: usize,
 }
 
 impl TcdaDesign {
@@ -249,7 +810,30 @@ impl TcdaDesign {
             grid: points,
             n_factorizations: 0,
             n_assemblies: 0,
+            journal: None,
+            n_gradient_calls: 0,
         })
+    }
+
+    /// Answers `values` and `gradient` from `journal` where it has the
+    /// solve, appends what it does not, and pauses at a point boundary the
+    /// journal says to (module docs).
+    pub fn set_journal(&mut self, journal: SolveJournal) {
+        self.journal = Some(journal);
+    }
+
+    /// Takes the journal back out, to hand it to another driver on the same
+    /// run directory.
+    #[must_use]
+    pub fn take_journal(&mut self) -> Option<SolveJournal> {
+        self.journal.take()
+    }
+
+    /// The journal, for the run's accounting: how much this invocation
+    /// solved, replayed, and whether it is to pause.
+    #[must_use]
+    pub fn journal(&self) -> Option<&SolveJournal> {
+        self.journal.as_ref()
     }
 
     /// The parameterization (for the constraints and `n_params`).
@@ -449,17 +1033,85 @@ impl MinMaxPoints for TcdaDesign {
     }
 
     fn values(&mut self, x: &[f64]) -> Result<Vec<f64>, EvalError> {
+        // The journal is taken out for the pass: the solves below borrow the
+        // rest of `self`, and it goes back whichever way they end.
+        let mut journal = self.journal.take();
+        let r = self.solve_values(x, journal.as_mut());
+        self.journal = journal;
+        r
+    }
+
+    fn gradient(&mut self, k: usize, x: &[f64]) -> Result<Vec<f64>, EvalError> {
+        self.n_gradient_calls += 1;
+        let mut journal = self.journal.take();
+        let r = self.solve_gradient(k, x, journal.as_mut());
+        self.journal = journal;
+        r
+    }
+}
+
+impl TcdaDesign {
+    /// One assembly plus one solve per point the journal does not have.
+    /// A design whose every point is journaled is not assembled: it solved
+    /// once already, so its mesh was valid and its `Γ` is on record.
+    fn solve_values(
+        &mut self,
+        x: &[f64],
+        mut journal: Option<&mut SolveJournal>,
+    ) -> Result<Vec<f64>, EvalError> {
+        if let Some(j) = journal.as_deref_mut() {
+            if let Some(a) = j.forward_values(x) {
+                j.boundary(false)?;
+                j.count_replays(SolveKind::Forward, self.grid.len());
+                return Ok(a);
+            }
+            j.boundary(true)?;
+        }
         let (cell, _, _) = self.assemble(x)?;
         let mut out = Vec::with_capacity(self.grid.len());
         for i in 0..self.grid.len() {
             let pt = self.grid[i];
-            out.push(self.gamma_at(&cell, pt)?.norm_sqr());
+            let gamma = match journal.as_deref_mut() {
+                Some(j) => {
+                    if let Some(g) = j.forward(x, i) {
+                        j.count_replays(SolveKind::Forward, 1);
+                        g
+                    } else {
+                        j.boundary(true)?;
+                        let t = Instant::now();
+                        let g = self.gamma_at(&cell, pt)?;
+                        j.record_forward(x, i, g, t.elapsed().as_secs_f64());
+                        g
+                    }
+                }
+                None => self.gamma_at(&cell, pt)?,
+            };
+            out.push(gamma.norm_sqr());
         }
         Ok(out)
     }
 
-    fn gradient(&mut self, k: usize, x: &[f64]) -> Result<Vec<f64>, EvalError> {
+    /// One adjoint, or the journal's gradient at exactly this design.
+    fn solve_gradient(
+        &mut self,
+        k: usize,
+        x: &[f64],
+        mut journal: Option<&mut SolveJournal>,
+    ) -> Result<Vec<f64>, EvalError> {
+        if let Some(j) = journal.as_deref_mut() {
+            if let Some(g) = j.adjoint(x, k) {
+                let g = g.to_vec();
+                j.boundary(false)?;
+                j.count_replays(SolveKind::Adjoint, 1);
+                return Ok(g);
+            }
+            j.boundary(true)?;
+        }
+        let t = Instant::now();
         let vjp = self.vjp_at(k, x)?;
+        if let Some(j) = journal {
+            j.record_adjoint(x, k, &vjp.grad, t.elapsed().as_secs_f64());
+        }
         if vjp.grad.len() != self.param.n_params() {
             return Err(EvalError::new(format!(
                 "the adjoint returned {} columns, θ has {}",
