@@ -628,6 +628,34 @@ fn thermal_and_self_heating_reports_validate() {
     }));
     let v = run_and_validate(&["self-heating", &write_spec(&dir, "self_heating", &spec)]);
     assert_eq!(v["kind"], "self_heating");
+
+    // Electromigration lines (issue #2055): evaluated (finite and unlimited
+    // lifetimes) and not evaluated.
+    let mut spec = spec;
+    spec["self_heating"]["electromigration"] = json!([{
+        "physical_group": "layer1",
+        "length_m": 5.0e-5,
+        "atomic_volume_m3": 1.18e-29,
+        "z_star": 4.0,
+        "black": {"a": 1.0e10, "n": 2.0, "ea_ev": 0.9},
+        "blech": {"critical_stress_pa": 4.0e8},
+        "korhonen": {
+            "diffusivity_m2_s": 1.0e-16, "bulk_modulus_pa": 1.0e11,
+            "t_end_s": 1.0e4, "n_cells": 10, "n_steps": 10
+        }
+    }]);
+    let em = |spec: &Value, name: &str| {
+        run_and_validate(&["self-heating", &write_spec(&dir, name, spec)])["electromigration"]
+            .clone()
+    };
+    let v = em(&spec, "em");
+    assert_eq!(v["lines"][0]["black"]["state"], "finite");
+    spec["self_heating"]["terminals"][0]["voltage_v"] = json!(0.0);
+    let v = em(&spec, "em_zero");
+    assert_eq!(v["lines"][0]["black"]["state"], "unlimited");
+    spec["self_heating"]["terminals"][0]["voltage_v"] = json!(1.0e-2);
+    spec["self_heating"]["picard"] = json!({"max_iter": 1});
+    assert_eq!(em(&spec, "em_limit")["status"], "not_evaluated");
 }
 
 #[test]

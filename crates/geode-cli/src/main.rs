@@ -43,6 +43,7 @@ mod dataset;
 mod dispersion;
 mod driven;
 mod eigen;
+mod electromigration;
 mod eqs;
 mod error;
 mod export;
