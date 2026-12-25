@@ -47,6 +47,7 @@ on:
       - 'reference/fixtures/sphere_mie_small/baseline.json'
       - 'reference/fixtures/sphere_pml_small/sphere.msh'
       - 'reference/fixtures/mie_roots/baseline.json'
+      - 'reference/fixture_utils.py'
       - '.github/workflows/jax-sphere-mie.yml'
   pull_request:
     branches: [main]
@@ -63,6 +64,7 @@ on:
       - 'reference/fixtures/sphere_mie_small/baseline.json'
       - 'reference/fixtures/sphere_pml_small/sphere.msh'
       - 'reference/fixtures/mie_roots/baseline.json'
+      - 'reference/fixture_utils.py'
       - '.github/workflows/jax-sphere-mie.yml'
   workflow_dispatch:
     inputs:

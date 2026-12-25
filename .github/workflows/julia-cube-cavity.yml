@@ -55,6 +55,7 @@ on:
       - 'reference/fixtures/sphere_pml/sphere.msh'
       - 'reference/fixtures/sphere_pml/baseline.json'
       - 'reference/fixtures/sphere_pml/julia_baseline.json'
+      - 'reference/fixture_utils.py'
       - '.github/workflows/julia-cube-cavity.yml'
   pull_request:
     branches: [main]
@@ -80,6 +81,7 @@ on:
       - 'reference/fixtures/sphere_pml/sphere.msh'
       - 'reference/fixtures/sphere_pml/baseline.json'
       - 'reference/fixtures/sphere_pml/julia_baseline.json'
+      - 'reference/fixture_utils.py'
       - '.github/workflows/julia-cube-cavity.yml'
   workflow_dispatch:
     inputs:

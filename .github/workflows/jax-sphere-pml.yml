@@ -42,6 +42,7 @@ on:
       - 'reference/jax/requirements.txt'
       - 'reference/fixtures/sphere_pml/jax_baseline.json'
       - 'reference/fixtures/sphere_pml/sphere.msh'
+      - 'reference/fixture_utils.py'
       - '.github/workflows/jax-sphere-pml.yml'
   pull_request:
     branches: [main]
@@ -51,6 +52,7 @@ on:
       - 'reference/jax/requirements.txt'
       - 'reference/fixtures/sphere_pml/jax_baseline.json'
       - 'reference/fixtures/sphere_pml/sphere.msh'
+      - 'reference/fixture_utils.py'
       - '.github/workflows/jax-sphere-pml.yml'
   workflow_dispatch:
     inputs:

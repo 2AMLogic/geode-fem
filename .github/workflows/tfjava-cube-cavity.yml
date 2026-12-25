@@ -72,6 +72,7 @@ on:
       - 'reference/fixtures/sphere_mie_small/baseline.json'
       - 'reference/fixtures/sphere_mie_small/tfjava_baseline.json'
       - 'reference/fixtures/sphere_pml_small/sphere.msh'
+      - 'reference/fixture_utils.py'
       - '.github/workflows/tfjava-cube-cavity.yml'
   pull_request:
     branches: [main]
@@ -97,6 +98,7 @@ on:
       - 'reference/fixtures/sphere_mie_small/baseline.json'
       - 'reference/fixtures/sphere_mie_small/tfjava_baseline.json'
       - 'reference/fixtures/sphere_pml_small/sphere.msh'
+      - 'reference/fixture_utils.py'
       - '.github/workflows/tfjava-cube-cavity.yml'
   workflow_dispatch:
     inputs:
