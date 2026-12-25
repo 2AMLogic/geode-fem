@@ -41,58 +41,29 @@
 //! hard-gates the resulting eigenvalues against both the NumPy J.2
 //! baseline and the committed snapshot; this test exercises the
 //! committed snapshot from the Burn side.
-
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-
-use num_complex::Complex64;
-
-use geode_core::analytic::mie::{MiePolarisation, merged_roots};
-use geode_core::eigen::complex::{ComplexEigenSolver, FaerComplexEigensolver};
-use geode_core::mesh::{R_BUFFER, R_SPHERE};
-use geode_util::eigen::{q_factor_from_lambda, re_k_from_lambda};
-use geode_util::fixture::load_small_sphere_fixture;
-use geode_validation::{Fixture, FixtureFormat};
+//!
+//! The constitutive, anchor, scalar-drift and spectrum bodies (2–5) are
+//! shared with the JAX / Julia / NumPy harnesses through
+//! `common::sphere_mie_ref` (issue #2051); this file
+//! keeps the TF-Java-specific schema, physical-band and sign-signature
+//! checks and one thin `#[test]` per check.
 
 mod common;
-use common::run_burn_mie_pipeline;
 
-/// Q-factor lower band for the TM_1,1 triplet — mirror of
-/// `Q_LOWER_BAND_TM11` in `crates/geode-core/tests/mie_sphere.rs`.
-const Q_LOWER_BAND_TM11: f64 = 1.5;
-
-// No absolute TM_1,1 accuracy band on the 48-node small mesh (issue
-// #986): it measures 17.0 % against the corrected root (Re k 1.38929 vs
-// 1.18710; was 6.6 % against the pre-#986 root 1.30343, inside a now-
-// removed 8 % band). The small fixtures are cross-language agreement
-// fixtures; accuracy is asserted on the full mesh only.
+use common::sphere_mie_ref::{SphereMieBaseline, load_numpy_small_fixture};
 
 /// Per-position absolute |Δ| gate for the TF-Java-vs-NumPy physical
 /// band (matches the JAX / Julia Mie baseline tolerance and the
 /// `gen_tfjava_baseline.py` generation-time assertion).
 const TFJAVA_NUMPY_ABS_TOL: f64 = 1.0e-4;
 
-// ---------------------------------------------------------------------------
-// Fixture paths
-// ---------------------------------------------------------------------------
-
-fn tfjava_fixture_path() -> PathBuf {
-    geode_validation::fixture_path("sphere_mie_small/tfjava_baseline.json")
-}
-
-fn numpy_fixture_path() -> PathBuf {
-    geode_validation::fixture_path("sphere_mie_small/baseline.json")
-}
-
-fn load_tfjava_fixture() -> Fixture {
-    Fixture::load_from(&tfjava_fixture_path(), FixtureFormat::Json)
-        .expect("sphere_mie_small/tfjava_baseline.json should load")
-}
-
-// ---------------------------------------------------------------------------
-// Burn pipeline → complex (K_int, M_int) under the anisotropic UPML.
-// (Mirror of the helper in sphere_mie_jax_reference.rs.)
-// ---------------------------------------------------------------------------
+const BASELINE: SphereMieBaseline = SphereMieBaseline {
+    backend: "TF-Java",
+    file: "tfjava_baseline.json",
+    assert_golden_im_sign: false,
+    check_triplet_median_q: true,
+    gevd_wall_budget_secs: None,
+};
 
 // ---------------------------------------------------------------------------
 // Schema-level tests (no eigensolve)
@@ -100,7 +71,7 @@ fn load_tfjava_fixture() -> Fixture {
 
 #[test]
 fn tfjava_mie_fixture_loads_with_expected_schema() {
-    let fixture = load_tfjava_fixture();
+    let fixture = BASELINE.load();
     assert_eq!(fixture.schema_version, "1");
     assert_eq!(
         fixture.fixture_id,
@@ -163,56 +134,9 @@ fn tfjava_mie_fixture_loads_with_expected_schema() {
     );
 }
 
-#[test]
-fn tfjava_mie_analytic_anchor_matches_mie_roots() {
-    // The fixture re-exports the J.1 catalogue's TM_1,1 root; pin it
-    // against the live `merged_roots` computation.
-    let fixture = load_tfjava_fixture();
-    let anchor = fixture.output_scalar("analytic_tm11_k");
-
-    let n_index = fixture.input_f64("n_index");
-    let analytic = merged_roots(n_index, &[1, 2, 3], R_SPHERE, R_BUFFER, 3);
-    let ground = analytic
-        .iter()
-        .min_by(|a, b| a.k.partial_cmp(&b.k).unwrap())
-        .expect("at least one analytic root");
-    assert_eq!(ground.pol, MiePolarisation::TM);
-    assert_eq!(ground.l, 1);
-    assert_eq!(ground.n, 1);
-    let err = (ground.k - anchor).abs();
-    assert!(
-        err < 1e-9,
-        "fixture analytic_tm11_k = {anchor} vs merged_roots TM_1,1 = {} (|Δ| = {err:.3e})",
-        ground.k
-    );
-}
-
-#[test]
-fn tfjava_mie_consistent_with_numpy_small_baseline() {
-    // Cross-fixture tie: the TF-Java and NumPy J.2 snapshots pin the
-    // same pencil, so their scalar anchors must agree far inside the
-    // per-field tolerances. Catches the two sidecars drifting apart
-    // even if each individually still passes its own Burn gate.
-    let tfjava = load_tfjava_fixture();
-    let numpy = Fixture::load_from(&numpy_fixture_path(), FixtureFormat::Json)
-        .expect("sphere_mie_small/baseline.json should load");
-
-    for (field, tol) in [
-        ("analytic_tm11_k", 1e-12),
-        ("lowest_physical_re_k", 1e-9),
-        ("sigma_zero_lowest_physical_re", 1e-9),
-        ("q_factor_lowest_physical", 1e-6),
-        ("q_median_tm11_triplet", 1e-6),
-        ("strict_mode_window_len", 0.0),
-    ] {
-        let a = tfjava.output_scalar(field);
-        let b = numpy.output_scalar(field);
-        assert!(
-            (a - b).abs() <= tol,
-            "TF-Java vs NumPy snapshot drift on `{field}`: {a} vs {b} (tol {tol:.0e})"
-        );
-    }
-}
+// ---------------------------------------------------------------------------
+// TF-Java-specific checks (no Burn eigensolve)
+// ---------------------------------------------------------------------------
 
 #[test]
 fn tfjava_mie_physical_eigenvalues_agree_with_numpy_canonical() {
@@ -222,9 +146,8 @@ fn tfjava_mie_physical_eigenvalues_agree_with_numpy_canonical() {
     // live JVM output. Unlike the scalar-PML TF-Java fixture there is
     // NO sign canonicalization: both fixtures carry the tensor
     // pencil's native Im(λ) < 0 on this mesh, so the diff is strict.
-    let tfjava = load_tfjava_fixture();
-    let numpy = Fixture::load_from(&numpy_fixture_path(), FixtureFormat::Json)
-        .expect("sphere_mie_small/baseline.json should load");
+    let tfjava = BASELINE.load();
+    let numpy = load_numpy_small_fixture();
 
     let tf_phys = tfjava
         .output_c128("physical_eigenvalues_complex")
@@ -280,7 +203,7 @@ fn tfjava_mie_physical_eigenvalues_have_tensor_pencil_signature() {
     // to Im(λ) > 0 per PR #155). A regenerated fixture that silently
     // re-applied the PR #155 flip would fail here before reaching the
     // eigensolve cross-checks.
-    let fixture = load_tfjava_fixture();
+    let fixture = BASELINE.load();
 
     let sigma_0 = fixture.input_f64("sigma_0");
     assert!(
@@ -311,242 +234,26 @@ fn tfjava_mie_physical_eigenvalues_have_tensor_pencil_signature() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Shared Burn-vs-TF-Java checks (bodies in `common::sphere_mie_ref`)
+// ---------------------------------------------------------------------------
+
 #[test]
-fn tfjava_mie_epsilon_tensor_decodes() {
-    // Bit-exact `epsilon_tensor_diag` round-trip through `input_c128`,
-    // and Burn-side `build_anisotropic_pml_tensor_diag` agreement —
-    // this pins the JVM twin (`SphereMesh.buildAnisotropicPmlTensorDiag`)
-    // contract: the closed-form tensor profile must match Rust
-    // tet-for-tet, axis-for-axis.
-    let fixture = load_tfjava_fixture();
-    let golden_eps = fixture
-        .input_c128("epsilon_tensor_diag")
-        .expect("c128 input decodes");
-
-    let sigma_0 = fixture.input_f64("sigma_0");
-    let n_index = fixture.input_f64("n_index");
-    let k0_ref = fixture.input_f64("k0_ref");
-
-    let sphere = load_small_sphere_fixture();
-    let burn = run_burn_mie_pipeline(&sphere, sigma_0, n_index, k0_ref);
-    assert_eq!(
-        burn.epsilon_tensor_diag_flat.len(),
-        golden_eps.len(),
-        "tensor length mismatch (flattened (n_tets, 3))"
-    );
-
-    let mut max_abs = 0.0_f64;
-    for (i, (got, want)) in burn
-        .epsilon_tensor_diag_flat
-        .iter()
-        .zip(golden_eps.iter())
-        .enumerate()
-    {
-        let err = (got - want).norm();
-        if err > max_abs {
-            max_abs = err;
-        }
-        assert!(
-            err < 1.0e-14,
-            "epsilon_tensor_diag[{i}]: |Δ| = {err:.3e} exceeds 1e-14 \
-             (Burn = {got}, TF-Java = {want})"
-        );
-    }
-    eprintln!(
-        "sphere_mie_small (TF-Java) epsilon_tensor_diag: Burn vs TF-Java max |Δ| = {max_abs:.3e}"
-    );
+fn tfjava_mie_analytic_anchor_matches_mie_roots() {
+    BASELINE.check_analytic_anchor_vs_merged_roots();
 }
 
-// ---------------------------------------------------------------------------
-// Small-mesh spectrum cross-check (default `cargo test`)
-// ---------------------------------------------------------------------------
+#[test]
+fn tfjava_mie_consistent_with_numpy_small_baseline() {
+    BASELINE.check_scalar_anchors_vs_numpy_snapshot();
+}
+
+#[test]
+fn tfjava_mie_epsilon_tensor_decodes() {
+    BASELINE.check_epsilon_tensor_vs_burn();
+}
 
 #[test]
 fn tfjava_mie_small_spectrum_agrees_with_burn() {
-    let fixture = load_tfjava_fixture();
-
-    let sigma_0 = fixture.input_f64("sigma_0");
-    let n_index = fixture.input_f64("n_index");
-    let k0_ref = fixture.input_f64("k0_ref");
-
-    let sphere = load_small_sphere_fixture();
-    let burn = run_burn_mie_pipeline(&sphere, sigma_0, n_index, k0_ref);
-
-    // Mesh-shape integer cross-checks.
-    assert_eq!(burn.n_nodes, fixture.output_scalar("n_nodes") as usize);
-    assert_eq!(burn.n_tets, fixture.output_scalar("n_tets") as usize);
-    assert_eq!(burn.n_edges, fixture.output_scalar("n_edges") as usize);
-    assert_eq!(
-        burn.n_interior_edges,
-        fixture.output_scalar("n_interior_edges") as usize
-    );
-    assert_eq!(
-        burn.spurious_dim,
-        fixture.output_scalar("spurious_dim") as usize
-    );
-
-    // Solve the complex generalized tensor-ε pencil on the Burn side.
-    let n_request = burn.spurious_dim + 8;
-    let solver = FaerComplexEigensolver;
-    let burn_eigvals_faer = solver
-        .smallest_complex_pencil_eigenvalues(
-            burn.k_int_complex.as_ref(),
-            burn.m_int_complex.as_ref(),
-            n_request,
-        )
-        .expect("Burn complex eigensolve on small Mie fixture");
-    let burn_eigvals: Vec<Complex64> = burn_eigvals_faer.to_vec();
-
-    let golden_full = fixture
-        .output_c128("eigenvalues_lowest_complex")
-        .expect("c128 output decodes");
-    assert_eq!(
-        burn_eigvals.len(),
-        golden_full.data.len(),
-        "Burn returned {} eigenvalues, TF-Java baseline has {} — request mismatch",
-        burn_eigvals.len(),
-        golden_full.data.len()
-    );
-
-    let n_spurious_ref = fixture.output_scalar("n_spurious_observed") as usize;
-    assert_eq!(
-        n_spurious_ref, burn.spurious_dim,
-        "n_spurious_observed in fixture should match Burn's spurious_dim"
-    );
-    let golden_physical = fixture
-        .output_c128("physical_eigenvalues_complex")
-        .expect("c128 physical decodes");
-    let physical_take = golden_physical.data.len();
-    assert!(
-        n_spurious_ref + physical_take <= burn_eigvals.len(),
-        "spectrum too short to expose {physical_take} physical modes"
-    );
-    let burn_physical: Vec<Complex64> =
-        burn_eigvals[n_spurious_ref..n_spurious_ref + physical_take].to_vec();
-
-    let mut actual: BTreeMap<String, Vec<Complex64>> = BTreeMap::new();
-    actual.insert(
-        "eigenvalues_lowest_complex".to_string(),
-        burn_eigvals.clone(),
-    );
-    actual.insert(
-        "physical_eigenvalues_complex".to_string(),
-        burn_physical.clone(),
-    );
-
-    let report = geode_validation::compare_complex_against(&fixture, &actual);
-    if !report.passed {
-        eprintln!(
-            "sphere_mie_small (TF-Java) complex-comparator report: {:#?}",
-            report
-        );
-        for f in &report.fields {
-            eprintln!(
-                "  field={} passed={} tol={:.0e} max_abs={:?}",
-                f.field, f.passed, f.tolerance_abs, f.max_abs_error
-            );
-        }
-        panic!("sphere_mie_small complex spectrum disagreed with TF-Java baseline");
-    }
-
-    // Strict cross-IR window (#160): the TM_1,1 triplet.
-    let window_len = fixture.output_scalar("strict_mode_window_len") as usize;
-    assert!(window_len <= physical_take);
-    let mut window_max = 0.0_f64;
-    for (got, want) in burn_physical
-        .iter()
-        .zip(golden_physical.data.iter())
-        .take(window_len)
-    {
-        let err = (got - want).norm();
-        if err > window_max {
-            window_max = err;
-        }
-    }
-    let triplet_spread = burn_physical[window_len - 1].re - burn_physical[0].re;
-    let gap_to_next = burn_physical[window_len].re - burn_physical[window_len - 1].re;
-    assert!(
-        gap_to_next > 2.0 * triplet_spread,
-        "strict mode window does not end at a spectral gap on the Burn side \
-         (spread = {triplet_spread:.4}, gap = {gap_to_next:.4})"
-    );
-
-    // Small-mesh sign note: physical Im(λ) < 0 on the tensor pencil
-    // (mesh-dependent — see sphere_mie_numpy_reference.rs module docs).
-    for (i, lam) in burn_physical.iter().take(window_len).enumerate() {
-        assert!(
-            lam.im <= 1e-10,
-            "Burn physical[{i}] = {lam} has Im(λ) > 0 — the anisotropic \
-             UPML pencil's physical modes carry Im(λ) < 0 on the small mesh"
-        );
-    }
-
-    // J.1 analytic anchor: the lowest-mode relative error vs TM_1,1 is
-    // reported, not asserted (issue #986). This 48-node mesh is a
-    // cross-language agreement fixture; measured 17.0 % (Re k 1.38929 vs
-    // 1.18710). The accuracy band (5 %) lives on the full mesh.
-    let analytic_tm11_k = fixture.output_scalar("analytic_tm11_k");
-    let burn_re_k = re_k_from_lambda(burn_physical[0]);
-    let tfjava_re_k = fixture.output_scalar("lowest_physical_re_k");
-    let burn_rel_err = (burn_re_k - analytic_tm11_k).abs() / analytic_tm11_k;
-    let tfjava_rel_err = (tfjava_re_k - analytic_tm11_k).abs() / analytic_tm11_k;
-    let re_k_delta = (burn_re_k - tfjava_re_k).abs();
-    assert!(
-        re_k_delta
-            < fixture
-                .output_f64("lowest_physical_re_k")
-                .unwrap()
-                .tolerance_abs,
-        "Burn vs TF-Java lowest Re(k): |Δ| = {re_k_delta:.3e}"
-    );
-
-    // Q tripwire on both sides + regression floor.
-    let burn_q = q_factor_from_lambda(burn_physical[0]);
-    let golden_q = fixture.output_f64("q_factor_lowest_physical").unwrap();
-    let tfjava_q = golden_q.data[0];
-    assert!(
-        burn_q > Q_LOWER_BAND_TM11,
-        "Burn lowest-mode Q = {burn_q:.3} below band {Q_LOWER_BAND_TM11}"
-    );
-    assert!(
-        tfjava_q > Q_LOWER_BAND_TM11,
-        "TF-Java lowest-mode Q = {tfjava_q:.3} below band {Q_LOWER_BAND_TM11}"
-    );
-    let q_err = (burn_q - tfjava_q).abs();
-    assert!(
-        q_err < golden_q.tolerance_abs,
-        "q_factor_lowest_physical: Burn = {burn_q:.4}, TF-Java = {tfjava_q:.4}, \
-         |Δ| = {q_err:.3e} exceeds {:.0e}",
-        golden_q.tolerance_abs
-    );
-
-    // Triplet median Q.
-    let mut qs: Vec<f64> = burn_physical[..window_len]
-        .iter()
-        .map(|lam| q_factor_from_lambda(*lam))
-        .collect();
-    qs.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let burn_q_median = qs[window_len / 2];
-    let golden_q_median = fixture.output_f64("q_median_tm11_triplet").unwrap();
-    assert!(
-        burn_q_median > Q_LOWER_BAND_TM11,
-        "Burn TM_1,1 triplet median Q = {burn_q_median:.3} below band {Q_LOWER_BAND_TM11}"
-    );
-    let q_median_err = (burn_q_median - golden_q_median.data[0]).abs();
-    assert!(
-        q_median_err < golden_q_median.tolerance_abs,
-        "q_median_tm11_triplet: Burn = {burn_q_median:.4}, TF-Java = {:.4}, \
-         |Δ| = {q_median_err:.3e}",
-        golden_q_median.data[0]
-    );
-
-    eprintln!(
-        "sphere_mie_small Burn-vs-TF-Java agreement: strict TM_1,1-triplet window \
-         max |Δλ| = {window_max:.3e}; lowest Re(k): Burn {burn_re_k:.5} / TF-Java \
-         {tfjava_re_k:.5} (analytic {analytic_tm11_k:.5}, rel err {:.2}% / {:.2}%; \
-         not asserted); Q: Burn {burn_q:.2} / TF-Java {tfjava_q:.2} (band > \
-         {Q_LOWER_BAND_TM11}); triplet median Q = {burn_q_median:.2}",
-        burn_rel_err * 100.0,
-        tfjava_rel_err * 100.0,
-    );
+    BASELINE.check_spectrum_vs_burn();
 }

@@ -15,6 +15,10 @@
 //! `#[test]` wrappers. `CubeCavityTolerances` (Issue #1656) is the 2-field
 //! table shared by the cube-cavity jax/onnx baseline harnesses, whose whole
 //! comparison body (`compare_burn_cube_cavity_to_baseline`) also lives here.
+//! The small-mesh `sphere_mie_*_reference.rs` harnesses (jax / tfjava /
+//! julia_small / numpy) likewise share their Burn-side check bodies in
+//! the [`sphere_mie_ref`] submodule (Issue #2051), parameterised on a
+//! [`sphere_mie_ref::SphereMieBaseline`].
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
@@ -27,6 +31,15 @@ use std::path::{Path, PathBuf};
 /// bit-exact CSR cross-checks, exactness identities and the Euler
 /// rank pin, parameterised by fixture file name and `fixture_id`.
 pub mod derham_ref;
+
+// ---- Small-mesh sphere-Mie reference harness bodies (issue #2051) ----
+
+/// Shared test bodies for the `sphere_mie_jax_reference.rs` /
+/// `sphere_mie_tfjava_reference.rs` / `sphere_mie_julia_small_reference.rs`
+/// / `sphere_mie_numpy_reference.rs` harnesses: ε-tensor vs Burn, the
+/// TM_1,1 analytic anchor, the scalar anchors vs the NumPy snapshot and
+/// the spectrum vs Burn, parameterised on a [`SphereMieBaseline`].
+pub mod sphere_mie_ref;
 
 use burn::prelude::Backend;
 use burn::tensor::backend::BackendTypes;
