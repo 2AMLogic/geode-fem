@@ -365,31 +365,6 @@ def select_absorbing_physical_modes(
     return candidates[:n_take]
 
 
-# ---------------------------------------------------------------------------
-# Spurious filter (inherited from PEC — algebraic d⁰-rank survives lossy ε)
-# ---------------------------------------------------------------------------
-
-
-def split_spurious_complex(
-    eigvals_complex: np.ndarray, n_spurious: int
-) -> tuple[np.ndarray, np.ndarray]:
-    """Slice the complex spectrum at the precomputed spurious count.
-
-    Algebraic justification: gradients of H¹_0 live in the kernel of
-    curl-curl regardless of complex scaling on the mass; the d⁰-rank
-    classifier carries over from the PEC case unchanged.
-    """
-    eigvals_complex = np.asarray(eigvals_complex, dtype=np.complex128)
-    n_spurious = int(n_spurious)
-    if n_spurious < 0 or n_spurious > len(eigvals_complex):
-        raise ValueError(
-            f"invalid n_spurious={n_spurious}; must be in [0, {len(eigvals_complex)}]"
-        )
-    spurious = eigvals_complex[:n_spurious]
-    physical = eigvals_complex[n_spurious:]
-    return spurious, physical
-
-
 def q_factor(lam: complex) -> float:
     """Quality factor (sign-agnostic): Q = Re(λ) / (2 |Im(λ)|).
 
