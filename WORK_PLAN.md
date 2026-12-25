@@ -4,7 +4,7 @@ Backlog snapshot generated from the current GitHub label state by the Loom Guide
 Everything between the markers below is regenerated; do not edit it by hand.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-25T12:46:30Z (snapshot; compare against live labels)_
+_Generated: 2026-12-25T15:16:32Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -45,7 +45,7 @@ Issues currently being built (`loom:building`).
 - **#1299**: mshio: error Display dumps unbounded hex of remaining input
 - **#2006**: Design A driver: MMA loop at p=2 from a recorded design, with a per-iteration checkpoint
 - **#2059**: Remove four uncalled geode-core methods (HcurlSpace DOF counts, error_bracket, TransientScheme::newmark)
-- **#2067**: Run the example corpus at p=2 before deciding the default element order (#1891)
+- **#2069**: geode check: fits_direct_lu is true for a p=2 solve that runs out of memory above 51 GB
 
 ## PRs Awaiting Review
 
@@ -53,6 +53,7 @@ PRs waiting on Judge (`loom:review-requested`).
 
 - **#1313**: fix: cap hex dump in mshio parse error Display *(held)*
 - **#2063**: refactor(core): remove four uncalled geode-core methods
+- **#2071**: fix(geode-cli): say fits_direct_lu is a DOF limit and memory is not checked
 
 ## Approved (Awaiting Merge)
 
@@ -75,11 +76,11 @@ Issues carrying `loom:curated`.
 - **#2054**: geode thermal / self-heating: report thermo-elastic stress from an optional stress section *(curated)*
 - **#2056**: geode conduction: gradient of the conductance matrix with respect to region conductivity *(curated)*
 - **#2057**: [#841 P4] Opt-in reduced-order S-parameter gradient with adjoint snapshots and an error indicator (library) *(curated)*
-- **#2067**: Run the example corpus at p=2 before deciding the default element order (#1891) *(curated)*
+- **#2069**: geode check: fits_direct_lu is true for a p=2 solve that runs out of memory above 51 GB *(curated)*
 
 ## Proposed (Architect / Hermit)
 
-_None._
+- **#2072**: Share check_quality and run_gmsh across the reference/gmsh fixture generators *(hermit)*
 
 ## Epics
 
@@ -99,9 +100,9 @@ _None._
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 3 |
 | In Progress (`loom:building`) | 4 |
 | Held, no other bucket | 8 |
-| PRs awaiting review | 2 |
+| PRs awaiting review | 3 |
 | Approved PRs awaiting merge | 0 |
 | Curated | 12 |
-| Architect / Hermit proposals | 0 |
+| Architect / Hermit proposals | 1 |
 | Active epics | 5 |
 <!-- guide:plan-body:end -->

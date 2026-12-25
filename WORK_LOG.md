@@ -11,6 +11,8 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ### 2026-12-25
 
+- **PR #2070**: bench: run the geode cookbook at element_order 1 and 2 (#2067)
+- **Issue #2067** (closed): Run the example corpus at p=2 before deciding the default element order (#1891)
 - **PR #2066**: Remove two uncalled Python helpers and an unused serde dependency
 - **PR #2065**: refactor(reference): share one _deterministic_arpack_kwargs across the reference eigensolve modules
 - **PR #2061**: feat(cli): report electromigration lifetime and Blech margin per line in self-heating
