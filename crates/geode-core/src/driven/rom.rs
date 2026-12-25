@@ -133,6 +133,13 @@
 //! would project, but the matching volume `M(ω)` inside the guide does
 //! not.
 //!
+//! # Lumped-port S gradients
+//!
+//! [`DrivenRom::build_with_adjoints`] includes conjugate snapshots without
+//! extra full-order solves. [`DrivenRom::prepare_gradient`] projects one
+//! volume region for repeated evaluations. See [`gradient`] for the
+//! transpose identity and the limits of the residual indicator.
+//!
 //! # Out of scope and follow-on hooks
 //!
 //! - Matched UPML **re-assembled per ω** (the physical open-boundary
@@ -149,6 +156,8 @@
 //! be polynomial in `iω` with fixed matrices. (The committed patch-antenna
 //! tests rebuild their UPML materials per ω and are therefore *not*
 //! PROM-compatible fixtures; see issue #603.)
+
+pub mod gradient;
 
 use burn::tensor::backend::Backend;
 use faer::c64;
@@ -356,6 +365,8 @@ struct ModalData<'a> {
 /// sampling), then [`DrivenRom::evaluate`] at any in-band frequency.
 pub struct DrivenRom<'a> {
     op: &'a DrivenOperator,
+    /// Split each snapshot into real and imaginary columns for gradients.
+    with_adjoints: bool,
     /// Interior dimension `n`.
     n: usize,
     /// Full edge count (for scattering the reconstruction).
@@ -446,6 +457,17 @@ impl<'a> DrivenRom<'a> {
         drive: RomDrive,
         on_snapshot: &mut dyn FnMut(f64),
     ) -> Result<Self, RomError> {
+        Self::build_lumped(op, omegas, settings, drive, false, on_snapshot)
+    }
+
+    fn build_lumped(
+        op: &'a DrivenOperator,
+        omegas: &[f64],
+        settings: &RomSettings,
+        drive: RomDrive,
+        with_adjoints: bool,
+        on_snapshot: &mut dyn FnMut(f64),
+    ) -> Result<Self, RomError> {
         validate_request(omegas, settings)?;
         let drives: Vec<Drive> = match drive {
             RomDrive::Baked => vec![Drive::Baked],
@@ -465,6 +487,7 @@ impl<'a> DrivenRom<'a> {
             }
         };
         let mut rom = Self::new_base(op, drives, None);
+        rom.with_adjoints = with_adjoints;
         rom.run_greedy(omegas, settings, on_snapshot)?;
         Ok(rom)
     }
@@ -698,6 +721,7 @@ impl<'a> DrivenRom<'a> {
         let n_drives = drives.len();
         Self {
             op,
+            with_adjoints: false,
             n,
             n_edges,
             interior_to_full,
@@ -1098,7 +1122,14 @@ impl<'a> DrivenRom<'a> {
                 .iter()
                 .map(|&j| sol.e_edges[j])
                 .collect();
-            grew |= self.add_column(w);
+            if self.with_adjoints {
+                // span{x, conj(x)} = span{Re x, Im x}. Real columns
+                // preserve transpose symmetry through orthogonalization.
+                grew |= self.add_column(w.iter().map(|z| c64::new(z.re, 0.0)).collect());
+                grew |= self.add_column(w.iter().map(|z| c64::new(z.im, 0.0)).collect());
+            } else {
+                grew |= self.add_column(w);
+            }
         }
         Ok(grew)
     }
@@ -1237,6 +1268,25 @@ impl<'a> DrivenRom<'a> {
         if k == 0 {
             return Some(vec![Vec::new(); self.drives.len()]);
         }
+        let a = self.reduced_matrix(omega, coeffs, ys);
+        self.b_hat_r
+            .iter()
+            .zip(&self.drives)
+            .map(|(b_r, &drive)| {
+                let b: Vec<c64> = match drive {
+                    Drive::Baked | Drive::Lumped(_) => b_r.iter().map(|&x| x * omega).collect(),
+                    Drive::Wave(_) => {
+                        let cd = self.drive_coefficient(drive, omega, ys);
+                        b_r.iter().map(|&x| x * cd).collect()
+                    }
+                };
+                dense_solve(&a, &b, k)
+            })
+            .collect()
+    }
+
+    fn reduced_matrix(&self, omega: f64, coeffs: &[c64], ys: &[c64]) -> Vec<c64> {
+        let k = self.basis.len();
         let omega2 = omega * omega;
         let i_omega = c64::new(0.0, omega);
         // Modal families: + j·y_q · conj(u_q) u_qᵀ.
@@ -1267,20 +1317,7 @@ impl<'a> DrivenRom<'a> {
                 a[r * k + c] = v;
             }
         }
-        self.b_hat_r
-            .iter()
-            .zip(&self.drives)
-            .map(|(b_r, &drive)| {
-                let b: Vec<c64> = match drive {
-                    Drive::Baked | Drive::Lumped(_) => b_r.iter().map(|&x| x * omega).collect(),
-                    Drive::Wave(_) => {
-                        let cd = self.drive_coefficient(drive, omega, ys);
-                        b_r.iter().map(|&x| x * cd).collect()
-                    }
-                };
-                dense_solve(&a, &b, k)
-            })
-            .collect()
+        a
     }
 
     /// `η(ω) = max_d ‖A(ω)Vx_{r,d} − c_d b̂_d‖ / (|c_d|·‖b̂_d‖)` via the
