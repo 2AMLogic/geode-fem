@@ -1,0 +1,892 @@
+{
+ "examples": {
+  "capacitance/coax.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 0.2,
+    "mem_cap_gib": 32,
+    "load_start": 28.2,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.011,
+    "binary": "0.10.0 (2200e457e4fe)"
+   },
+   "p2": {
+    "rc": 1,
+    "wall_s": 0.02,
+    "mem_cap_gib": 32,
+    "load_start": 28.2,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "rejected",
+    "peak_gb": 0.007,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "message": "invalid problem spec: element_order = 2 is not supported: `capacitance` specs have no CLI order-2 path: the electrostatic solve is scalar P1 (the scalar P2 kernels exist in the library but are not wired to the CLI)"
+   }
+  },
+  "capacitance/coax_sapphire.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 0.04,
+    "mem_cap_gib": 32,
+    "load_start": 28.2,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.012,
+    "binary": "0.10.0 (2200e457e4fe)"
+   },
+   "p2": {
+    "rc": 1,
+    "wall_s": 0.02,
+    "mem_cap_gib": 32,
+    "load_start": 27.5,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "rejected",
+    "peak_gb": 0.007,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "message": "invalid problem spec: element_order = 2 is not supported: `capacitance` specs have no CLI order-2 path: the electrostatic solve is scalar P1 (the scalar P2 kernels exist in the library but are not wired to the CLI)"
+   }
+  },
+  "capacitance/triax.toml": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 0.04,
+    "mem_cap_gib": 32,
+    "load_start": 27.5,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.011,
+    "binary": "0.10.0 (2200e457e4fe)"
+   },
+   "p2": {
+    "rc": 1,
+    "wall_s": 0.02,
+    "mem_cap_gib": 32,
+    "load_start": 27.5,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "rejected",
+    "peak_gb": 0.007,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "message": "invalid problem spec: element_order = 2 is not supported: `capacitance` specs have no CLI order-2 path: the electrostatic solve is scalar P1 (the scalar P2 kernels exist in the library but are not wired to the CLI)"
+   }
+  },
+  "driven/adaptive_mesh_box.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 1.67,
+    "mem_cap_gib": 32,
+    "load_start": 27.5,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.046,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 0.147,
+    "predicted_wall_s": 1.8
+   },
+   "p2": {
+    "rc": 1,
+    "wall_s": 0.02,
+    "mem_cap_gib": 32,
+    "load_start": 27.5,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "rejected",
+    "peak_gb": 0.007,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "message": "invalid problem spec: element_order = 2 is not supported with `adaptive_mesh`: the adaptive loop's estimator and bisection run at order 1 (Epic #835 x #836); use element_order = 1"
+   }
+  },
+  "driven/adaptive_mesh_s_param.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 5.29,
+    "mem_cap_gib": 32,
+    "load_start": 27.5,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.341,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 0.147,
+    "predicted_wall_s": 5.3
+   },
+   "p2": {
+    "rc": 1,
+    "wall_s": 0.02,
+    "mem_cap_gib": 32,
+    "load_start": 27.3,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "rejected",
+    "peak_gb": 0.007,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "message": "invalid problem spec: element_order = 2 is not supported with `adaptive_mesh`: the adaptive loop's estimator and bisection run at order 1 (Epic #835 x #836); use element_order = 1"
+   }
+  },
+  "driven/microstrip_line.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 102.79,
+    "mem_cap_gib": 32,
+    "load_start": 25.4,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 2.839,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 9.141,
+    "predicted_wall_s": 328.6
+   },
+   "p2": {
+    "rc": -15,
+    "wall_s": 311.79,
+    "mem_cap_gib": 48,
+    "load_start": 8.0,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "not completed",
+    "peak_gb": null,
+    "predicted_peak_gb": 131.154,
+    "predicted_wall_s": 4715.3,
+    "n_interior_dofs": 318616,
+    "fits_direct_lu": true
+   }
+  },
+  "driven/spiral_inductor.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 6.82,
+    "mem_cap_gib": 32,
+    "load_start": 30.8,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.294,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 2.006,
+    "predicted_wall_s": 96.2
+   },
+   "p2": {
+    "rc": 0,
+    "wall_s": 138.94,
+    "mem_cap_gib": 32,
+    "load_start": 30.3,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 7.989,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 28.233,
+    "predicted_wall_s": 1353.4,
+    "n_interior_dofs": 73052,
+    "fits_direct_lu": true
+   },
+   "change_text": "S, 4 freq.: max \\|ΔS\\| 0.0743; L at 1 GHz 0.848 → 0.916 nH (max 8.7 %); Q max 22.0 %",
+   "change": {
+    "max_ds": 0.07433328109316195,
+    "max_dl_pct": 8.68953698711991,
+    "max_dq_pct": 21.978175586384783
+   }
+  },
+  "driven/spiral_inductor_adaptive.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 29.96,
+    "mem_cap_gib": 32,
+    "load_start": 19.7,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.305,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 2.006,
+    "predicted_wall_s": 961.7
+   },
+   "p2": {
+    "rc": 1,
+    "wall_s": 0.05,
+    "mem_cap_gib": 32,
+    "load_start": 25.2,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "rejected",
+    "peak_gb": 0.008,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "message": "invalid problem spec: element_order = 2 is not supported with `sweep.adaptive`: the order-2 reduced-order sweep is not wired to the CLI; use element_order = 1"
+   }
+  },
+  "driven/spiral_inductor_debye.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 11.93,
+    "mem_cap_gib": 32,
+    "load_start": 25.2,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.295,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 2.006,
+    "predicted_wall_s": 96.2
+   },
+   "p2": {
+    "rc": 1,
+    "wall_s": 0.02,
+    "mem_cap_gib": 32,
+    "load_start": 24.8,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "rejected",
+    "peak_gb": 0.008,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "message": "invalid problem spec: element_order = 2 is not supported with `materials[].dispersion`: per-frequency order-2 assembly is not wired to the CLI; use element_order = 1"
+   }
+  },
+  "driven/spiral_inductor_dispersive.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 9.23,
+    "mem_cap_gib": 32,
+    "load_start": 24.8,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.296,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 2.006,
+    "predicted_wall_s": 96.2
+   },
+   "p2": {
+    "rc": 1,
+    "wall_s": 0.02,
+    "mem_cap_gib": 32,
+    "load_start": 23.3,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "rejected",
+    "peak_gb": 0.008,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "message": "invalid problem spec: element_order = 2 is not supported with `materials[].dispersion`: per-frequency order-2 assembly is not wired to the CLI; use element_order = 1"
+   }
+  },
+  "driven/spiral_inductor_drude.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 10.29,
+    "mem_cap_gib": 32,
+    "load_start": 23.3,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.295,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 2.006,
+    "predicted_wall_s": 96.2
+   },
+   "p2": {
+    "rc": 1,
+    "wall_s": 0.02,
+    "mem_cap_gib": 32,
+    "load_start": 20.6,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "rejected",
+    "peak_gb": 0.007,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "message": "invalid problem spec: element_order = 2 is not supported with `materials[].dispersion`: per-frequency order-2 assembly is not wired to the CLI; use element_order = 1"
+   }
+  },
+  "driven/spiral_inductor_rough.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 8.29,
+    "mem_cap_gib": 32,
+    "load_start": 20.6,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.294,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 2.006,
+    "predicted_wall_s": 96.2
+   },
+   "p2": {
+    "rc": 0,
+    "wall_s": 141.85,
+    "mem_cap_gib": 32,
+    "load_start": 21.0,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 7.875,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 28.233,
+    "predicted_wall_s": 1353.4,
+    "n_interior_dofs": 73052,
+    "fits_direct_lu": true
+   },
+   "change_text": "S, 4 freq.: max \\|ΔS\\| 0.0663; L at 1 GHz 0.869 → 0.937 nH (max 8.1 %); Q max 20.0 %",
+   "change": {
+    "max_ds": 0.06627884956959507,
+    "max_dl_pct": 8.117850082498311,
+    "max_dq_pct": 19.97880981312059
+   }
+  },
+  "driven/spiral_inductor_sigma.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 6.78,
+    "mem_cap_gib": 32,
+    "load_start": 27.3,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.296,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 2.006,
+    "predicted_wall_s": 96.2
+   },
+   "p2": {
+    "rc": 0,
+    "wall_s": 134.55,
+    "mem_cap_gib": 32,
+    "load_start": 28.0,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 8.016,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 28.233,
+    "predicted_wall_s": 1353.4,
+    "n_interior_dofs": 73052,
+    "fits_direct_lu": true
+   },
+   "change_text": "S, 4 freq.: max \\|ΔS\\| 0.0727; L at 1 GHz 0.848 → 0.916 nH (max 8.6 %); Q max 25.2 %",
+   "change": {
+    "max_ds": 0.07271666376682624,
+    "max_dl_pct": 8.635369991129808,
+    "max_dq_pct": 25.235267899236526
+   }
+  },
+  "driven/waveguide_lumped_sheet.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 0.16,
+    "mem_cap_gib": 32,
+    "load_start": 25.4,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.019,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 0.147,
+    "predicted_wall_s": 5.3
+   },
+   "p2": {
+    "rc": 0,
+    "wall_s": 2.32,
+    "mem_cap_gib": 32,
+    "load_start": 25.4,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.147,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 2.046,
+    "predicted_wall_s": 73.5,
+    "n_interior_dofs": 4688,
+    "fits_direct_lu": true
+   },
+   "change_text": "S, 3 freq.: max \\|ΔS\\| 0.0383; ε_eff max 0.69 %",
+   "change": {
+    "max_ds": 0.038279392090090264,
+    "max_deps_eff_pct": 0.6867824035597953
+   }
+  },
+  "eigen/box_cavity_p1.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 0.47,
+    "mem_cap_gib": 32,
+    "load_start": 25.4,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.024,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 0.186,
+    "predicted_wall_s": 1.1
+   },
+   "p2": {
+    "rc": 0,
+    "wall_s": 5.43,
+    "mem_cap_gib": 32,
+    "load_start": 24.2,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.253,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 2.59,
+    "predicted_wall_s": 15.5,
+    "n_interior_dofs": 10270,
+    "fits_direct_lu": true
+   },
+   "change_text": "f, 4 modes: mode 0 16.6786 → 16.7595 GHz; max \\|Δf\\| 0.93 %",
+   "change": {
+    "max_df_pct": 0.9321707879295452
+   }
+  },
+  "eigen/box_cavity_p2.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 0.08,
+    "mem_cap_gib": 32,
+    "load_start": 23.4,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.015,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 0.052,
+    "predicted_wall_s": 0.3
+   },
+   "p2": {
+    "rc": 0,
+    "wall_s": 0.79,
+    "mem_cap_gib": 32,
+    "load_start": 23.4,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.038,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 0.714,
+    "predicted_wall_s": 4.3,
+    "n_interior_dofs": 2560,
+    "fits_direct_lu": true
+   },
+   "change_text": "f, 4 modes: mode 0 16.5388 → 16.7634 GHz; max \\|Δf\\| 2.67 %",
+   "change": {
+    "max_df_pct": 2.6736519259163294
+   }
+  },
+  "eigen/lossy_sphere_cavity.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 1.05,
+    "mem_cap_gib": 32,
+    "load_start": 23.4,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.062,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 0.618,
+    "predicted_wall_s": 7.4
+   },
+   "p2": {
+    "rc": 0,
+    "wall_s": 20.79,
+    "mem_cap_gib": 32,
+    "load_start": 23.4,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 1.444,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 8.726,
+    "predicted_wall_s": 104.6,
+    "n_interior_dofs": 19132,
+    "fits_direct_lu": true
+   },
+   "change_text": "f, 5 modes: mode 0 4.3675 → 4.3834 GHz; max \\|Δf\\| 0.39 %; max \\|ΔQ\\| 4e-12 %",
+   "change": {
+    "max_df_pct": 0.3874725861740598,
+    "max_dq_pct": 4.206307840632585e-12
+   }
+  },
+  "eigen/sphere_cavity.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 1.04,
+    "mem_cap_gib": 32,
+    "load_start": 24.9,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.042,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 0.309,
+    "predicted_wall_s": 1.9
+   },
+   "p2": {
+    "rc": 0,
+    "wall_s": 15.5,
+    "mem_cap_gib": 32,
+    "load_start": 24.9,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.805,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 4.363,
+    "predicted_wall_s": 26.1,
+    "n_interior_dofs": 19132,
+    "fits_direct_lu": true
+   },
+   "change_text": "f, 5 modes: mode 0 5.6848 → 5.7131 GHz; max \\|Δf\\| 0.99 %",
+   "change": {
+    "max_df_pct": 0.9889491619273351
+   }
+  },
+  "eqs/eqs_two_layer.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 0.04,
+    "mem_cap_gib": 32,
+    "load_start": 23.7,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.011,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 0.075,
+    "predicted_wall_s": 0.0
+   },
+   "p2": {
+    "rc": 1,
+    "wall_s": 0.02,
+    "mem_cap_gib": 32,
+    "load_start": 23.7,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "rejected",
+    "peak_gb": 0.007,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "message": "invalid problem spec: element_order = 2 is not supported: `eqs` specs have no CLI order-2 path: the EQS solve is scalar P1"
+   }
+  },
+  "extract/slcfet_spiral.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 7.37,
+    "mem_cap_gib": 32,
+    "load_start": 22.8,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.309,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 2.013,
+    "predicted_wall_s": 96.5
+   },
+   "p2": {
+    "rc": 1,
+    "wall_s": 0.02,
+    "mem_cap_gib": 32,
+    "load_start": 22.4,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "rejected",
+    "peak_gb": 0.007,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "message": "invalid problem spec: element_order = 2 is not supported: `extract` specs are not wired to the order-2 driven sweep yet (Epic #836 Phase 5 follow-up)"
+   }
+  },
+  "inductance/coax.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 0.4,
+    "mem_cap_gib": 32,
+    "load_start": 22.4,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.031,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 0.428,
+    "predicted_wall_s": 2.6
+   },
+   "p2": {
+    "rc": 1,
+    "wall_s": 0.02,
+    "mem_cap_gib": 32,
+    "load_start": 22.4,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "rejected",
+    "peak_gb": 0.007,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "message": "invalid problem spec: element_order = 2 is not supported: `inductance` specs have no CLI order-2 path: the magnetostatic P2 kernels are not wired to the CLI"
+   }
+  },
+  "inductance/triax.toml": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 0.68,
+    "mem_cap_gib": 32,
+    "load_start": 22.4,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.031,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 0.428,
+    "predicted_wall_s": 5.1
+   },
+   "p2": {
+    "rc": 1,
+    "wall_s": 0.02,
+    "mem_cap_gib": 32,
+    "load_start": 22.4,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "rejected",
+    "peak_gb": 0.007,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "message": "invalid problem spec: element_order = 2 is not supported: `inductance` specs have no CLI order-2 path: the magnetostatic P2 kernels are not wired to the CLI"
+   }
+  },
+  "mesh/guard_ring.spec.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 0.85,
+    "mem_cap_gib": 32,
+    "load_start": 35.7,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.039,
+    "binary": "0.10.0 (2200e457e4fe)"
+   },
+   "p2": {
+    "rc": 1,
+    "wall_s": 0.02,
+    "mem_cap_gib": 32,
+    "load_start": 35.7,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "rejected",
+    "peak_gb": 0.008,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "message": "invalid problem spec: element_order = 2 is not supported: `capacitance` specs have no CLI order-2 path: the electrostatic solve is scalar P1 (the scalar P2 kernels exist in the library but are not wired to the CLI)"
+   }
+  },
+  "mesh/shielded_microstrip.spec.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 1.98,
+    "mem_cap_gib": 32,
+    "load_start": 35.7,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.128,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 1.359,
+    "predicted_wall_s": 8.1
+   },
+   "p2": {
+    "rc": 1,
+    "wall_s": 0.02,
+    "mem_cap_gib": 32,
+    "load_start": 34.9,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "rejected",
+    "peak_gb": 0.007,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "message": "invalid problem spec: element_order = 2 is not supported: `inductance` specs have no CLI order-2 path: the magnetostatic P2 kernels are not wired to the CLI"
+   }
+  },
+  "mesh/spiral_inductor.spec.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 2.68,
+    "mem_cap_gib": 32,
+    "load_start": 34.9,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.22,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 2.251,
+    "predicted_wall_s": 27.0
+   },
+   "p2": {
+    "rc": 0,
+    "wall_s": 34.65,
+    "mem_cap_gib": 32,
+    "load_start": 34.9,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 6.952,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 31.709,
+    "predicted_wall_s": 380.0,
+    "n_interior_dofs": 67388,
+    "fits_direct_lu": true
+   },
+   "change_text": "S, 1 freq.: max \\|ΔS\\| 0.017; L at 1 GHz 0.724 → 0.792 nH (max 9.4 %)",
+   "change": {
+    "max_ds": 0.01702012577741387,
+    "max_dl_pct": 9.444988725904803
+   }
+  },
+  "sensitivity/capacitance_coax.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 3.57,
+    "mem_cap_gib": 32,
+    "load_start": 22.4,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.047,
+    "binary": "0.10.0 (2200e457e4fe)"
+   },
+   "p2": {
+    "rc": 1,
+    "wall_s": 0.02,
+    "mem_cap_gib": 32,
+    "load_start": 21.7,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "rejected",
+    "peak_gb": 0.008,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "message": "invalid problem spec: element_order = 2 is not supported: `capacitance` specs have no CLI order-2 path: the electrostatic solve is scalar P1 (the scalar P2 kernels exist in the library but are not wired to the CLI)"
+   }
+  },
+  "sensitivity/driven_spiral.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 25.31,
+    "mem_cap_gib": 32,
+    "load_start": 21.7,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.307,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 2.006,
+    "predicted_wall_s": 48.1
+   },
+   "p2": {
+    "rc": 1,
+    "wall_s": 0.02,
+    "mem_cap_gib": 32,
+    "load_start": 20.9,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "rejected",
+    "peak_gb": 0.008,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "message": "invalid problem spec: element_order = 2 is not supported with `sensitivity`: p=2 sensitivities need Epic #836 Phase 4; use element_order = 1"
+   }
+  },
+  "sensitivity/eigen_box_cavity.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 0.06,
+    "mem_cap_gib": 32,
+    "load_start": 20.9,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.014,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 0.022,
+    "predicted_wall_s": 0.1
+   },
+   "p2": {
+    "rc": 1,
+    "wall_s": 0.02,
+    "mem_cap_gib": 32,
+    "load_start": 20.9,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "rejected",
+    "peak_gb": 0.007,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "message": "invalid problem spec: element_order = 2 is not supported with `sensitivity`: p=2 sensitivities need Epic #836 Phase 4; use element_order = 1"
+   }
+  },
+  "sensitivity/inductance_triax.toml": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 5.29,
+    "mem_cap_gib": 32,
+    "load_start": 20.9,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 0.033,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 0.428,
+    "predicted_wall_s": 5.1
+   },
+   "p2": {
+    "rc": 1,
+    "wall_s": 0.02,
+    "mem_cap_gib": 32,
+    "load_start": 22.9,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "rejected",
+    "peak_gb": 0.007,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "message": "invalid problem spec: element_order = 2 is not supported: `inductance` specs have no CLI order-2 path: the magnetostatic P2 kernels are not wired to the CLI"
+   }
+  },
+  "sensitivity/microstrip_strip_width.json": {
+   "p1": {
+    "rc": 0,
+    "wall_s": 200.83,
+    "mem_cap_gib": 32,
+    "load_start": 21.1,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "pass",
+    "peak_gb": 4.231,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "predicted_peak_gb": 9.141,
+    "predicted_wall_s": 109.5
+   },
+   "p2": {
+    "rc": 1,
+    "wall_s": 0.02,
+    "mem_cap_gib": 32,
+    "load_start": 35.7,
+    "host": "loom-crew-3",
+    "threads": 8,
+    "status": "rejected",
+    "peak_gb": 0.008,
+    "binary": "0.10.0 (2200e457e4fe)",
+    "message": "invalid problem spec: element_order = 2 is not supported with `sensitivity`: p=2 sensitivities need Epic #836 Phase 4; use element_order = 1"
+   }
+  }
+ },
+ "earlier_attempts": [
+  {
+   "spec": "driven/microstrip_line.json",
+   "order": 2,
+   "check_rc": 0,
+   "rc": -15,
+   "wall_s": 222.65,
+   "rss_kib": null,
+   "load_start": 9.7,
+   "mem_cap_gib": 40,
+   "host": "loom-crew-3",
+   "threads": 8
+  }
+ ]
+}
