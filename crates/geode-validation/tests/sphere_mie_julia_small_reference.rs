@@ -39,32 +39,23 @@
 //! ```sh
 //! cargo test -p geode-validation --test sphere_mie_julia_small_reference
 //! ```
+//!
+//! The constitutive, anchor and Burn-vs-Julia spectrum bodies (2, 3, 5)
+//! are shared with the JAX / TF-Java / NumPy harnesses through
+//! `common::sphere_mie_ref` (issue #2051); this file keeps the
+//! Julia-specific schema, mesh-count, Julia-vs-NumPy and comparator
+//! round-trip checks and one thin `#[test]` per check. Unlike the
+//! other three, the Julia spectrum check pins `Im(λ) < 0` on the
+//! fixture's own band too and does not check the triplet median Q.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
 use num_complex::Complex64;
 
-use geode_core::analytic::mie::{MiePolarisation, merged_roots};
-use geode_core::eigen::complex::{ComplexEigenSolver, FaerComplexEigensolver};
-use geode_core::mesh::{R_BUFFER, R_SPHERE};
-use geode_util::eigen::{q_factor_from_lambda, re_k_from_lambda};
-use geode_util::fixture::load_small_sphere_fixture;
 use geode_validation::diff::FieldStatus;
-use geode_validation::{Fixture, FixtureFormat};
 
 mod common;
-use common::run_burn_mie_pipeline;
-
-/// Q-factor lower band for the TM_1,1 triplet — mirror of
-/// `Q_LOWER_BAND_TM11` in `crates/geode-core/tests/mie_sphere.rs`.
-const Q_LOWER_BAND_TM11: f64 = 1.5;
-
-// No absolute TM_1,1 accuracy band on the 48-node small mesh (issue
-// #986): it measures 17.0 % against the corrected root (Re k 1.38929 vs
-// 1.18710; was 6.6 % against the pre-#986 root 1.30343, inside a now-
-// removed 8 % band). The small fixtures are cross-language agreement
-// fixtures; accuracy is asserted on the full mesh only.
+use common::sphere_mie_ref::{SphereMieBaseline, load_numpy_small_fixture};
 
 /// Julia-vs-NumPy cross-IR floor — same rationale as the PML small
 /// tiebreaker (LAPACK-vs-LAPACK measured ~1e-13; the wide gate
@@ -72,27 +63,13 @@ const Q_LOWER_BAND_TM11: f64 = 1.5;
 /// toolchain split without flapping).
 const JULIA_NUMPY_ABS_TOL: f64 = 5.0e-3;
 
-// ---------------------------------------------------------------------------
-// Fixture paths
-// ---------------------------------------------------------------------------
-
-fn julia_fixture_path() -> PathBuf {
-    geode_validation::fixture_path("sphere_mie_small/julia_baseline.json")
-}
-
-fn numpy_fixture_path() -> PathBuf {
-    geode_validation::fixture_path("sphere_mie_small/baseline.json")
-}
-
-fn load_julia_fixture() -> Fixture {
-    Fixture::load_from(&julia_fixture_path(), FixtureFormat::Json)
-        .expect("sphere_mie_small/julia_baseline.json should load")
-}
-
-// ---------------------------------------------------------------------------
-// Burn pipeline → complex (K_int, M_int) — same construction as
-// sphere_mie_numpy_reference.rs (kept in lockstep).
-// ---------------------------------------------------------------------------
+const BASELINE: SphereMieBaseline = SphereMieBaseline {
+    backend: "Julia",
+    file: "julia_baseline.json",
+    assert_golden_im_sign: true,
+    check_triplet_median_q: false,
+    gevd_wall_budget_secs: None,
+};
 
 // ---------------------------------------------------------------------------
 // Schema-level tests (no eigensolve)
@@ -100,7 +77,7 @@ fn load_julia_fixture() -> Fixture {
 
 #[test]
 fn julia_mie_small_fixture_loads_with_expected_schema() {
-    let fixture = load_julia_fixture();
+    let fixture = BASELINE.load();
     assert_eq!(
         fixture.fixture_id,
         "sphere_mie_small/n48_aniso_upml_mie_julia"
@@ -162,102 +139,13 @@ fn julia_mie_small_fixture_loads_with_expected_schema() {
 
 #[test]
 fn julia_mie_small_mesh_counts_match_small_mesh() {
-    let fixture = load_julia_fixture();
+    let fixture = BASELINE.load();
     assert_eq!(fixture.output_scalar("n_nodes") as usize, 48);
     assert_eq!(fixture.output_scalar("n_tets") as usize, 197);
     assert_eq!(fixture.output_scalar("n_edges") as usize, 259);
     assert_eq!(fixture.output_scalar("n_interior_edges") as usize, 214);
     assert_eq!(fixture.output_scalar("spurious_dim") as usize, 31);
     assert_eq!(fixture.output_scalar("n_spurious_observed") as usize, 31);
-}
-
-#[test]
-fn julia_mie_small_analytic_anchor_matches_burn_and_j1() {
-    // The fixture re-exports the J.1 catalogue's TM_1,1 root; pin it
-    // against the live Burn computation and the J.1 fixture.
-    let fixture = load_julia_fixture();
-    let anchor = fixture.output_scalar("analytic_tm11_k");
-
-    let n_index = fixture.input_f64("n_index");
-    let analytic = merged_roots(n_index, &[1, 2, 3], R_SPHERE, R_BUFFER, 3);
-    let ground = analytic
-        .iter()
-        .min_by(|a, b| a.k.partial_cmp(&b.k).unwrap())
-        .expect("at least one analytic root");
-    assert_eq!(ground.pol, MiePolarisation::TM);
-    assert_eq!(ground.l, 1);
-    assert_eq!(ground.n, 1);
-    let err = (ground.k - anchor).abs();
-    assert!(
-        err < 1e-9,
-        "Julia fixture analytic_tm11_k = {anchor} vs merged_roots TM_1,1 = {} (|Δ| = {err:.3e})",
-        ground.k
-    );
-
-    let j1 = Fixture::load_from(
-        &geode_validation::fixture_path("mie_roots/baseline.json"),
-        FixtureFormat::Json,
-    )
-    .expect("mie_roots baseline.json should load");
-    let pols = j1.output_f64("root_pol").unwrap().data.clone();
-    let ls = j1.output_f64("root_l").unwrap().data.clone();
-    let ns = j1.output_f64("root_n").unwrap().data.clone();
-    let ks = j1.output_f64("root_k").unwrap().data.clone();
-    let tm11_j1 = (0..ks.len())
-        .find(|&i| {
-            pols[i].round() as i64 == 1 && ls[i].round() as i64 == 1 && ns[i].round() as i64 == 1
-        })
-        .map(|i| ks[i])
-        .expect("TM_1,1 in the J.1 catalogue");
-    assert!(
-        (tm11_j1 - anchor).abs() < 1e-12,
-        "Julia fixture analytic_tm11_k = {anchor} vs J.1 catalogue TM_1,1 = {tm11_j1}"
-    );
-}
-
-#[test]
-fn julia_mie_small_epsilon_tensor_matches_burn() {
-    // The Julia-built diagonal UPML tensor must match Burn's
-    // `build_anisotropic_pml_tensor_diag` at the f64 floor — pure host
-    // math on both sides, no eigensolve.
-    let fixture = load_julia_fixture();
-    let golden_eps = fixture
-        .input_c128("epsilon_tensor_diag")
-        .expect("c128 input decodes");
-
-    let sigma_0 = fixture.input_f64("sigma_0");
-    let n_index = fixture.input_f64("n_index");
-    let k0_ref = fixture.input_f64("k0_ref");
-
-    let sphere = load_small_sphere_fixture();
-    let burn = run_burn_mie_pipeline(&sphere, sigma_0, n_index, k0_ref);
-    assert_eq!(
-        burn.epsilon_tensor_diag_flat.len(),
-        golden_eps.len(),
-        "tensor length mismatch (flattened (n_tets, 3))"
-    );
-
-    let mut max_abs = 0.0_f64;
-    for (i, (got, want)) in burn
-        .epsilon_tensor_diag_flat
-        .iter()
-        .zip(golden_eps.iter())
-        .enumerate()
-    {
-        let err = (got - want).norm();
-        if err > max_abs {
-            max_abs = err;
-        }
-        assert!(
-            err < 1.0e-14,
-            "epsilon_tensor_diag[{i}]: |Δ| = {err:.3e} exceeds 1e-14 \
-             (Burn = {got}, Julia = {want})"
-        );
-    }
-    eprintln!(
-        "sphere_mie_small Julia tensor: Burn vs Julia max |Δ| = {max_abs:.3e} \
-         (anisotropic UPML tensor round-trips through c128 at f64 floor)"
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -269,9 +157,8 @@ fn julia_mie_small_agrees_with_numpy_at_full_scope() {
     // LAPACK ZGGEV (Julia) vs LAPACK ZGGEV (scipy) on the identical
     // tensor-ε pencil — measured ~1e-13; 5e-3 floor per the #160
     // tiebreaker rationale. Scope [0..4] (all 5 physical modes).
-    let julia_fixture = load_julia_fixture();
-    let numpy_fixture = Fixture::load_from(&numpy_fixture_path(), FixtureFormat::Json)
-        .expect("NumPy sphere_mie_small baseline.json should load");
+    let julia_fixture = BASELINE.load();
+    let numpy_fixture = load_numpy_small_fixture();
 
     let julia_phys = julia_fixture
         .output_c128("physical_eigenvalues_complex")
@@ -327,180 +214,12 @@ fn julia_mie_small_agrees_with_numpy_at_full_scope() {
 }
 
 // ---------------------------------------------------------------------------
-// Burn vs Julia spectrum (default `cargo test` — ~214-DOF complex GEVD)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn julia_mie_small_spectrum_agrees_with_burn() {
-    let fixture = load_julia_fixture();
-
-    let sigma_0 = fixture.input_f64("sigma_0");
-    let n_index = fixture.input_f64("n_index");
-    let k0_ref = fixture.input_f64("k0_ref");
-
-    let sphere = load_small_sphere_fixture();
-    let burn = run_burn_mie_pipeline(&sphere, sigma_0, n_index, k0_ref);
-
-    // Mesh-shape integer cross-checks.
-    assert_eq!(burn.n_nodes, fixture.output_scalar("n_nodes") as usize);
-    assert_eq!(burn.n_tets, fixture.output_scalar("n_tets") as usize);
-    assert_eq!(burn.n_edges, fixture.output_scalar("n_edges") as usize);
-    assert_eq!(
-        burn.n_interior_edges,
-        fixture.output_scalar("n_interior_edges") as usize
-    );
-    assert_eq!(
-        burn.spurious_dim,
-        fixture.output_scalar("spurious_dim") as usize
-    );
-
-    // Solve the complex generalized tensor-ε pencil on the Burn side.
-    let n_request = burn.spurious_dim + 8;
-    let solver = FaerComplexEigensolver;
-    let burn_eigvals_faer = solver
-        .smallest_complex_pencil_eigenvalues(
-            burn.k_int_complex.as_ref(),
-            burn.m_int_complex.as_ref(),
-            n_request,
-        )
-        .expect("Burn complex eigensolve on small Mie fixture");
-    let burn_eigvals: Vec<Complex64> = burn_eigvals_faer.to_vec();
-
-    let golden_full = fixture
-        .output_c128("eigenvalues_lowest_complex")
-        .expect("c128 output decodes");
-    assert_eq!(
-        burn_eigvals.len(),
-        golden_full.data.len(),
-        "Burn returned {} eigenvalues, Julia baseline has {} — request mismatch",
-        burn_eigvals.len(),
-        golden_full.data.len()
-    );
-
-    let n_spurious_ref = fixture.output_scalar("n_spurious_observed") as usize;
-    assert_eq!(n_spurious_ref, burn.spurious_dim);
-    let golden_physical = fixture
-        .output_c128("physical_eigenvalues_complex")
-        .expect("c128 physical decodes");
-    let physical_take = golden_physical.data.len();
-    let burn_physical: Vec<Complex64> =
-        burn_eigvals[n_spurious_ref..n_spurious_ref + physical_take].to_vec();
-
-    // Full-slice + physical-band comparison via the c128 comparator
-    // (per-field tolerances from the fixture: 5e-4 / 1e-4).
-    let mut actual: BTreeMap<String, Vec<Complex64>> = BTreeMap::new();
-    actual.insert(
-        "eigenvalues_lowest_complex".to_string(),
-        burn_eigvals.clone(),
-    );
-    actual.insert(
-        "physical_eigenvalues_complex".to_string(),
-        burn_physical.clone(),
-    );
-    let report = geode_validation::compare_complex_against(&fixture, &actual);
-    if !report.passed {
-        eprintln!("sphere_mie_small Julia comparator report: {:#?}", report);
-        panic!("Burn complex spectrum disagreed with the Julia small-mesh baseline");
-    }
-
-    // Strict cross-IR window (#160 cluster closure): the TM_1,1
-    // triplet, closed at a spectral gap on the Burn side too.
-    let window_len = fixture.output_scalar("strict_mode_window_len") as usize;
-    assert!(window_len <= physical_take);
-    let mut window_max = 0.0_f64;
-    for (got, want) in burn_physical
-        .iter()
-        .zip(golden_physical.data.iter())
-        .take(window_len)
-    {
-        window_max = window_max.max((got - want).norm());
-    }
-    let triplet_spread = burn_physical[window_len - 1].re - burn_physical[0].re;
-    let gap_to_next = burn_physical[window_len].re - burn_physical[window_len - 1].re;
-    assert!(
-        gap_to_next > 2.0 * triplet_spread,
-        "strict mode window does not end at a spectral gap on the Burn side \
-         (spread = {triplet_spread:.4}, gap = {gap_to_next:.4}) — \
-         cluster-closure convention (#160) violated"
-    );
-
-    // Small-mesh anisotropic-pencil sign: physical Im(λ) < 0 on both
-    // sides (mesh-dependent — see PR #179 schema doc).
-    for (i, (lam_burn, lam_julia)) in burn_physical
-        .iter()
-        .zip(golden_physical.data.iter())
-        .take(window_len)
-        .enumerate()
-    {
-        assert!(
-            lam_burn.im <= 1e-10,
-            "Burn physical[{i}] = {lam_burn} has Im(λ) > 0 — small-mesh \
-             anisotropic UPML pencil carries Im(λ) < 0"
-        );
-        assert!(
-            lam_julia.im <= 1e-10,
-            "Julia physical[{i}] = {lam_julia:?} has Im(λ) > 0 — small-mesh \
-             anisotropic UPML pencil carries Im(λ) < 0"
-        );
-    }
-
-    // J.1 analytic anchor: the lowest-mode relative error vs TM_1,1 is
-    // reported, not asserted (issue #986). This 48-node mesh is a
-    // cross-language agreement fixture; measured 17.0 % (Re k 1.38929 vs
-    // 1.18710). The accuracy band (5 %) lives on the full mesh. Burn-vs-Julia Re(k) is
-    // still held to the fixture floor below.
-    let analytic_tm11_k = fixture.output_scalar("analytic_tm11_k");
-    let burn_re_k = re_k_from_lambda(burn_physical[0]);
-    let julia_re_k = fixture.output_scalar("lowest_physical_re_k");
-    let burn_rel_err = (burn_re_k - analytic_tm11_k).abs() / analytic_tm11_k;
-    let julia_rel_err = (julia_re_k - analytic_tm11_k).abs() / analytic_tm11_k;
-    let re_k_delta = (burn_re_k - julia_re_k).abs();
-    assert!(
-        re_k_delta
-            < fixture
-                .output_f64("lowest_physical_re_k")
-                .unwrap()
-                .tolerance_abs,
-        "Burn vs Julia lowest Re(k): |Δ| = {re_k_delta:.3e}"
-    );
-
-    // Q tripwire (Q_LOWER_BAND_TM11) on both sides + regression floor.
-    let burn_q = q_factor_from_lambda(burn_physical[0]);
-    let golden_q = fixture.output_f64("q_factor_lowest_physical").unwrap();
-    let julia_q = golden_q.data[0];
-    assert!(
-        burn_q > Q_LOWER_BAND_TM11,
-        "Burn lowest-mode Q = {burn_q:.3} below band {Q_LOWER_BAND_TM11}"
-    );
-    assert!(
-        julia_q > Q_LOWER_BAND_TM11,
-        "Julia lowest-mode Q = {julia_q:.3} below band {Q_LOWER_BAND_TM11}"
-    );
-    let q_err = (burn_q - julia_q).abs();
-    assert!(
-        q_err < golden_q.tolerance_abs,
-        "q_factor_lowest_physical: Burn = {burn_q:.4}, Julia = {julia_q:.4}, \
-         |Δ| = {q_err:.3e} exceeds {:.0e}",
-        golden_q.tolerance_abs
-    );
-
-    eprintln!(
-        "sphere_mie_small Burn vs Julia agreement: strict TM_1,1-triplet window \
-         max |Δλ| = {window_max:.3e}; lowest Re(k): Burn {burn_re_k:.5} / Julia \
-         {julia_re_k:.5} (analytic {analytic_tm11_k:.5}, rel err {:.2}% / {:.2}%; \
-         not asserted); Q: Burn {burn_q:.2} / Julia {julia_q:.2} (band > {Q_LOWER_BAND_TM11})",
-        burn_rel_err * 100.0,
-        julia_rel_err * 100.0
-    );
-}
-
-// ---------------------------------------------------------------------------
 // Comparator round-trip
 // ---------------------------------------------------------------------------
 
 #[test]
 fn julia_mie_small_complex_comparator_self_round_trip() {
-    let fixture = load_julia_fixture();
+    let fixture = BASELINE.load();
 
     let mut complex_actual: BTreeMap<String, Vec<Complex64>> = BTreeMap::new();
     for (name, output) in fixture.iter_outputs() {
@@ -528,4 +247,24 @@ fn julia_mie_small_complex_comparator_self_round_trip() {
             diff.field
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Shared Burn-vs-Julia checks (bodies in `common::sphere_mie_ref`)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn julia_mie_small_analytic_anchor_matches_burn_and_j1() {
+    BASELINE.check_analytic_anchor_vs_merged_roots();
+    BASELINE.check_analytic_anchor_vs_j1_catalogue();
+}
+
+#[test]
+fn julia_mie_small_epsilon_tensor_matches_burn() {
+    BASELINE.check_epsilon_tensor_vs_burn();
+}
+
+#[test]
+fn julia_mie_small_spectrum_agrees_with_burn() {
+    BASELINE.check_spectrum_vs_burn();
 }
