@@ -1645,14 +1645,18 @@ pub struct OrderComparison {
     pub peak_memory_gb_p1: f64,
     /// `peak_memory_gb / peak_memory_gb_p1`.
     pub memory_ratio: f64,
-    /// Interior DOF count above which direct LU runs out of memory
-    /// (memory-abundance experiment, about 1M DOF).
+    /// Interior DOF count at or above which `fits_direct_lu` is `false`
+    /// (about 1M, from the memory-abundance experiment). A count only:
+    /// smaller systems can run out of memory on a given machine.
     pub direct_lu_dof_limit: usize,
-    /// `false` when the order-2 system is at or above the direct-LU limit
-    /// (or the iterative solver is selected, which has no order-2 path).
+    /// `false` when the order-2 system is at or above
+    /// `direct_lu_dof_limit` (or the iterative solver is selected, which has
+    /// no order-2 path). `true` is **not** a statement that the solve fits
+    /// in memory: neither `peak_memory_gb` nor the machine's memory is
+    /// looked at.
     pub fits_direct_lu: bool,
-    /// Plain-language verdict, including the order-1 numbers when order 2
-    /// will not fit.
+    /// Plain-language verdict against the DOF limit (memory is not
+    /// checked), including the order-1 numbers when order 2 is over it.
     pub verdict: String,
     /// `"p1_anchor_linear_in_nnz"`: no order-2 anchor measurement exists.
     pub memory_model: &'static str,

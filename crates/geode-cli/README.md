@@ -3104,8 +3104,12 @@ The report's `mesh` block records `element_order` and `n_dofs` (global DOFs
 before PEC elimination); `n_interior` is the order-2 system size. At order 2
 `geode check` adds `resources.order_comparison`: exact order-2 `n_dofs` and
 `nnz` (from the DOF tables, no assembly), the DOF / nnz / memory ratios
-against order 1 on the same mesh, and `fits_direct_lu` with a plain verdict
-(direct LU runs out of memory near 1M DOF). Memory reuses the order-1
+against order 1 on the same mesh, and `fits_direct_lu` with a plain verdict.
+`fits_direct_lu` is a DOF-count test only (`n_interior_p2` under
+`direct_lu_dof_limit`, about 1M). It does not compare `peak_memory_gb` with the
+machine's memory, so `true` does not mean the solve will run:
+`examples/driven/microstrip_line.json` at order 2 (318 616 DOF, under the
+limit) ran out of memory under a 48 GiB cap (#2069). Memory reuses the order-1
 anchor linear in `nnz`; there is **no order-2 anchor measurement yet**, so
 `peak_memory_confidence` stays `"order_of_magnitude"`.
 

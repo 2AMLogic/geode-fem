@@ -7084,7 +7084,7 @@
       "description": "What `element_order = 2` costs relative to order 1 on the same mesh\n(`geode check`, issue #1265). DOF and nnz counts are **exact** (from the\norder-2 DOF tables, no assembly); memory is the order-1 anchor's\nlinear-in-nnz model applied to the order-2 pattern, with no order-2\nanchor measurement yet, so it stays `order_of_magnitude`.",
       "properties": {
         "direct_lu_dof_limit": {
-          "description": "Interior DOF count above which direct LU runs out of memory\n(memory-abundance experiment, about 1M DOF).",
+          "description": "Interior DOF count at or above which `fits_direct_lu` is `false`\n(about 1M, from the memory-abundance experiment). A count only:\nsmaller systems can run out of memory on a given machine.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
@@ -7095,7 +7095,7 @@
           "type": "number"
         },
         "fits_direct_lu": {
-          "description": "`false` when the order-2 system is at or above the direct-LU limit\n(or the iterative solver is selected, which has no order-2 path).",
+          "description": "`false` when the order-2 system is at or above\n`direct_lu_dof_limit` (or the iterative solver is selected, which has\nno order-2 path). `true` is **not** a statement that the solve fits\nin memory: neither `peak_memory_gb` nor the machine's memory is\nlooked at.",
           "type": "boolean"
         },
         "memory_model": {
@@ -7148,7 +7148,7 @@
           "type": "number"
         },
         "verdict": {
-          "description": "Plain-language verdict, including the order-1 numbers when order 2\nwill not fit.",
+          "description": "Plain-language verdict against the DOF limit (memory is not\nchecked), including the order-1 numbers when order 2 is over it.",
           "type": "string"
         }
       },
