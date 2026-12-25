@@ -9,8 +9,16 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 - [2026-10](work_log/WORK_LOG_2026-10.md)
 
+### 2026-12-25
+
+- **PR #2052**: docs(geode-cli): correct the PEC-only conductor statements in the layout section
+- **Issue #1255** (closed): [#1251 P1b] Layout schema v2 for IC stacks — holes, 45°, via nets, finite-σ shells, SG13G2 stackup import
+
 ### 2026-12-24
 
+- **PR #2050**: Share the spiral generator's MSH parser and quality helpers in generate_patch_fixture.py
+- **PR #2047**: chore: bump version to 0.10.0
+- **Issue #2049** (closed): Share the spiral generator's MSH parser and quality helpers in generate_patch_fixture.py (~170 duplicated lines)
 - **PR #1648**: docs: cover every feature merged since v0.9.0 in CHANGELOG [Unreleased]
 - **Issue #1626** (closed): Bring CHANGELOG [Unreleased] up to date with features merged since v0.9.0
 
