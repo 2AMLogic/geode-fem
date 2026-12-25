@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Breaking changes to the `geode-core` public API are recorded as a `**Breaking (`geode-core` library):**` bullet under `### Changed` (pre-1.0, a minor version bump may break; a patch bump will not).
 
+## [Unreleased]
+
+### Changed
+
+- **Breaking (`geode-core` library):** removed four uncalled public methods (#2059): `HcurlSpace::edge_dof_count` and `face_dof_count` (use `edge_dofs(e).len()` / `face_dofs(f).len()`), `ErrorEstimate::error_bracket` (use `relative_error_bracket`, which is relative to `‖E_h‖_E`, or divide `eta` by the `VALIDATED_EFFECTIVITY` bounds for the absolute range) and `TransientScheme::newmark` (use `from_newmark_beta_gamma(0.25, 0.5)`).
+
 ## [0.10.0] - 2026-12-24
 
 ### Added

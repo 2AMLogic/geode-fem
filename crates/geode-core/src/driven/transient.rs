@@ -114,10 +114,10 @@ pub enum TransientError {
 ///
 /// See the module docs for the coefficient relations and the
 /// unconditional-stability / second-order guarantee. Construct with
-/// [`TransientScheme::generalized_alpha`] (or [`TransientScheme::newmark`]
-/// for the classic average-acceleration limit), or, for the instability
-/// tripwire, with [`TransientScheme::from_newmark_beta_gamma`] to force a
-/// deliberately conditionally-stable `(β, γ)`.
+/// [`TransientScheme::generalized_alpha`], or with
+/// [`TransientScheme::from_newmark_beta_gamma`] for a raw Newmark `(β, γ)`:
+/// `(¼, ½)` is the classic average-acceleration scheme, and the instability
+/// tripwire uses it to force a deliberately conditionally-stable pair.
 #[derive(Debug, Clone, Copy)]
 pub struct TransientScheme {
     /// `α_m` — the acceleration-average shift.
@@ -152,18 +152,6 @@ impl TransientScheme {
             alpha_f,
             beta,
             gamma,
-        }
-    }
-
-    /// Classic Newmark average-acceleration (`α_m = α_f = 0`, `β = ¼`,
-    /// `γ = ½`) — the trapezoidal, zero-dissipation limit, identical to
-    /// `generalized_alpha(1.0)` in accuracy but with no α-shifts.
-    pub fn newmark() -> Self {
-        Self {
-            alpha_m: 0.0,
-            alpha_f: 0.0,
-            beta: 0.25,
-            gamma: 0.5,
         }
     }
 
