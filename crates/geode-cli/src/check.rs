@@ -992,7 +992,8 @@ mod tests {
         // Issue #2069: under the limit is not "fits this machine", whatever
         // memory is predicted, since none is compared.
         assert!(
-            fits.verdict.starts_with("order 2 is under the direct-LU DOF limit"),
+            fits.verdict
+                .starts_with("order 2 is under the direct-LU DOF limit"),
             "{}",
             fits.verdict
         );
