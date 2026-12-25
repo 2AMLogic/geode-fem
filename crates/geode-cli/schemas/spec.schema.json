@@ -160,6 +160,48 @@
       ],
       "type": "object"
     },
+    "BlackSpec": {
+      "additionalProperties": false,
+      "description": "Constants of Black's equation `MTTF = A |j|⁻ⁿ exp(Eₐ / k_B T)`.",
+      "properties": {
+        "a": {
+          "description": "Prefactor `A` in s·(A/m²)ⁿ (finite, `> 0`).",
+          "format": "double",
+          "type": "number"
+        },
+        "ea_ev": {
+          "description": "Activation energy `Eₐ` in eV (finite, `>= 0`).",
+          "format": "double",
+          "type": "number"
+        },
+        "n": {
+          "description": "Current-density exponent `n` (finite, `> 0`).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "a",
+        "n",
+        "ea_ev"
+      ],
+      "type": "object"
+    },
+    "BlechSpec": {
+      "additionalProperties": false,
+      "description": "Constants of the Blech test `j L < (jL)_crit = 2 Ω σ_crit / (|Z*| e ρ)`\n(`L`, `Ω`, `Z*` are on the line).",
+      "properties": {
+        "critical_stress_pa": {
+          "description": "Critical stress `σ_crit` in Pa (finite, `> 0`). This is the critical\n**peak tensile stress** at the depleted end, relative to the\nstress-free initial state, **not** the stress difference along the\nline. If your source gives the difference, pass half of it.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "critical_stress_pa"
+      ],
+      "type": "object"
+    },
     "BlochPathSpec": {
       "additionalProperties": false,
       "description": "`eigen.bloch` along a k-path.",
@@ -609,6 +651,77 @@
         "n_modes",
         "unit",
         "shift"
+      ],
+      "type": "object"
+    },
+    "ElectromigrationLineSpec": {
+      "additionalProperties": false,
+      "description": "One interconnect line of `self_heating.electromigration` (issue #2055),\nevaluated with [`geode_core::postproc::electromigration`].\n\n`j` is the volume average of `|J|` over the region and `T` the volume\naverage of the temperature, both from the converged solution; `ρ` is the\nregion's own `σ(T)` law at that temperature. At least one of `black`,\n`blech` and `korhonen` must be given. **No material constant is\ndefaulted.** All values are SI.",
+      "properties": {
+        "atomic_volume_m3": {
+          "description": "Atomic volume `Ω` in m³ (finite, `> 0`). Required by `blech` and\n`korhonen`, rejected otherwise.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "black": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlackSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Black's-equation lifetime."
+        },
+        "blech": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlechSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Blech short-length immortality test."
+        },
+        "korhonen": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KorhonenSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Korhonen stress evolution under the DC current."
+        },
+        "length_m": {
+          "description": "Line length `L` in m (finite, `> 0`). Required by `blech` and\n`korhonen`, rejected otherwise. It is not derived from the mesh.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "physical_group": {
+          "description": "A volume region listed in `self_heating.regions` with\n`sigma_ref_s_m > 0`. Each region may be named once.",
+          "type": "string"
+        },
+        "z_star": {
+          "description": "Effective charge number `Z*` (finite; non-zero for `blech`).\nRequired by `blech` and `korhonen`, rejected otherwise.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "physical_group"
       ],
       "type": "object"
     },
@@ -1131,6 +1244,47 @@
       },
       "required": [
         "paths"
+      ],
+      "type": "object"
+    },
+    "KorhonenSpec": {
+      "additionalProperties": false,
+      "description": "Constants of the Korhonen 1-D stress-evolution solve on a line with\nblocked ends (`L`, `Ω`, `Z*` are on the line). The stress starts at zero.",
+      "properties": {
+        "bulk_modulus_pa": {
+          "description": "Effective bulk modulus `B` in Pa (finite, `> 0`).",
+          "format": "double",
+          "type": "number"
+        },
+        "diffusivity_m2_s": {
+          "description": "Atomic diffusivity `D` in m²/s **at the operating temperature**\n(finite, `> 0`); no temperature law is applied to it.",
+          "format": "double",
+          "type": "number"
+        },
+        "n_cells": {
+          "description": "Finite-volume cells along the line (`>= 2`).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "n_steps": {
+          "description": "Backward-Euler time steps (`>= 1`).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "t_end_s": {
+          "description": "End time in s (finite, `>= 0`).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "diffusivity_m2_s",
+        "bulk_modulus_pa",
+        "t_end_s",
+        "n_cells",
+        "n_steps"
       ],
       "type": "object"
     },
@@ -1964,6 +2118,13 @@
       "additionalProperties": false,
       "description": "Electro-thermal self-heating (`geode self-heating`, issue #1804).\n\nCouples the DC conduction solve (Joule heat `σ|∇φ|²`) with the steady\nheat solve through the core's relaxed Picard iteration\n([`geode_core::assembly::thermal::solve_self_heating`]). `materials`\nmust be empty; every volume region must be listed in `regions`.",
       "properties": {
+        "electromigration": {
+          "description": "Electromigration lines to evaluate on the converged solution\n(issue #2055; optional). See [`ElectromigrationLineSpec`].",
+          "items": {
+            "$ref": "#/$defs/ElectromigrationLineSpec"
+          },
+          "type": "array"
+        },
         "fixed_temperatures": {
           "description": "Fixed-temperature surfaces (`≥ 1`, distinct).",
           "items": {

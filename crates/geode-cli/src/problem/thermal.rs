@@ -167,6 +167,7 @@ pub(super) fn validate_heat(spec: &ProblemSpec) -> Result<(), CliError> {
                 )));
             }
         }
+        validate_electromigration(h)?;
         let p = &h.picard;
         if let Some(w) = p.relaxation
             && !(w > 0.0 && w <= 1.0)
@@ -184,6 +185,91 @@ pub(super) fn validate_heat(spec: &ProblemSpec) -> Result<(), CliError> {
             return Err(invalid(
                 "self_heating.picard.max_iter and runaway_growth_iters must be >= 1",
             ));
+        }
+    }
+    Ok(())
+}
+
+/// Scalar rules of `self_heating.electromigration` (issue #2055).
+fn validate_electromigration(h: &SelfHeatingSpec) -> Result<(), CliError> {
+    for (i, line) in h.electromigration.iter().enumerate() {
+        let g = &line.physical_group;
+        let at = format!("self_heating.electromigration[{g}]");
+        let Some(region) = h.regions.iter().find(|r| &r.physical_group == g) else {
+            return Err(invalid(format!(
+                "{at}.physical_group: `{g}` is not listed in self_heating.regions"
+            )));
+        };
+        if h.electromigration[..i]
+            .iter()
+            .any(|o| &o.physical_group == g)
+        {
+            return Err(invalid(format!(
+                "self_heating.electromigration names region `{g}` more than once"
+            )));
+        }
+        if region.sigma_ref_s_m == 0.0 {
+            return Err(invalid(format!(
+                "self_heating.regions[{g}].sigma_ref_s_m is 0, but {at} needs a conducting region"
+            )));
+        }
+        if line.black.is_none() && line.blech.is_none() && line.korhonen.is_none() {
+            return Err(invalid(format!(
+                "{at} asks for no model: give `black`, `blech` and/or `korhonen`"
+            )));
+        }
+        let check = |field: &str, v: f64, ok: bool, rule: &str| {
+            if v.is_finite() && ok {
+                Ok(())
+            } else {
+                Err(invalid(format!("{at}.{field} must be {rule} (got {v})")))
+            }
+        };
+        let positive = |field: &str, v: f64| check(field, v, v > 0.0, "finite and > 0");
+        let non_negative = |field: &str, v: f64| check(field, v, v >= 0.0, "finite and >= 0");
+        // `L`, `Ω` and `Z*` are shared by Blech and Korhonen.
+        let needs_line = line.blech.is_some() || line.korhonen.is_some();
+        for (field, v) in [
+            ("length_m", line.length_m),
+            ("atomic_volume_m3", line.atomic_volume_m3),
+            ("z_star", line.z_star),
+        ] {
+            match v {
+                None if needs_line => {
+                    return Err(invalid(format!(
+                        "{at}.{field} is required by `blech` and `korhonen`"
+                    )));
+                }
+                Some(_) if !needs_line => {
+                    return Err(invalid(format!(
+                        "{at}.{field} is only used by `blech` and `korhonen`, and neither is given"
+                    )));
+                }
+                Some(v) if field == "z_star" => {
+                    let ok = line.blech.is_none() || v != 0.0;
+                    check(field, v, ok, "finite (and non-zero for `blech`)")?;
+                }
+                Some(v) => positive(field, v)?,
+                None => {}
+            }
+        }
+        if let Some(b) = &line.black {
+            positive("black.a", b.a)?;
+            positive("black.n", b.n)?;
+            non_negative("black.ea_ev", b.ea_ev)?;
+        }
+        if let Some(b) = &line.blech {
+            positive("blech.critical_stress_pa", b.critical_stress_pa)?;
+        }
+        if let Some(k) = &line.korhonen {
+            positive("korhonen.diffusivity_m2_s", k.diffusivity_m2_s)?;
+            positive("korhonen.bulk_modulus_pa", k.bulk_modulus_pa)?;
+            non_negative("korhonen.t_end_s", k.t_end_s)?;
+            if k.n_cells < 2 || k.n_steps < 1 {
+                return Err(invalid(format!(
+                    "{at}.korhonen needs n_cells >= 2 and n_steps >= 1"
+                )));
+            }
         }
     }
     Ok(())
@@ -300,6 +386,17 @@ pub(super) fn resolve_self_heating(
         .map(|r| r.physical_group.as_str())
         .collect();
     let (idx, regions) = assign_regions(&names, &tags.heat_region, tagged)?;
+    if let Some(r) = regions.iter().find(|r| {
+        r.n_tets == 0
+            && h.electromigration
+                .iter()
+                .any(|l| l.physical_group == r.name)
+    }) {
+        return Err(invalid(format!(
+            "self_heating.electromigration[{}].physical_group has no tets in the mesh",
+            r.name
+        )));
+    }
     let mut terminals = Vec::with_capacity(h.terminals.len());
     for (t, &tag) in h.terminals.iter().zip(&tags.heat_terminal) {
         let s = surface(&t.surface, tag, "self-heating terminal")?;
