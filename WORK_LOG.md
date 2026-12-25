@@ -11,6 +11,12 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 ### 2026-12-25
 
+- **PR #2066**: Remove two uncalled Python helpers and an unused serde dependency
+- **PR #2065**: refactor(reference): share one _deterministic_arpack_kwargs across the reference eigensolve modules
+- **PR #2061**: feat(cli): report electromigration lifetime and Blech margin per line in self-heating
+- **Issue #2064** (closed): Remove two uncalled Python helpers and an unused serde dependency in reference and viz code
+- **Issue #2060** (closed): Share one _deterministic_arpack_kwargs across the four reference eigensolve modules
+- **Issue #2055** (closed): geode self-heating: report electromigration lifetime and Blech margin per line
 - **PR #2058**: refactor(validation): share sphere_mie harness bodies via tests/common/sphere_mie_ref.rs
 - **Issue #2051** (closed): Consolidate the sphere-Mie reference test bodies copied across four backends into tests/common (~600 LOC)
 - **PR #2052**: docs(geode-cli): correct the PEC-only conductor statements in the layout section

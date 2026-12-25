@@ -4,7 +4,7 @@ Backlog snapshot generated from the current GitHub label state by the Loom Guide
 Everything between the markers below is regenerated; do not edit it by hand.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-25T09:16:21Z (snapshot; compare against live labels)_
+_Generated: 2026-12-25T12:46:30Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -29,9 +29,8 @@ _None._
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
 - **#2054**: geode thermal / self-heating: report thermo-elastic stress from an optional stress section
+- **#2056**: geode conduction: gradient of the conductance matrix with respect to region conductivity
 - **#2057**: [#841 P4] Opt-in reduced-order S-parameter gradient with adjoint snapshots and an error indicator (library)
-- **#2059**: Remove four uncalled geode-core methods (HcurlSpace DOF counts, error_bracket, TransientScheme::newmark)
-- **#2060**: Share one _deterministic_arpack_kwargs across the four reference eigensolve modules
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -45,15 +44,15 @@ Issues currently being built (`loom:building`).
 
 - **#1299**: mshio: error Display dumps unbounded hex of remaining input
 - **#2006**: Design A driver: MMA loop at p=2 from a recorded design, with a per-iteration checkpoint
-- **#2055**: geode self-heating: report electromigration lifetime and Blech margin per line
-- **#2056**: geode conduction: gradient of the conductance matrix with respect to region conductivity
+- **#2059**: Remove four uncalled geode-core methods (HcurlSpace DOF counts, error_bracket, TransientScheme::newmark)
+- **#2067**: Run the example corpus at p=2 before deciding the default element order (#1891)
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#1313**: fix: cap hex dump in mshio parse error Display *(held)*
-- **#2061**: feat(cli): report electromigration lifetime and Blech margin per line in self-heating
+- **#2063**: refactor(core): remove four uncalled geode-core methods
 
 ## Approved (Awaiting Merge)
 
@@ -74,13 +73,13 @@ Issues carrying `loom:curated`.
 - **#1581**: [#1537 P4c-4] Design A: p=2 re-centre and Palace Floquet cross-check *(curated)*
 - **#2006**: Design A driver: MMA loop at p=2 from a recorded design, with a per-iteration checkpoint *(curated)*
 - **#2054**: geode thermal / self-heating: report thermo-elastic stress from an optional stress section *(curated)*
-- **#2055**: geode self-heating: report electromigration lifetime and Blech margin per line *(curated)*
 - **#2056**: geode conduction: gradient of the conductance matrix with respect to region conductivity *(curated)*
 - **#2057**: [#841 P4] Opt-in reduced-order S-parameter gradient with adjoint snapshots and an error indicator (library) *(curated)*
+- **#2067**: Run the example corpus at p=2 before deciding the default element order (#1891) *(curated)*
 
 ## Proposed (Architect / Hermit)
 
-- **#2060**: Share one _deterministic_arpack_kwargs across the four reference eigensolve modules *(hermit)*
+_None._
 
 ## Epics
 
@@ -97,12 +96,12 @@ Issues carrying `loom:curated`.
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
 | Important | 2 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 4 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 3 |
 | In Progress (`loom:building`) | 4 |
 | Held, no other bucket | 8 |
 | PRs awaiting review | 2 |
 | Approved PRs awaiting merge | 0 |
 | Curated | 12 |
-| Architect / Hermit proposals | 1 |
+| Architect / Hermit proposals | 0 |
 | Active epics | 5 |
 <!-- guide:plan-body:end -->
