@@ -9,8 +9,8 @@ Interactive workbench & validation ledger: **[https://geode.2amlogic.com](https:
 ## Quickstart (`geode` CLI)
 
 ```sh
-# Install from tag v0.9.0 (or build from checkout: cargo build --release -p geode-cli)
-cargo install --locked --git https://github.com/2AMLogic/geode-fem --tag v0.9.0 geode-cli
+# Install from tag v0.10.0 (or build from checkout: cargo build --release -p geode-cli)
+cargo install --locked --git https://github.com/2AMLogic/geode-fem --tag v0.10.0 geode-cli
 
 # Validate a JSON/TOML problem spec + Gmsh mesh and inspect DOF/memory estimates (no solve)
 geode check crates/geode-cli/examples/driven/spiral_inductor.json
@@ -24,7 +24,7 @@ geode eigen       crates/geode-cli/examples/eigen/sphere_cavity.json -o modes.js
 geode extract     crates/geode-cli/examples/extract/slcfet_spiral.json -o l0.json
 geode capacitance crates/geode-cli/examples/capacitance/coax.json --spice coax_c.sp
 
-# Verify exact adjoint sensitivities against finite differences, or run inverse design (on main)
+# Verify exact adjoint sensitivities against finite differences, or run inverse design
 geode driven   crates/geode-cli/examples/sensitivity/microstrip_strip_width.json --check-gradient
 geode optimize design_opt.json -o opt_report.json --outdir opt_run/
 ```
@@ -229,7 +229,7 @@ pinned to a release **tag** (not a branch):
 
 ```toml
 [dependencies]
-geode-core = { git = "https://github.com/2AMLogic/geode-fem", tag = "v0.9.0" }
+geode-core = { git = "https://github.com/2AMLogic/geode-fem", tag = "v0.10.0" }
 ```
 
 Pin a commit (`rev = "<sha>"`) only to pick up unreleased work.
