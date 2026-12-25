@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Breaking changes to the `geode-core` public API are recorded as a `**Breaking (`geode-core` library):**` bullet under `### Changed` (pre-1.0, a minor version bump may break; a patch bump will not).
 
+## [Unreleased]
+
+### Changed
+
+- `geode check` at order 2: the `resources.order_comparison.verdict` text and the field descriptions now say that `fits_direct_lu` is a DOF-count limit and that memory was not checked (#2069). A report could read "order 2 fits direct LU" for a solve that runs out of memory. Field names and values are unchanged; only the wording differs.
+
 ## [0.10.0] - 2026-12-24
 
 ### Added
