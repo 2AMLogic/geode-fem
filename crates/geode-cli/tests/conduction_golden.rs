@@ -660,6 +660,59 @@ fn refined_parallel_bar_rejects_unresolved_gradient_in_both_terminal_orders() {
     }
 }
 
+#[test]
+fn parallel_bar_does_not_hide_an_unresolved_end_layer_gradient() {
+    let dir = Scratch::new("geode-", "conduction-parallel-end-layers");
+    let path = write_parallel_bars(&dir, 12, 3.0, 1.0, true, |x, y| match (y, x) {
+        (0, 0) => "first",
+        (0, 1) => "weak",
+        (0, 2) => "last",
+        _ => "parallel",
+    });
+    for terminals in [["a", "b"], ["b", "a"]] {
+        let mut s = spec(
+            &path,
+            json!({
+                "materials": [
+                    {"physical_group": "first", "conductivity_s_m": 1e-75},
+                    {"physical_group": "weak", "conductivity_s_m": 1e-150},
+                    {"physical_group": "last", "conductivity_s_m": 1e-75},
+                    {"physical_group": "parallel", "conductivity_s_m": 1e-75}
+                ],
+                "conduction": {"terminals": terminals},
+                "sensitivity": {"parameters": [
+                    {"kind": "sigma", "physical_group": "first"},
+                    {"kind": "sigma", "physical_group": "last"}
+                ]}
+            }),
+        );
+        for fd in [false, true] {
+            if fd {
+                s["sensitivity"]["fd_check"] = json!({});
+            }
+            let path = cli_support::write_spec(&dir, "end-layers.json", &s);
+            let out = cli_support::geode_spec(&["conduction"], &path);
+            if out.status.success() {
+                let report = cli_support::json(&out);
+                let dr = &report["resistance_sensitivities"]["entries"];
+                let dg = &report["sensitivities"]["entries"];
+                for k in 0..2 {
+                    let actual = dr[k]["gradient"].as_f64().unwrap();
+                    assert!(
+                        rel(actual, -9000.0) < TOL,
+                        "{terminals:?}, fd={fd}: {actual}"
+                    );
+                    let transfer = dg[4 * k + 1]["gradient"].as_f64().unwrap();
+                    assert!(rel(transfer, -1e-153) < TOL, "transfer {transfer:e}");
+                }
+            } else {
+                let msg = cli_support::error_of(&out, "solve_failed");
+                assert!(msg.contains("unresolved conduct"), "{msg}");
+            }
+        }
+    }
+}
+
 /// Two unit-cross-section bars separated by one millimetre, with common
 /// end contacts or with the upper bar electrically isolated.
 fn write_parallel_bars(

@@ -140,12 +140,14 @@ pub struct ConductionSystem<M = TetMesh> {
     /// √volume times the sum of the free-node basis gradient norms. Maps
     /// a nodal voltage error to an element L² field error.
     field_error_weight: Vec<f64>,
+    /// Balance group per conducting element. Groups beyond the reduced
+    /// blocks contain a single element with only prescribed voltages.
     element_block: Vec<Option<usize>>,
     sqrt_path_resistance: Vec<f64>,
     block_terminals: Vec<Vec<usize>>,
     /// Terminal with the largest estimated anchoring conductance in each block.
     block_anchor: Vec<Option<usize>>,
-    /// Integral of -∇N for contact test functions on incident elements.
+    /// Block-local contact index, incident element, and integral of -∇N.
     reactions: Vec<(usize, usize, [f64; 3])>,
     #[cfg(test)]
     back_solves: std::sync::atomic::AtomicUsize,
@@ -181,7 +183,7 @@ struct UnitSolutions {
     drops: Vec<Vec<f64>>,
     first_phi: Vec<f64>,
     /// Estimated L² field resolution for each element, across the unit drives.
-    field_roundoff: Vec<f64>,
+    field_error: Vec<f64>,
     max_residual: f64,
 }
 
@@ -244,7 +246,7 @@ pub struct ConductionSolution {
     pub power_volume: f64,
     /// `Σ g (V_i − u_i)²` (W): dissipation in the lumped resistors.
     pub power_resistors: f64,
-    /// Net supplied power (W), evaluated relative to a current-carrying contact.
+    /// Net supplied power (W), summed from work relative to a contact in each block.
     pub power_terminals: f64,
     /// `|P_volume + P_resistors − Σ V_i I_i| / max(|Σ V_i I_i|, tiny)`.
     pub power_rel_mismatch: f64,
@@ -690,34 +692,36 @@ fn assemble_elements<M, const N: usize>(
         if element_resistance_bound[t] == 0.0 {
             continue;
         }
-        // Every pair of free nodes of this element occurs in k_red.
-        if let Some(d) = element.iter().find_map(|&n| dof_of_node[n as usize]) {
-            let block = block_of_dof[d];
-            element_block[t] = Some(block);
-            path_resistance_bound[block] += element_resistance_bound[t];
-            let mut touches_pin = false;
-            for &node in element {
-                if let Some(k) = owner[node as usize] {
-                    block_terminals[block].push(k);
-                    if g_hat[k].is_none() {
-                        touches_pin = true;
-                        consider_anchor(block, k, element_resistance_bound[t].recip());
-                    }
-                }
+        // Every pair of free nodes of this element occurs in k_red. An
+        // all-pinned element has no solve block but still supplies reactions.
+        let contacts = element.iter().filter_map(|&node| owner[node as usize]);
+        let Some(d) = element.iter().find_map(|&n| dof_of_node[n as usize]) else {
+            element_block[t] = Some(block_terminals.len());
+            block_terminals.push(contacts.collect());
+            continue;
+        };
+        let block = block_of_dof[d];
+        element_block[t] = Some(block);
+        path_resistance_bound[block] += element_resistance_bound[t];
+        let mut touches_pin = false;
+        for k in contacts {
+            block_terminals[block].push(k);
+            if g_hat[k].is_none() {
+                touches_pin = true;
+                consider_anchor(block, k, element_resistance_bound[t].recip());
             }
-            // For every incident element with a pinned node, e_d² / R_t
-            // is bounded by the error energy in that element. These
-            // energies add, giving parallel paths to the prescribed voltage.
-            if touches_pin {
-                for &node in element {
-                    let node = node as usize;
-                    if owner[node].is_none()
-                        && let Some(d) = dof_of_node[node]
-                    {
-                        direct_conductance[d] = (direct_conductance[d]
-                            + element_resistance_bound[t].recip())
-                        .min(f64::MAX);
-                    }
+        }
+        // For every incident element with a pinned node, e_d² / R_t
+        // is bounded by the error energy in that element. These
+        // energies add, giving parallel paths to the prescribed voltage.
+        if touches_pin {
+            for &node in element {
+                let node = node as usize;
+                if owner[node].is_none()
+                    && let Some(d) = dof_of_node[node]
+                {
+                    direct_conductance[d] =
+                        (direct_conductance[d] + element_resistance_bound[t].recip()).min(f64::MAX);
                 }
             }
         }
@@ -725,6 +729,10 @@ fn assemble_elements<M, const N: usize>(
     for terminals in &mut block_terminals {
         terminals.sort_unstable();
         terminals.dedup();
+    }
+    for (contact, element, _) in &mut reactions {
+        let block = element_block[*element].unwrap();
+        *contact = block_terminals[block].binary_search(contact).unwrap();
     }
     Ok(ConductionSystem {
         field_error_weight,
@@ -784,10 +792,8 @@ impl<M> ConductionSystem<M> {
     /// Bound the error using the *unassembled* residual. Along a path to
     /// a voltage pin, Cauchy-Schwarz gives |e_node|² ≤ R_path (eᵀKe).
     /// Since eᵀKe = eᵀr, its square root is at most Σᵢ √R_path,i |rᵢ|.
-    /// Within each independent block compare this bound to a lower bound
-    /// on each element's field energy norm (its nodal voltage span divided
-    /// by √R_element), and to each external resistor's energy norm. An
-    /// ordinary, resolved drive can finish after its first back-solve.
+    /// Compare that bound to a lower bound on each element and external
+    /// resistor's energy norm. A resolved drive can finish after its initial solve.
     fn fields_resolved(&self, mesh: &M, voltages: &[Dd], phi: &[Dd], rhs: &[f64]) -> bool {
         let mut errors = vec![0.0; self.n_blocks];
         for ((&residual, &block), &factor) in rhs
@@ -807,9 +813,9 @@ impl<M> ConductionSystem<M> {
             return false;
         }
         for (t, &resistance) in self.element_resistance_bound.iter().enumerate() {
-            if resistance == 0.0 {
+            let Some(&error) = self.element_block[t].and_then(|block| errors.get(block)) else {
                 continue;
-            }
+            };
             let nodes = (self.element_nodes)(mesh, t);
             let origin = phi[nodes[0] as usize];
             let (mut min, mut max) = (0.0_f64, 0.0_f64);
@@ -818,7 +824,6 @@ impl<M> ConductionSystem<M> {
                 min = min.min(drop);
                 max = max.max(drop);
             }
-            let error = self.element_block[t].map_or(0.0, |block| errors[block]);
             if error > tol * ((max - min) / resistance.sqrt()) {
                 return false;
             }
@@ -945,7 +950,18 @@ impl<M> ConductionSystem<M> {
                         "unresolved conduction: potential refinement {reason}"
                     )));
                 }
-                return Ok(Potential { phi, residual });
+                // Keep the defect before masking stalled blocks. Scaling by
+                // the local diagonal gives its voltage scale at each unknown.
+                let voltage_defect = r
+                    .iter()
+                    .zip(&self.scale)
+                    .map(|(residual, &scale)| residual.hi.abs() * scale * scale)
+                    .collect();
+                return Ok(Potential {
+                    phi,
+                    residual,
+                    voltage_defect,
+                });
             }
             let delta = self.back_solve(&rhs);
             if delta.iter().any(|d| !d.is_finite()) {
@@ -1040,12 +1056,13 @@ impl<M> ConductionSystem<M> {
 
     fn check_balance(
         &self,
+        block: usize,
         currents: &[Dd],
         dissipated: Dd,
         supplied: Dd,
-    ) -> Result<f64, ElectrostaticError> {
-        // A tiny final voltage correction does not guarantee accurate contact
-        // reactions in a stiff region. Test the fields that will be published.
+    ) -> Result<(), ElectrostaticError> {
+        // Normalize before summing so that an independent load cannot hide
+        // a current defect in a weak branch.
         let scale = currents.iter().map(|i| i.hi.abs()).fold(0.0, f64::max);
         let imbalance = if scale == 0.0 {
             0.0
@@ -1057,8 +1074,7 @@ impl<M> ConductionSystem<M> {
                 .hi
                 .abs()
         };
-        let power_rel_mismatch =
-            (dissipated - supplied).hi.abs() / supplied.hi.abs().max(f64::MIN_POSITIVE);
+        let power_rel_mismatch = relative_power_mismatch(dissipated, supplied);
         let tol = self.balance_tolerance();
         if currents.iter().any(|i| !i.hi.is_finite())
             || !imbalance.is_finite()
@@ -1067,26 +1083,102 @@ impl<M> ConductionSystem<M> {
             || power_rel_mismatch > tol
         {
             return Err(ElectrostaticError::NotConverged(format!(
-                "unresolved conduction: relative terminal current imbalance {imbalance:.3e}, \
+                "unresolved conduction in electrical block {block}: \
+                 relative terminal current imbalance {imbalance:.3e}, \
                  relative power mismatch {power_rel_mismatch:.3e}"
             )));
         }
-        Ok(power_rel_mismatch)
+        Ok(())
     }
 
-    /// Independent boundary reactions from the same local fields used for energy.
-    fn terminal_currents(&self, field: &[[f64; 3]], drops: &[f64]) -> Vec<Dd> {
-        let mut reactions = vec![Dd::default(); self.n_terminals()];
-        for &(contact, element, weight) in &self.reactions {
-            let j = field[element].map(|e| self.sigma[element] * e);
-            reactions[contact] = reactions[contact] + Dd::from(dot3(weight, j));
-        }
-        for (k, g) in self.g_hat.iter().enumerate() {
-            if let Some(g) = g {
-                reactions[k] = Dd::product(g * self.sigma_max, drops[k]);
+    /// Integrate each reduced block's boundary reactions independently.
+    /// Ideal taps separate these blocks even if they are in the same circuit.
+    fn terminal_balance(
+        &self,
+        field: &[[f64; 3]],
+        drops: &[f64],
+        voltages: &[Dd],
+    ) -> Result<TerminalBalance, ElectrostaticError> {
+        let mut local_currents: Vec<_> = self
+            .block_terminals
+            .iter()
+            .map(|contacts| vec![Dd::default(); contacts.len()])
+            .collect();
+        let mut local_volume_power = vec![Dd::default(); local_currents.len()];
+        for (t, block) in self.element_block.iter().enumerate() {
+            if let Some(block) = *block {
+                let j = field[t].map(|e| self.sigma[t] * e);
+                local_volume_power[block] =
+                    local_volume_power[block] + Dd::from(dot3(j, field[t]) * self.volumes[t]);
             }
         }
-        reactions
+        for &(contact, element, weight) in &self.reactions {
+            let j = field[element].map(|e| self.sigma[element] * e);
+            let current = &mut local_currents[self.element_block[element].unwrap()][contact];
+            *current = *current + Dd::from(dot3(weight, j));
+        }
+
+        let mut balance = TerminalBalance {
+            currents: vec![Dd::default(); self.n_terminals()],
+            power_volume: local_volume_power.iter().copied().sum(),
+            power_resistors: Dd::default(),
+            power_terminals: Dd::default(),
+        };
+        for (block, (contacts, local)) in self
+            .block_terminals
+            .iter()
+            .zip(&mut local_currents)
+            .enumerate()
+        {
+            let mut resistor_power = Dd::default();
+            for (&k, current) in contacts.iter().zip(local.iter_mut()) {
+                if let Some(g) = self.g_hat[k] {
+                    *current = Dd::product(g * self.sigma_max, drops[k]);
+                    resistor_power = resistor_power + *current * Dd::from(drops[k]);
+                }
+                balance.currents[k] = balance.currents[k] + *current;
+            }
+            // A block's reference can be removed because its own reactions
+            // must balance. Subtract before multiplying by a reaction: a
+            // distant bias at another block would amplify local roundoff.
+            let reference = contacts
+                .iter()
+                .zip(local.iter())
+                .max_by(|(_, a), (_, b)| a.hi.abs().total_cmp(&b.hi.abs()))
+                .map_or(Dd::default(), |(&k, _)| voltages[k]);
+            let supplied = contacts
+                .iter()
+                .zip(local.iter())
+                .map(|(&k, &current)| {
+                    let drop = voltages[k] - reference;
+                    if drop.hi.is_finite() {
+                        drop * current
+                    } else {
+                        // Opposite finite biases can have an unrepresentable span.
+                        voltages[k] * current - reference * current
+                    }
+                })
+                .sum::<Dd>();
+            self.check_balance(
+                block,
+                local,
+                local_volume_power[block] + resistor_power,
+                supplied,
+            )?;
+            balance.power_resistors = balance.power_resistors + resistor_power;
+            balance.power_terminals = balance.power_terminals + supplied;
+        }
+        if balance.currents.iter().any(|i| !i.hi.is_finite())
+            || !(balance.power_volume + balance.power_resistors)
+                .hi
+                .is_finite()
+            || !balance.power_terminals.hi.is_finite()
+        {
+            return Err(ElectrostaticError::NotConverged(
+                "unresolved conduction: non-finite combined current or power".into(),
+            ));
+        }
+        Ok(balance)
     }
 
     fn solution_from_potential(
@@ -1099,60 +1191,25 @@ impl<M> ConductionSystem<M> {
     ) -> Result<ConductionSolution, ElectrostaticError> {
         let mut j = Vec::with_capacity(field.len());
         let mut joule = Vec::with_capacity(field.len());
-        let mut power_volume = Dd::default();
-        for ((e, &s), vol) in field.iter().zip(&self.sigma).zip(&self.volumes) {
+        for (e, &s) in field.iter().zip(&self.sigma) {
             let current_density = e.map(|v| s * v);
             j.push(current_density);
-            let q = dot3(current_density, *e);
-            joule.push(q);
-            power_volume = power_volume + Dd::from(q * vol);
+            joule.push(dot3(current_density, *e));
         }
-
-        let terminal_current = self.terminal_currents(field, drops);
-        let power_resistors = self
-            .g_hat
-            .iter()
-            .enumerate()
-            .filter(|(_, g)| g.is_some())
-            .map(|(k, _)| terminal_current[k] * Dd::from(drops[k]))
-            .sum::<Dd>();
-        // A common voltage contributes no work in a balanced network. Take
-        // differences before multiplying by the contact reactions. Referencing a
-        // large-current terminal also avoids cancellation when two nearby
-        // biases drive a stiff conductor and a distant contact draws little.
-        let reference = terminal_current
-            .iter()
-            .enumerate()
-            .max_by(|(_, a), (_, b)| a.hi.abs().total_cmp(&b.hi.abs()))
-            .map(|(k, _)| v[k])
-            .unwrap_or_default();
-        let power_terminals = v
-            .iter()
-            .zip(&terminal_current)
-            .map(|(&voltage, &current)| {
-                let drop = voltage - reference;
-                if drop.hi.is_finite() {
-                    drop * current
-                } else {
-                    // Opposite finite biases can have an unrepresentable span.
-                    voltage * current - reference * current
-                }
-            })
-            .sum::<Dd>();
-        let power_rel_mismatch = self.check_balance(
-            &terminal_current,
-            power_volume + power_resistors,
-            power_terminals,
-        )?;
+        let balance = self.terminal_balance(field, drops, v)?;
+        let power_rel_mismatch = relative_power_mismatch(
+            balance.power_volume + balance.power_resistors,
+            balance.power_terminals,
+        );
 
         Ok(ConductionSolution {
             phi,
             j,
             joule_density: joule,
-            terminal_current: terminal_current.into_iter().map(|i| i.hi).collect(),
-            power_volume: power_volume.hi,
-            power_resistors: power_resistors.hi,
-            power_terminals: power_terminals.hi,
+            terminal_current: balance.currents.into_iter().map(|i| i.hi).collect(),
+            power_volume: balance.power_volume.hi,
+            power_resistors: balance.power_resistors.hi,
+            power_terminals: balance.power_terminals.hi,
             power_rel_mismatch,
             residual,
         })
@@ -1349,9 +1406,9 @@ impl<M> ConductionSystem<M> {
         let mut contact_drops: Vec<Vec<f64>> = Vec::with_capacity(n);
         let mut max_residual = 0.0_f64;
         let mut first_phi = Vec::new();
-        let mut largest = vec![(0, Dd::default()); self.n_nodes];
+        let mut largest = vec![(0, Dd::default(), 0.0); self.n_nodes];
         let mut others = vec![Dd::default(); self.n_nodes];
-        let mut other_magnitude = vec![0.0; self.n_nodes];
+        let mut other_error = vec![0.0; self.n_nodes];
         for i in 0..n {
             let mut v = vec![Dd::default(); n];
             v[i] = Dd::from(1.0);
@@ -1360,13 +1417,21 @@ impl<M> ConductionSystem<M> {
             max_residual = max_residual.max(unit.residual);
             let field = self.electric_field(mesh, &unit.phi)?;
             for (node, &value) in unit.phi.iter().enumerate() {
-                let other = if value.hi > largest[node].1.hi {
-                    std::mem::replace(&mut largest[node], (i, value)).1
+                // A double-double potential of magnitude V has roundoff
+                // scale ε² |V|. Include the local remaining residual
+                // defect, since a small net terminal residual can hide it.
+                let error = self.dof_of_node[node].map_or(0.0, |d| {
+                    f64::EPSILON.powi(2) * value.hi.abs() + unit.voltage_defect[d]
+                });
+                let (other, error) = if value.hi > largest[node].1.hi {
+                    let (_, other, error) =
+                        std::mem::replace(&mut largest[node], (i, value, error));
+                    (other, error)
                 } else {
-                    value
+                    (value, error)
                 };
                 others[node] = others[node] + other;
-                other_magnitude[node] += other.hi.abs();
+                other_error[node] += error;
             }
             if i == 0 {
                 first_phi = unit.phi.into_iter().map(|p| p.hi).collect();
@@ -1378,7 +1443,7 @@ impl<M> ConductionSystem<M> {
         // Check the unit-drive identity on every coupled node before using
         // it to recover fields for the forward problem.
         let tolerance = f64::EPSILON.sqrt();
-        for (node, (&(_, potential), &other)) in largest.iter().zip(&others).enumerate() {
+        for (node, (&(_, potential, _), &other)) in largest.iter().zip(&others).enumerate() {
             let sum = (potential + other).hi;
             if let Some(d) = self.dof_of_node[node]
                 && (!sum.is_finite() || (sum - 1.0).abs() > tolerance)
@@ -1395,7 +1460,7 @@ impl<M> ConductionSystem<M> {
         // differentiating: adding rounded opposing fields from two grounded
         // drives could erase a small, resolved bridge imbalance.
         let complement = self.electric_field(mesh, &others)?;
-        let mut field_roundoff = vec![0.0; self.volumes.len()];
+        let mut field_error = vec![0.0; self.volumes.len()];
         for (t, field) in complement.into_iter().enumerate() {
             if self.sigma[t] == 0.0 || self.equipotential[t] {
                 continue;
@@ -1403,28 +1468,26 @@ impl<M> ConductionSystem<M> {
             let nodes = (self.element_nodes)(mesh, t);
             let drive = largest[nodes[0] as usize].0;
             let use_complement = nodes.iter().all(|&node| {
-                let (i, p) = largest[node as usize];
+                let (i, p, _) = largest[node as usize];
                 i == drive && p.hi > 0.5
             });
             if use_complement {
                 fields[drive][t] = field.map(|x| -x);
             }
-            // A double-double potential of magnitude V has roundoff scale
-            // ε² |V|. Only the potentials actually differentiated matter:
-            // a recovered drive uses the sum of the other drives near zero.
-            let voltage_scale = nodes
+            // Only the potentials actually differentiated matter. The
+            // uncertainty of a recovered field comes from the other drives.
+            let voltage_error = nodes
                 .iter()
-                .map(|&node| node as usize)
-                .filter(|&node| self.dof_of_node[node].is_some())
-                .map(|node| {
+                .map(|&node| {
+                    let node = node as usize;
                     if use_complement {
-                        other_magnitude[node]
+                        other_error[node]
                     } else {
-                        largest[node].1.hi.abs().max(other_magnitude[node])
+                        largest[node].2.max(other_error[node])
                     }
                 })
-                .fold(0.0_f64, f64::max);
-            field_roundoff[t] = self.field_error_weight[t] * (f64::EPSILON.powi(2) * voltage_scale);
+                .fold(0.0, f64::max);
+            field_error[t] = self.field_error_weight[t] * voltage_error;
         }
         for (k, g) in self.g_hat.iter().enumerate() {
             let node = self.nodes[k][0] as usize;
@@ -1433,7 +1496,7 @@ impl<M> ConductionSystem<M> {
             }
         }
         Ok(UnitSolutions {
-            field_roundoff,
+            field_error,
             fields,
             drops: contact_drops,
             first_phi,
@@ -1483,8 +1546,11 @@ impl<M> ConductionSystem<M> {
             }
             // Unit drive i supplies I_i watts. Its independently integrated
             // reactions should also reproduce every transfer entry G_ki.
-            let currents = self.terminal_currents(&drives.fields[i], &drives.drops[i]);
-            self.check_balance(&currents, Dd::from(g[i][i]), currents[i])?;
+            let mut voltage = vec![Dd::default(); n];
+            voltage[i] = Dd::from(1.0);
+            let currents = self
+                .terminal_balance(&drives.fields[i], &drives.drops[i], &voltage)?
+                .currents;
             let scale = currents.iter().map(|i| i.hi.abs()).fold(0.0, f64::max);
             let tolerance = self.balance_tolerance() * scale;
             for (k, (&entry, reaction)) in g[i].iter().zip(&currents).enumerate() {
@@ -1568,17 +1634,17 @@ impl<M> ConductionSystem<M> {
             // while another parallel path still balances terminal current.
             // Compare L² norms over the material. An isolated bad element
             // or a balanced bridge under one drive need not spoil a region.
-            let roundoff = tets
+            let error = tets
                 .iter()
-                .fold(0.0_f64, |e, &t| e.hypot(drives.field_roundoff[t]));
+                .fold(0.0_f64, |e, &t| e.hypot(drives.field_error[t]));
             let field_norm = (0..n).map(|i| dg[r][i][i]).fold(0.0_f64, f64::max).sqrt();
             // Require the strongest regional drive to retain at least half
-            // of binary64's significant bits above the estimated roundoff.
-            if (!roundoff.is_finite() || field_norm * f64::EPSILON.sqrt() <= roundoff)
+            // of binary64's significant bits above the estimated error.
+            if (!error.is_finite() || field_norm * f64::EPSILON.sqrt() <= error)
                 && tets.iter().any(|&t| !self.equipotential[t])
             {
                 return Err(ElectrostaticError::NotConverged(format!(
-                    "unresolved conductivity sensitivity in region {r}: unit-drive field norm {field_norm:.3e} is unresolved at regional roundoff {roundoff:.3e}"
+                    "unresolved conductivity sensitivity in region {r}: unit-drive field norm {field_norm:.3e} is unresolved at regional field error {error:.3e}"
                 )));
             }
         }
@@ -1586,9 +1652,21 @@ impl<M> ConductionSystem<M> {
     }
 }
 
+struct TerminalBalance {
+    currents: Vec<Dd>,
+    power_volume: Dd,
+    power_resistors: Dd,
+    power_terminals: Dd,
+}
+
+fn relative_power_mismatch(dissipated: Dd, supplied: Dd) -> f64 {
+    (dissipated - supplied).hi.abs() / supplied.hi.abs().max(f64::MIN_POSITIVE)
+}
+
 struct Potential {
     phi: Vec<Dd>,
     residual: f64,
+    voltage_defect: Vec<f64>,
 }
 
 fn stable_norm(values: &[f64]) -> f64 {

@@ -283,6 +283,184 @@ fn self_heating_power_is_invariant_under_a_common_contact_bias() {
     }
 }
 
+// A 3 mm bar with three 1 mm layers. An optional second bar is separated
+// by an air gap. Interior taps span the first bar's complete cross-section.
+fn tapped_bar_spec(
+    dir: &Path,
+    sigma: [f64; 3],
+    parallel: Option<f64>,
+    voltages: [f64; 4],
+) -> Value {
+    use geode_core::testing::mesh::box_mesh_with;
+    use std::collections::BTreeSet;
+
+    let rows = if parallel.is_some() { 3 } else { 1 };
+    let mesh = box_mesh_with(
+        [12, rows, 1],
+        [3.0, rows as f64, 1.0],
+        [0.0; 3],
+        |_, y, _| y != 1,
+    );
+    let names = ["first", "middle", "last", "parallel"];
+    let mut tets: [Vec<_>; 4] = std::array::from_fn(|_| Vec::new());
+    let mut faces = BTreeSet::new();
+    for &[a, b, c, d] in &mesh.tets {
+        let [x, y, _] = mesh.nodes[a as usize];
+        tets[if y == 0.0 { x as usize } else { 3 }].push([a, b, c, d]);
+        for mut face in [[a, b, c], [a, b, d], [a, c, d], [b, c, d]] {
+            face.sort_unstable();
+            faces.insert(face);
+        }
+    }
+    let volumes: Vec<_> = tets
+        .iter()
+        .enumerate()
+        .filter(|(_, tets)| !tets.is_empty())
+        .map(|(i, tets)| (i as i32 + 1, names[i], tets.as_slice()))
+        .collect();
+    let planes = if parallel.is_none() {
+        [(0.0, false), (1.0, false), (2.0, false), (3.0, false)]
+    } else {
+        [(0.0, false), (3.0, false), (0.0, true), (3.0, true)]
+    };
+    let contact_names = ["a", "b", "c", "d"];
+    let surfaces: Vec<_> = planes
+        .iter()
+        .map(|&(x, upper)| {
+            faces
+                .iter()
+                .copied()
+                .filter(|face| {
+                    face.iter().all(|&n| {
+                        let [px, y, _] = mesh.nodes[n as usize];
+                        px == x && (y >= 2.0) == upper
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let groups: Vec<_> = surfaces
+        .iter()
+        .enumerate()
+        .map(|(k, faces)| (11 + k as i32, contact_names[k], faces.as_slice()))
+        .collect();
+    let path = dir.join("tapped.msh");
+    std::fs::write(
+        &path,
+        msh::write_msh_volumes(&mesh.nodes, &volumes, &groups),
+    )
+    .unwrap();
+
+    let regions: Vec<_> = names
+        .into_iter()
+        .zip(sigma.into_iter().chain(parallel))
+        .map(|(name, sigma)| {
+            json!({
+                "physical_group": name, "sigma_ref_s_m": sigma, "alpha_per_k": 0.0,
+                "t_ref_k": T0, "conductivity_w_m_k": 40.0
+            })
+        })
+        .collect();
+    let terminals: Vec<_> = contact_names
+        .into_iter()
+        .zip(voltages)
+        .map(|(surface, voltage)| json!({"surface": surface, "voltage_v": voltage}))
+        .collect();
+    let fixed_surfaces: &[_] = if parallel.is_some() {
+        &contact_names
+    } else {
+        &["a", "d"]
+    };
+    let fixed: Vec<_> = fixed_surfaces
+        .iter()
+        .map(|surface| json!({"surface": surface, "temperature_k": T0}))
+        .collect();
+    spec(
+        &path,
+        "self_heating",
+        json!({
+            "regions": regions, "terminals": terminals, "fixed_temperatures": fixed,
+            "initial_temperature_k": T0
+        }),
+    )
+}
+
+#[test]
+fn self_heating_power_is_invariant_under_an_independent_bar_bias() {
+    let dir = Scratch::new("geode-", "self-heating-local-power");
+    let delta = 2.0_f64.powi(-20);
+    let (s1, s2) = (5.8e7, 4.64e7);
+    for offset in [0.0, 48.0] {
+        let s = tapped_bar_spec(
+            &dir,
+            [s1; 3],
+            Some(s2),
+            [2.0 * delta, 0.0, offset + delta, offset],
+        );
+        let report = run(&dir, "self-heating", "parallel-offset", &s).unwrap();
+        assert_eq!(report["termination"], "converged");
+        let i1 = s1 * UNIT_M / 3.0 * 2.0 * delta;
+        let i2 = s2 * UNIT_M / 3.0 * delta;
+        for (current, expected) in report["terminal_current_a"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip([i1, -i1, i2, -i2])
+        {
+            assert!((f(current) / expected - 1.0).abs() < 1e-10);
+        }
+        let power = (2.0 * i1 + i2) * delta;
+        assert!((f(&report["source_power_w"]) / power - 1.0).abs() < 1e-10);
+    }
+}
+
+#[test]
+fn self_heating_power_uses_local_voltage_differences_between_ideal_taps() {
+    let dir = Scratch::new("geode-", "self-heating-ideal-taps");
+    let delta = 2.0_f64.powi(-24);
+    let sigma = [1.0, 1e-14, 0.8];
+    let s = tapped_bar_spec(&dir, sigma, None, [2.0 * delta, 0.0, 1.5 + delta, 1.5]);
+    let report = run(&dir, "self-heating", "tapped-offset", &s).unwrap();
+    assert_eq!(report["termination"], "converged");
+    let drops = [2.0 * delta, -(1.5 + delta), delta];
+    let [i1, i2, i3] = std::array::from_fn(|k| UNIT_M * sigma[k] * drops[k]);
+    let power = i1 * drops[0] + i2 * drops[1] + i3 * drops[2];
+    assert!((f(&report["source_power_w"]) / power - 1.0).abs() < 1e-10);
+    for (current, expected) in report["terminal_current_a"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip([i1, i2 - i1, i3 - i2, -i3])
+    {
+        assert!((f(current) / expected - 1.0).abs() < 1e-10);
+    }
+}
+
+#[test]
+fn self_heating_checks_current_in_each_parallel_branch() {
+    let dir = Scratch::new("geode-", "self-heating-local-current");
+    for independent_load in [0.0, 1.0] {
+        let s = tapped_bar_spec(
+            &dir,
+            [1.0, 1e-80, 1.0],
+            Some(1.0),
+            [1.0, 0.0, independent_load, 0.0],
+        );
+        let path = cli_support::write_spec(&dir, "parallel-current.json", &s);
+        let out = cli_support::geode_spec(&["self-heating"], &path);
+        if out.status.success() {
+            let report = cli_support::json(&out);
+            assert_eq!(report["termination"], "converged");
+            let currents = &report["terminal_current_a"];
+            assert!((f(&currents[0]) / 1e-83 - 1.0).abs() < 1e-10, "{currents}");
+            assert!((f(&currents[1]) / -1e-83 - 1.0).abs() < 1e-10, "{currents}");
+        } else {
+            let msg = cli_support::error_of(&out, "solve_failed");
+            assert!(msg.contains("unresolved conduct"), "{msg}");
+        }
+    }
+}
+
 #[test]
 fn self_heating_distinguishes_the_three_outcomes() {
     let dir = Scratch::new("geode-", "self-heating-bar");
