@@ -598,6 +598,46 @@ mod stress {
     }
 
     #[test]
+    fn stress_requires_temperature_on_each_disconnected_body() {
+        let nodes = [
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [0., 0., 1.],
+            [3., 0., 0.],
+            [5., 0., 0.],
+            [3., 1., 0.],
+            [3., 0., 1.],
+        ];
+        for (command, section) in [("thermal", "thermal"), ("self-heating", "self_heating")] {
+            let dir = Scratch::new("geode-", "disconnected-stress");
+            let thermal = clamped_tet_spec(&dir, &nodes, &[[0, 1, 2, 3], [4, 5, 6, 7]], [4, 5, 6]);
+            let mut s = if section == "thermal" {
+                thermal.clone()
+            } else {
+                self_heating_spec(&dir.join("clamped.msh"), 0., json!({}))
+            };
+            s[section]["fixed_temperatures"] = thermal["thermal"]["fixed_temperatures"].clone();
+            s[section]["regions"][0]["conductivity_w_m_k"] = json!(40.);
+            s[section]["stress"] = thermal["thermal"]["stress"].clone();
+            s[section]["stress"]["t_ref_k"] = json!(T0);
+            s[section]["stress"]["constraints"] =
+                json!([fix("left", [true; 3]), fix("right", [true; 3])]);
+
+            let path = write_spec(&dir, "unanchored.json", &s);
+            let out = geode_spec(&[command, "--outdir", dir.to_str().unwrap()], &path);
+            let msg = error_of(&out, "invalid_spec");
+            assert!(msg.contains("fixed_temperatures"), "{msg}");
+            assert!(!dir.join("stress.vtu").exists());
+
+            s[section]["fixed_temperatures"] = fixed_ends();
+            let (report, _, sigma) = export(&dir, command, &s);
+            assert_eq!(report["stress"]["status"], "evaluated");
+            assert!(sigma.iter().all(|value| value.abs() < 1e-6), "{sigma:?}");
+        }
+    }
+
+    #[test]
     fn skew_edge_hinge_is_rejected_in_both_orientations() {
         let mut nodes = [
             [0., 0., 0.],

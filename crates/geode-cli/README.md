@@ -1450,8 +1450,11 @@ report.
 ### Thermo-elastic stress (issue #2054)
 
 Add `stress` inside either `thermal` or `self_heating` for a one-way,
-linear elastic solve using the nodal temperature field. For example, take
-the thermal bar above, set `source_w_m3` to zero and keep both ends at
+linear elastic solve using the nodal temperature field. Include a surface in
+`fixed_temperatures` on every thermal component. Tets sharing even one node
+belong to the same component.
+
+For example, take the thermal bar above, set `source_w_m3` to zero and keep both ends at
 300 K. Name the faces at y = 0 and z = 0 `front` and `base`. Insert this
 member alongside `fixed_temperatures` in `thermal`.
 

@@ -1,5 +1,8 @@
 //! Thermal and self-heating spec validation and resolution (issue #1804).
 
+use geode_core::assembly::current_path::edge_node_components;
+use geode_core::mesh::TetMesh;
+
 use super::*;
 use crate::spec::{FixedTemperatureSpec, SelfHeatingSpec, ThermalSpec};
 
@@ -280,8 +283,9 @@ fn resolve_fixed(
     fixed: &[FixedTemperatureSpec],
     tags: &[i32],
     surface: &dyn Fn(&str, i32, &str) -> Result<Surface, CliError>,
+    stress_mesh: Option<&TetMesh>,
 ) -> Result<Vec<FixedTemperature>, CliError> {
-    fixed
+    let resolved = fixed
         .iter()
         .zip(tags)
         .map(|(f, &tag)| {
@@ -294,7 +298,42 @@ fn resolve_fixed(
                 temperature_k: f.temperature_k,
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>, CliError>>()?;
+    if let Some(mesh) = stress_mesh {
+        check_temperature_references(mesh, &resolved)?;
+    }
+    Ok(resolved)
+}
+
+/// Each insulated component has an arbitrary constant temperature offset.
+/// P1 temperatures are shared even when two tets meet at just one vertex.
+fn check_temperature_references(
+    mesh: &TetMesh,
+    fixed: &[FixedTemperature],
+) -> Result<(), CliError> {
+    let edges = mesh
+        .tets
+        .iter()
+        .flat_map(|&[a, b, c, d]| [[a, b], [a, c], [a, d]]);
+    let components = edge_node_components(mesh.n_nodes(), edges);
+    let mut pinned = vec![false; components.count];
+    for set in fixed {
+        for &node in &set.conductor.nodes {
+            if let Some(label) = components.label[node as usize] {
+                pinned[label as usize] = true;
+            }
+        }
+    }
+    for (node, label) in components.label.iter().enumerate() {
+        if label.is_some_and(|id| !pinned[id as usize]) {
+            return Err(invalid(format!(
+                "stress requires a prescribed temperature on every node-connected thermal \
+                 component. Add a surface to fixed_temperatures on the component containing \
+                 mesh node {node} (zero-based)"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Map every tet to the index of the listed region that owns its tag.
@@ -375,7 +414,12 @@ pub(super) fn resolve_thermal(
             &tagged.mesh,
             surface,
         )?,
-        fixed: resolve_fixed(&t.fixed_temperatures, &tags.heat_fixed, surface)?,
+        fixed: resolve_fixed(
+            &t.fixed_temperatures,
+            &tags.heat_fixed,
+            surface,
+            t.stress.as_ref().map(|_| &tagged.mesh),
+        )?,
         regions,
         k_w_m_k,
         q_w_m3,
@@ -435,7 +479,12 @@ pub(super) fn resolve_self_heating(
         )?,
         voltages_v: h.terminals.iter().map(|t| t.voltage_v).collect(),
         terminals,
-        fixed: resolve_fixed(&h.fixed_temperatures, &tags.heat_fixed, surface)?,
+        fixed: resolve_fixed(
+            &h.fixed_temperatures,
+            &tags.heat_fixed,
+            surface,
+            h.stress.as_ref().map(|_| &tagged.mesh),
+        )?,
         t_initial_k: h.initial_temperature_k,
         regions,
         sigma_law: idx
