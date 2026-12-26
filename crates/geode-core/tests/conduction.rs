@@ -576,51 +576,66 @@ fn resistive_design_layer_depends_on_neighboring_conductor_field() {
 
     // Two parallel bars share only their pinned end faces. The design
     // parameter is the FIRST weak layer, whose own voltage drop is large.
-    for thickness in [1.0, 0.1] {
-        let mesh = box_mesh_with([5, 3, 1], [5.0, 3.0, thickness], [0.0; 3], |_, y, _| y != 1);
+    for (nx, thickness, weak) in [
+        (5, 1.0, 1e-6),
+        (5, 0.1, 1e-6),
+        (5, 1.0, 1e-16),
+        (5, 0.1, 1e-16),
+        // Refine only along the bar. The middle conductor can drift even
+        // when each individual link to the terminals passes the anchoring test.
+        (160, 1.0, 1e-13),
+    ] {
+        let mesh = box_mesh_with([nx, 3, 1], [5.0, 3.0, thickness], [0.0; 3], |_, y, _| {
+            y != 1
+        });
         let mut terms = ends(&mesh, 5.0);
-        for weak in [1e-6, 1e-16] {
-            let mut sigma = Vec::new();
-            let mut design = Vec::new();
-            let mut uniform = Vec::new();
-            for t in 0..mesh.n_tets() {
-                let [x, y, _] = centroid(&mesh, t);
-                let layer = x.floor() as usize;
-                sigma.push(if y < 1.0 && (layer == 1 || layer == 3) {
-                    weak
-                } else {
-                    1.0
-                });
-                design.push((y < 1.0 && layer == 1).then_some(0));
-                uniform.push((y > 2.0).then_some(0));
-            }
-            for _ in 0..2 {
-                terms.reverse();
-                let sys = assemble_conduction(&mesh, &sigma, &terms, ConductionOptions::default())
-                    .unwrap();
-                let result = sys.conductance_sensitivity(&mesh, &design, 1);
-                // Each branch's conductance is its cross section divided by Σ L/σ.
-                let transfer = -thickness / (3.0 * weak + 2.0_f64).powi(2);
-                let resistance = 1.0 / (thickness * (0.2 + 1.0 / (3.0 + 2.0 / weak)));
-                match result {
-                    Ok(result) => {
-                        let dg = result.dg_dsigma[0][0][1];
-                        assert!(
-                            rel(dg, transfer) < 1e-7,
-                            "weak={weak}, dG01/dσ={dg}, expected {transfer}"
-                        );
-                        let dr = -result.dg_dsigma[0][0][0] / result.matrix.g[0][0].powi(2);
-                        assert!(rel(dr, transfer * resistance * resistance) < 1e-7);
-                    }
-                    Err(ElectrostaticError::NotConverged(msg)) if weak == 1e-16 => {
-                        assert!(msg.contains("unresolved conductivity sensitivity"), "{msg}");
-                    }
-                    Err(error) => panic!("{error}"),
+        let mut sigma = Vec::new();
+        let mut design = Vec::new();
+        let mut uniform = Vec::new();
+        for t in 0..mesh.n_tets() {
+            let [x, y, _] = centroid(&mesh, t);
+            let layer = x.floor() as usize;
+            sigma.push(if y < 1.0 && (layer == 1 || layer == 3) {
+                weak
+            } else {
+                1.0
+            });
+            design.push((y < 1.0 && layer == 1).then_some(0));
+            uniform.push((y > 2.0).then_some(0));
+        }
+        for _ in 0..2 {
+            terms.reverse();
+            let sys =
+                assemble_conduction(&mesh, &sigma, &terms, ConductionOptions::default()).unwrap();
+            let result = sys.conductance_sensitivity(&mesh, &design, 1);
+            // Each branch's conductance is its cross section divided by Σ L/σ.
+            let transfer = -thickness / (3.0 * weak + 2.0_f64).powi(2);
+            let resistance = 1.0 / (thickness * (0.2 + 1.0 / (3.0 + 2.0 / weak)));
+            match result {
+                Ok(result) => {
+                    let dg = result.dg_dsigma[0][0][1];
+                    assert!(
+                        rel(dg, transfer) < 1e-7,
+                        "weak={weak}, dG01/dσ={dg}, expected {transfer}"
+                    );
+                    let dr = -result.dg_dsigma[0][0][0] / result.matrix.g[0][0].powi(2);
+                    assert!(rel(dr, transfer * resistance * resistance) < 1e-7);
                 }
-                // The ideal pins isolate the uniform bar's fields from this error.
-                let independent = sys.conductance_sensitivity(&mesh, &uniform, 1).unwrap();
-                assert!(rel(independent.dg_dsigma[0][0][1], -0.2 * thickness) < 1e-12);
+                Err(ElectrostaticError::NotConverged(msg)) if weak <= 1e-13 => {
+                    assert!(msg.contains("unresolved conductivity sensitivity"), "{msg}");
+                }
+                Err(error) => panic!("{error}"),
             }
+            // The ideal pins isolate the uniform bar's fields from this error.
+            let independent = sys.conductance_sensitivity(&mesh, &uniform, 1).unwrap();
+            let dg = independent.dg_dsigma[0][0][1];
+            // The uniform bar's axial Laplacian has condition number O(nx²).
+            // Allow for that roundoff on the refined grid.
+            let tolerance = 1e-12_f64.max(f64::EPSILON * (nx * nx) as f64);
+            assert!(
+                rel(dg, -0.2 * thickness) < tolerance,
+                "nx={nx}, weak={weak}, uniform dG01/dσ={dg}"
+            );
         }
     }
 }

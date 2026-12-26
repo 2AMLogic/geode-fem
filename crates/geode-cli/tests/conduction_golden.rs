@@ -599,3 +599,63 @@ fn insulated_layer_behind_series_contact_has_zero_gradient() {
         }
     }
 }
+
+#[test]
+fn refined_parallel_bar_rejects_unresolved_gradient_in_both_terminal_orders() {
+    use geode_core::testing::mesh::box_mesh_with;
+
+    let dir = Scratch::new("geode-", "conduction-refined");
+    let mesh = box_mesh_with([160, 3, 1], [5.0, 3.0, 1.0], [0.0; 3], |_, y, _| y != 1);
+    let (mut bulk, mut first, mut second) = (Vec::new(), Vec::new(), Vec::new());
+    for &tet in &mesh.tets {
+        let [x, y, _] = mesh.nodes[tet[0] as usize];
+        match (y < 1.0, x as usize) {
+            (true, 1) => first.push(tet),
+            (true, 3) => second.push(tet),
+            _ => bulk.push(tet),
+        }
+    }
+    let end_faces = |x| {
+        mesh.boundary_faces()
+            .into_iter()
+            .filter(|face| face.iter().all(|&n| mesh.nodes[n as usize][0] == x))
+            .collect::<Vec<_>>()
+    };
+    let path = dir.join("parallel.msh");
+    std::fs::write(
+        &path,
+        msh::write_msh_volumes(
+            &mesh.nodes,
+            &[
+                (1, "bulk", &bulk),
+                (2, "first", &first),
+                (3, "second", &second),
+            ],
+            &[(11, "a", &end_faces(0.0)), (12, "b", &end_faces(5.0))],
+        ),
+    )
+    .unwrap();
+
+    // The uniform branch dominates G and masks the error in the FD check.
+    for terminals in [["a", "b"], ["b", "a"]] {
+        let mut s = json!({
+            "schema_version": 1,
+            "mesh": {"path": path, "length_unit_m": UNIT_M},
+            "materials": [
+                {"physical_group": "bulk", "conductivity_s_m": 1.0},
+                {"physical_group": "first", "conductivity_s_m": 1e-13},
+                {"physical_group": "second", "conductivity_s_m": 1e-13}
+            ],
+            "conduction": {"terminals": terminals},
+            "sensitivity": {"parameters": [{"kind": "sigma", "physical_group": "first"}]}
+        });
+        for fd in [false, true] {
+            if fd {
+                s["sensitivity"]["fd_check"] = json!({});
+            }
+            let (code, msg) = cli_support::run_err_in(&dir, "conduction", "refined", s.clone());
+            assert_eq!(code, "solve_failed", "{msg}");
+            assert!(msg.contains("unresolved conductivity sensitivity"), "{msg}");
+        }
+    }
+}

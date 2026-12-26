@@ -146,6 +146,7 @@ pub struct ConductanceSensitivity {
 
 struct RegionGradients<'a> {
     labels: &'a [Option<usize>],
+    voltage_sum: Vec<f64>,
     dg: Vec<Vec<Vec<f64>>>,
 }
 
@@ -781,15 +782,15 @@ impl<M> ConductionSystem<M> {
     /// A design field depends on every coupled unknown in its reduced
     /// stiffness block. A fixed terminal separates independent branches,
     /// whereas a series contact shares an unknown across its branches.
-    fn check_sensitivity_anchoring(
+    fn check_sensitivity_fields(
         &self,
         mesh: &M,
-        labels: &[Option<usize>],
+        gradients: &RegionGradients<'_>,
     ) -> Result<(), ElectrostaticError> {
         let stiffness = self.k_red.as_ref();
         let mut coupled = vec![None; self.n_dof];
         let mut stack = Vec::new();
-        for (t, label) in labels.iter().enumerate() {
+        for (t, label) in gradients.labels.iter().enumerate() {
             if !self.equipotential[t]
                 && let Some(region) = *label
             {
@@ -863,6 +864,24 @@ impl<M> ConductionSystem<M> {
                 )));
             }
         }
+        // Applying 1 V to every terminal gives a constant potential, even
+        // with series contacts. A path of individually resolved links can
+        // still leave a stiff cluster nearly floating on a refined mesh.
+        // Check the actual superposition before using it to recover fields.
+        // Allow roughly half the working precision for accumulated error
+        // in the unit solves. This is an absolute tolerance in volts.
+        let tolerance = f64::EPSILON.sqrt();
+        for (node, &sum) in gradients.voltage_sum.iter().enumerate() {
+            if let Some(d) = self.dof_of_node[node]
+                && let Some(region) = coupled[d]
+                && (!sum.is_finite() || (sum - 1.0).abs() > tolerance)
+            {
+                return Err(ElectrostaticError::NotConverged(format!(
+                    "unresolved conductivity sensitivity in region {region}: unit terminal \
+                     potentials at coupled DOF {d} sum to {sum:.9e} V instead of 1 V"
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -874,7 +893,8 @@ impl<M> ConductionSystem<M> {
     ///
     /// As for [`Self::conductance_matrix`], or for invalid design labels.
     /// Returns [`ElectrostaticError::NotConverged`] if a coupled
-    /// potential unknown has no path to a prescribed voltage above roundoff.
+    /// potential unknown lacks a path to a prescribed voltage above roundoff
+    /// or the unit terminal potentials fail to sum to 1 V within √ε.
     pub fn conductance_sensitivity(
         &self,
         mesh: &M,
@@ -899,10 +919,10 @@ impl<M> ConductionSystem<M> {
                 }
             }
         }
-        self.check_sensitivity_anchoring(mesh, regions)?;
         let n = self.n_terminals();
         let mut gradients = RegionGradients {
             labels: regions,
+            voltage_sum: vec![0.0; self.n_nodes],
             dg: vec![vec![vec![0.0; n]; n]; n_regions],
         };
         let (matrix, first) = self.compute_conductance_matrix(mesh, true, Some(&mut gradients))?;
@@ -933,6 +953,11 @@ impl<M> ConductionSystem<M> {
             v[i] = 1.0;
             let (phi, rel) = self.potential(&v)?;
             max_residual = max_residual.max(rel);
+            if let Some(gradients) = &mut sensitivity {
+                for (total, voltage) in gradients.voltage_sum.iter_mut().zip(&phi) {
+                    *total += voltage;
+                }
+            }
             let field = self.electric_field(mesh, &phi)?;
             for (t, drive) in dominant_drive.iter_mut().enumerate() {
                 if self.sigma[t] == 0.0 || self.equipotential[t] {
@@ -948,6 +973,9 @@ impl<M> ConductionSystem<M> {
                 first = Some((v, phi, rel));
             }
             fields.push(field);
+        }
+        if let Some(gradients) = &sensitivity {
+            self.check_sensitivity_fields(mesh, gradients)?;
         }
         // Unit terminal potentials sum to one on the conductor, so their
         // fields sum to zero. Where one drive is near 1 V, its tiny local

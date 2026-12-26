@@ -1617,7 +1617,8 @@ consumed by that subcommand.
   zero gradient, including when the contact has a series resistance. The
   solve reports an unresolved sensitivity if a coupled potential is linked
   to the prescribed terminal voltages only through roundoff-scale stiffness
-  entries. This check also runs with FD disabled.
+  entries or if the unit terminal potentials at that unknown fail to sum
+  to 1 V within √ε (about 1.5 × 10⁻⁸ V). Both checks run with FD disabled.
 - **Capacitance observable.** The library's capacitance adjoint is P2,
   so the differentiated `C` is the P2 two-terminal capacitance, named
   `"c_farad_p2"` and reported as each entry's `value`; the report's own
