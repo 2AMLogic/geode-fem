@@ -881,6 +881,18 @@ fn check_bridge(cells: usize) {
     let expected = 6.0 * 1e-16 / 225.0;
     assert!(rel(tiny.dg_dsigma[1][0][2], expected) < 1e-9);
 
+    // Moving the balanced c,d potentials above 0.5 V under drive a
+    // activates complement recovery. Drives c and d have opposing fields
+    // much larger than the imbalance from the sub-ulp parallel arm.
+    let mut strong_arms = sigma.clone();
+    strong_arms[..6].fill(3.0);
+    strong_arms[12..18].fill(3.0);
+    let sys =
+        assemble_conduction(&mesh, &strong_arms, &terms, ConductionOptions::default()).unwrap();
+    let result = sys.conductance_sensitivity(&mesh, &regions, 2).unwrap();
+    let expected = 10.0 * 1e-16 / 35.0_f64.powi(2);
+    assert!(rel(result.dg_dsigma[1][0][2], expected) < 1e-9);
+
     // When that arm is resolvable, recover the positive transfer derivative.
     let w = 1e-3;
     sigma[fixed..].fill(w);

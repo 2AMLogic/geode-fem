@@ -510,33 +510,42 @@ fn underflowing_energy_cannot_certify_zero_resistance_derivative() {
 fn high_contrast_layer_gradient_matches_series_resistance_in_both_terminal_orders() {
     let dir = Scratch::new("geode-", "conduction-high-contrast");
     let mut s = split_bar();
-    s["materials"][0]["conductivity_s_m"] = json!(1e-16);
-    s["materials"][1]["conductivity_s_m"] = json!(1.0);
-    s["sensitivity"] = json!({
-        "parameters": [{"physical_group": "layer1", "kind": "sigma"}],
-        "fd_check": {}
-    });
-    // R = (L/A) (1/σ₁ + 1/σ₂), with L/A = 50 m⁻¹ for each layer.
-    let r = 50.0 * (1.0 + 1e16);
-    let dg = 50.0 / (r * r);
-    for terminals in [["a", "b"], ["b", "a"]] {
-        s["conduction"]["terminals"] = json!(terminals);
-        let report = run(&dir, "conduction", "contrast", &s).unwrap();
-        assert!(rel(report["resistance_ohm"].as_f64().unwrap(), r) < 1e-10);
-        let current_density = report["max_current_density_a_m2"].as_f64().unwrap();
-        assert!(rel(current_density, 1.0 / (r * 1e-4)) < 1e-10);
-        let dr = report["resistance_sensitivities"]["entries"][0]["gradient"]
-            .as_f64()
-            .unwrap();
-        assert!(rel(dr, -50.0) < 1e-10, "{terminals:?}: dR/dσ₁ = {dr}");
-        let entries = report["sensitivities"]["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 4);
-        for (entry, expected) in entries.iter().zip([dg, -dg, -dg, dg]) {
-            let actual = entry["gradient"].as_f64().unwrap();
-            assert!(
-                rel(actual, expected) < 1e-10,
-                "{terminals:?}: {actual} vs {expected}"
-            );
+    for weak in [1e-16, 1e-140] {
+        s["materials"][0]["conductivity_s_m"] = json!(weak);
+        s["materials"][1]["conductivity_s_m"] = json!(1.0);
+        s["sensitivity"] = json!({
+            "parameters": [{"physical_group": "layer1", "kind": "sigma"}],
+            "fd_check": {}
+        });
+        // R = (L/A) (1/σ₁ + 1/σ₂), with L/A = 50 m⁻¹ for each layer.
+        let r = 50.0 * (1.0 + 1.0 / weak);
+        let dg = 50.0 / (r * r);
+        for terminals in [["a", "b"], ["b", "a"]] {
+            s["conduction"]["terminals"] = json!(terminals);
+            let mut plain_gradient = s.clone();
+            plain_gradient["sensitivity"]
+                .as_object_mut()
+                .unwrap()
+                .remove("fd_check");
+            for request in [&plain_gradient, &s] {
+                let report = run(&dir, "conduction", "contrast", request).unwrap();
+                assert!(rel(report["resistance_ohm"].as_f64().unwrap(), r) < 1e-10);
+                let current_density = report["max_current_density_a_m2"].as_f64().unwrap();
+                assert!(rel(current_density, 1.0 / (r * 1e-4)) < 1e-10);
+                let dr = report["resistance_sensitivities"]["entries"][0]["gradient"]
+                    .as_f64()
+                    .unwrap();
+                assert!(rel(dr, -50.0) < 1e-10, "{terminals:?}: dR/dσ₁ = {dr}");
+                let entries = report["sensitivities"]["entries"].as_array().unwrap();
+                assert_eq!(entries.len(), 4);
+                for (entry, expected) in entries.iter().zip([dg, -dg, -dg, dg]) {
+                    let actual = entry["gradient"].as_f64().unwrap();
+                    assert!(
+                        rel(actual, expected) < 1e-10,
+                        "{terminals:?}: {actual} vs {expected}"
+                    );
+                }
+            }
         }
     }
 }
@@ -872,5 +881,145 @@ fn blind_branch_tip_does_not_obscure_whole_material_sensitivity() {
                 assert!(rel(entry["fd_gradient"].as_f64().unwrap(), -resistance) < 1e-6);
             }
         }
+    }
+}
+
+/// The 1 mm layers H,L,H,L,H,H have a piecewise-linear series solution.
+#[test]
+fn layered_bar_uses_the_same_forward_for_currents_gradients_and_fd() {
+    let dir = Scratch::new("geode-", "conduction-layered-forward");
+    let mesh = geode_core::testing::mesh::box_mesh([48, 1, 1], [6.0, 1.0, 1.0]);
+    let (weak, stiff): (Vec<_>, Vec<_>) = mesh
+        .tets
+        .iter()
+        .copied()
+        .partition(|tet| matches!(mesh.nodes[tet[0] as usize][0] as usize, 1 | 3));
+    let plane = |x| {
+        mesh.faces()
+            .into_iter()
+            .filter(|face| face.iter().all(|&n| mesh.nodes[n as usize][0] == x))
+            .collect::<Vec<_>>()
+    };
+    let path = dir.join("layered.msh");
+    std::fs::write(
+        &path,
+        msh::write_msh_volumes(
+            &mesh.nodes,
+            &[(1, "weak", &weak), (2, "stiff", &stiff)],
+            &[
+                (11, "a", &plane(0.0)),
+                (12, "b", &plane(5.0)),
+                (13, "c", &plane(6.0)),
+            ],
+        ),
+    )
+    .unwrap();
+    let low = 1e-6;
+    let high = 1e7;
+    let mut s = spec(
+        &path,
+        json!({
+            "materials": [{"physical_group":"weak","conductivity_s_m":low},
+                          {"physical_group":"stiff","conductivity_s_m":high}],
+            "conduction":{"terminals":["a","b","c"]},
+            "sensitivity":{"parameters":[{"physical_group":"weak","kind":"sigma"},
+                                         {"physical_group":"stiff","kind":"sigma"}]}
+        }),
+    );
+    let three = run(&dir, "conduction", "three", &s).unwrap();
+    let g_ab = three["g_siemens"][0][1].as_f64().unwrap();
+    let entries = &three["sensitivities"]["entries"];
+    let weighted = low * entries[1]["gradient"].as_f64().unwrap()
+        + high * entries[10]["gradient"].as_f64().unwrap();
+    assert!(rel(g_ab, -UNIT_M / (2.0 / low + 3.0 / high)) < TOL);
+    assert!(rel(weighted, g_ab) < 1e-13, "{weighted} vs {g_ab}");
+    s["conduction"]["terminals"] = json!(["a", "c"]);
+    s["sensitivity"]["parameters"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(1);
+    s["sensitivity"]["fd_check"] = json!({"relative_step":1e-4});
+    let two = run(&dir, "conduction", "two", &s).unwrap();
+    let g = UNIT_M / (2.0 / low + 4.0 / high);
+    assert!(rel(two["g_siemens"][0][0].as_f64().unwrap(), g) < TOL);
+    for (i, expected) in [g, -g].into_iter().enumerate() {
+        assert!(rel(two["terminal_current_a"][i].as_f64().unwrap(), expected) < TOL);
+    }
+    let entry = &two["resistance_sensitivities"]["entries"][0];
+    assert!(
+        rel(
+            entry["gradient"].as_f64().unwrap(),
+            -2.0 / (UNIT_M * low * low)
+        ) < TOL
+    );
+    s.as_object_mut().unwrap().remove("sensitivity");
+    let plain = run(&dir, "conduction", "plain", &s).unwrap();
+    for key in [
+        "g_siemens",
+        "resistance_ohm",
+        "terminal_current_a",
+        "total_power_w",
+    ] {
+        assert_eq!(plain[key], two[key], "{key}");
+    }
+    let mut resistance = |sigma| {
+        s["materials"][0]["conductivity_s_m"] = json!(sigma);
+        run(&dir, "conduction", "perturbed", &s).unwrap()["resistance_ohm"]
+            .as_f64()
+            .unwrap()
+    };
+    let h = low * 1e-4;
+    let (plus, minus) = (low + h, low - h);
+    let fd = (resistance(plus) - resistance(minus)) / (plus - minus);
+    assert!(rel(entry["fd_gradient"].as_f64().unwrap(), fd) < 1e-11);
+}
+
+#[test]
+fn strip_gradient_survives_energy_underflow_in_distant_elements() {
+    let dir = Scratch::new("geode-", "conduction-strip-underflow");
+    let mesh = geode_core::testing::mesh::box_mesh([40, 1, 1], [40.0, 1.0, 0.01]);
+    let faces = mesh.boundary_faces();
+    let contact = |z, xmax| {
+        faces
+            .iter()
+            .copied()
+            .filter(|face| {
+                face.iter().all(|&n| {
+                    let [x, _, height] = mesh.nodes[n as usize];
+                    height == z && x <= xmax
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let path = dir.join("strip.msh");
+    std::fs::write(
+        &path,
+        msh::write_msh_volumes(
+            &mesh.nodes,
+            &[(1, "strip", &mesh.tets)],
+            &[
+                (11, "pad", &contact(0.01, 1.0)),
+                (12, "ground", &contact(0.0, 40.0)),
+            ],
+        ),
+    )
+    .unwrap();
+    let mut s = spec(
+        &path,
+        json!({
+            "materials":[{"physical_group":"strip","conductivity_s_m":1.0}],
+            "conduction":{"terminals":["pad","ground"]},
+            "sensitivity":{"parameters":[{"physical_group":"strip","kind":"sigma"}],
+                           "fd_check":{}}
+        }),
+    );
+    for terminals in [["pad", "ground"], ["ground", "pad"]] {
+        s["conduction"]["terminals"] = json!(terminals);
+        let report = run(&dir, "conduction", "strip", &s).unwrap();
+        let r = report["resistance_ohm"].as_f64().unwrap();
+        assert!(rel(r, 6.666444464) < TOL);
+        let entry = &report["resistance_sensitivities"]["entries"][0];
+        assert!(rel(entry["gradient"].as_f64().unwrap(), -r) < 1e-12);
+        assert!(rel(entry["fd_gradient"].as_f64().unwrap(), -r) < 1e-6);
     }
 }

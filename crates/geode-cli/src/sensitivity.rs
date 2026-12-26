@@ -332,14 +332,7 @@ pub fn conduction(
         let shifted =
             with_region_value(sigma, &sens.region_of_tet, sens.parameters[k].region, value);
         let system = assemble_conduction(mesh, &shifted, terminals, ConductionOptions::default())?;
-        // Difference the same refined forward that the report uses.
-        let matrix = if resistance.is_some() {
-            system
-                .conductance_sensitivity_for_resistance(mesh, &vec![None; shifted.len()], 0)?
-                .matrix
-        } else {
-            system.conductance_matrix(mesh)?
-        };
+        let matrix = system.conductance_matrix(mesh)?;
         let values: Vec<_> = matrix.g.iter().flatten().map(|x| x * scale).collect();
         if resistance.is_some() {
             perturbed_r.insert((k, value.to_bits()), values[0].recip());

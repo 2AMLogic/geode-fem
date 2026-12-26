@@ -1665,12 +1665,12 @@ consumed by that subcommand.
   so only the conductance check counts these solves. A conducting
   component with zero or one equipotential contact carries zero current
   and contributes zero gradient, including when the contact has a series
-  resistance. The derivatives use potentials refined on the same
-  factorization with residuals accumulated beyond double precision, so
-  contact cancellation does not reach them and near-zero entries (a
-  balanced bridge) carry only an absolute error. For two-terminal
-  resistance the reported `G` and operating point come from those
-  potentials too. The run fails with `solve_failed` when the refinement
+  resistance. The matrix, terminal currents and gradients all use the same
+  unit-drive fields. Where field accuracy requires refinement, the solver
+  evaluates residuals beyond double precision and uses the existing LU
+  factors for corrections. Requesting gradients adds no back-solves.
+  Near-zero entries (for example, a balanced bridge) carry only an
+  absolute error. The run fails with `solve_failed` when the refinement
   does not converge, when a coupled potential has only roundoff-scale
   terminal anchoring or unit drives fail to sum to 1 V within √ε (about
   1.5 × 10⁻⁸ V), or when a region's energy underflows. These checks run
