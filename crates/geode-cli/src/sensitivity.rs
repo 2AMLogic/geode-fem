@@ -109,8 +109,6 @@ pub fn rel_error(a: f64, b: f64, floor: f64) -> f64 {
 /// The gradient of every observable component w.r.t. every parameter,
 /// before the optional FD check.
 struct Gradients {
-    /// Additional FD denominator floor, in gradient units, for roundoff at zero signal.
-    absolute_floor: f64,
     /// Per component: its index and its value (observable unit).
     components: Vec<(Vec<usize>, f64)>,
     /// `grad[parameter][component]`.
@@ -228,7 +226,7 @@ fn finish(
                     let fd = (plus[c] - minus[c]) / (p_plus - p_minus);
                     let e = &mut entries[k * n_comp + c];
                     let floor = FD_SCALE_FLOOR * (e.value / prm.value).abs();
-                    let rel = rel_error(e.gradient, fd, floor.max(g.absolute_floor));
+                    let rel = rel_error(e.gradient, fd, floor);
                     // A NaN disagreement ranks as the worst possible.
                     let key = if rel.is_nan() { f64::INFINITY } else { rel };
                     if worst.is_none() || key > max_rel {
@@ -307,16 +305,7 @@ pub fn conduction(
         .expect("resolved conduction")
         .sigma_s_m;
     let n = terminals.len();
-    // An isolated contact's constant potential can leave O(eps²) energy.
-    // Keep the FD denominator at least one ulp of a mesh-scale length
-    // (the units of dG/dσ), even when every G entry is numerical noise.
-    let span = mesh
-        .nodes
-        .iter()
-        .flat_map(|x| (0..3).map(|d| (x[d] - mesh.nodes[0][d]).abs()))
-        .fold(0.0, f64::max);
     let gradients = Gradients {
-        absolute_floor: f64::EPSILON * span * scale,
         components: (0..n * n)
             .map(|c| (vec![c / n, c % n], g[c / n][c % n]))
             .collect(),
@@ -351,7 +340,6 @@ pub fn conduction(
         return Ok((conductance, None));
     };
     let gradients = Gradients {
-        absolute_floor: 0.0,
         components: vec![(vec![], r)],
         grad: dg
             .iter()
@@ -399,7 +387,6 @@ pub fn capacitance(
         sens.n_regions,
     )?;
     let g = Gradients {
-        absolute_floor: 0.0,
         components: vec![(Vec::new(), res.capacitance * scale)],
         grad: sens
             .parameters
@@ -476,11 +463,7 @@ pub fn inductance(
                 .collect()
         })
         .collect();
-    let g = Gradients {
-        absolute_floor: 0.0,
-        components,
-        grad,
-    };
+    let g = Gradients { components, grad };
     // FD: the shipped forward (assemble_magnetostatic3d → extract_inductance).
     let forward = |k: usize, value: f64| -> Result<Vec<f64>, CliError> {
         let prm = &sens.parameters[k];
@@ -551,11 +534,7 @@ pub fn eigen(
         .iter()
         .map(|prm| dfreq.iter().map(|d| d[prm.region]).collect())
         .collect();
-    let g = Gradients {
-        absolute_floor: 0.0,
-        components,
-        grad,
-    };
+    let g = Gradients { components, grad };
     let base: Vec<f64> = sens.modes.iter().map(|&m| lambdas[m]).collect();
     // FD: re-solve the pencil and follow each mode to the nearest
     // perturbed eigenvalue.
@@ -673,7 +652,6 @@ pub fn eigen_lossy(
         q_base.push(q0.is_finite().then_some(q0));
     }
     let g = Gradients {
-        absolute_floor: 0.0,
         components,
         grad: dfreq,
     };
@@ -841,7 +819,6 @@ pub fn driven(
         Ok((res.objective, res.grad_eps_prime))
     })?;
     let g = Gradients {
-        absolute_floor: 0.0,
         components: per_freq
             .iter()
             .enumerate()

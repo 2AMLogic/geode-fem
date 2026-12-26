@@ -109,6 +109,7 @@ pub struct ConductionSystem<M = TetMesh> {
     volumes: Vec<f64>,
     field: FieldRecovery<M>,
     dimensions: fn(&M) -> (usize, usize),
+    element_nodes: fn(&M, usize) -> &[u32],
     names: Vec<String>,
     nodes: Vec<Vec<u32>>,
     /// Normalised `1/R` (conductance, in units of `σ_max·m`) per terminal.
@@ -241,6 +242,7 @@ pub fn assemble_conduction(
         opts,
         ElementGeometry {
             dimensions: |m| (m.n_nodes(), m.n_tets()),
+            element_nodes: |m, t| &m.tets[t],
             stiffness: |m, tet| {
                 let (k, _, volume) = tet_p1_local(&coords_of(m, tet));
                 Ok((k, volume))
@@ -279,6 +281,7 @@ pub fn assemble_conduction_axisymmetric(
         opts,
         ElementGeometry {
             dimensions: |m| (m.n_nodes(), m.n_tris()),
+            element_nodes: |m, t| &m.tris[t],
             stiffness: |m, tri| {
                 let local = tri_p1_local_2d(&tri_coords_2d(m, tri), Geometry2d::Axisymmetric)?;
                 Ok((local.k_local, local.measure))
@@ -299,6 +302,7 @@ type LocalStiffness<M, const N: usize> =
 
 struct ElementGeometry<M, const N: usize> {
     dimensions: fn(&M) -> (usize, usize),
+    element_nodes: fn(&M, usize) -> &[u32],
     stiffness: LocalStiffness<M, N>,
     field: FieldRecovery<M>,
 }
@@ -472,6 +476,7 @@ fn assemble_elements<M, const N: usize>(
         volumes,
         field: geometry.field,
         dimensions: geometry.dimensions,
+        element_nodes: geometry.element_nodes,
         names: terminals.iter().map(|t| t.name.clone()).collect(),
         nodes: terminals.iter().map(|t| t.nodes.clone()).collect(),
         g_hat,
@@ -580,9 +585,13 @@ impl<M> ConductionSystem<M> {
         Ok((phi, rel))
     }
 
-    /// `u_i` of an r_ext terminal in a full potential.
-    fn terminal_potential(&self, phi: &[f64], ti: usize) -> f64 {
-        phi[self.nodes[ti][0] as usize]
+    /// External minus internal voltage at each equipotential contact.
+    fn terminal_drops(&self, phi: &[f64], v: &[f64]) -> Vec<f64> {
+        self.nodes
+            .iter()
+            .zip(v)
+            .map(|(nodes, voltage)| voltage - phi[nodes[0] as usize])
+            .collect()
     }
 
     /// Solve for the applied terminal voltages `v` (V, one per terminal).
@@ -598,13 +607,15 @@ impl<M> ConductionSystem<M> {
         }
         let (phi, residual) = self.potential(v)?;
         let field = (self.field)(mesh, &phi)?;
-        Ok(self.solution_from_potential(&field, v, phi, residual))
+        let drops = self.terminal_drops(&phi, v);
+        Ok(self.solution_from_potential(&field, v, &drops, phi, residual))
     }
 
     fn solution_from_potential(
         &self,
         field: &[[f64; 3]],
         v: &[f64],
+        drops: &[f64],
         phi: Vec<f64>,
         residual: f64,
     ) -> ConductionSolution {
@@ -625,7 +636,7 @@ impl<M> ConductionSystem<M> {
         for (ti, nodes) in self.nodes.iter().enumerate() {
             if let Some(g) = self.g_hat[ti] {
                 let g_phys = g * self.sigma_max;
-                let d = v[ti] - self.terminal_potential(&phi, ti);
+                let d = drops[ti];
                 terminal_current.push(g_phys * d);
                 power_resistors += g_phys * d * d;
             } else {
@@ -735,28 +746,61 @@ impl<M> ConductionSystem<M> {
         let mut dv: Vec<Vec<f64>> = Vec::with_capacity(n); // resistor drops
         let mut max_residual = 0.0_f64;
         let mut first = None;
+        let mut dominant_drive = vec![None; self.volumes.len()];
         for i in 0..n {
             let mut v = vec![0.0; n];
             v[i] = 1.0;
             let (phi, rel) = self.potential(&v)?;
             max_residual = max_residual.max(rel);
             let field = (self.field)(mesh, &phi)?;
-            dv.push(
-                (0..n)
-                    .map(|k| {
-                        if self.g_hat[k].is_some() {
-                            v[k] - self.terminal_potential(&phi, k)
-                        } else {
-                            0.0
-                        }
-                    })
-                    .collect(),
-            );
+            for (t, drive) in dominant_drive.iter_mut().enumerate() {
+                if self.sigma[t] > 0.0
+                    && (self.element_nodes)(mesh, t)
+                        .iter()
+                        .all(|&node| phi[node as usize] > 0.5)
+                {
+                    *drive = Some(i);
+                }
+            }
+            dv.push(self.terminal_drops(&phi, &v));
             if i == 0 && include_first_solution {
-                first = Some(self.solution_from_potential(&field, &v, phi, rel));
+                first = Some((v, phi, rel));
             }
             fields.push(field);
         }
+        // Unit terminal potentials sum to one on the conductor, so their
+        // fields sum to zero. Where one drive is near 1 V, its tiny local
+        // differences lose precision. Recover its field from the other
+        // drives, which resolve those differences near ground. An island
+        // touching just one terminal then has exactly zero field.
+        for (t, drive) in dominant_drive.into_iter().enumerate() {
+            if let Some(i) = drive {
+                let mut complement = [0.0; 3];
+                for (j, field) in fields.iter().enumerate() {
+                    if j != i {
+                        for (sum, e) in complement.iter_mut().zip(field[t]) {
+                            *sum -= e;
+                        }
+                    }
+                }
+                fields[i][t] = complement;
+            }
+        }
+        // The same identity holds for each contact's voltage drops. The
+        // grounded drives directly resolve a tiny drop across a stiff contact.
+        for (k, gk) in self.g_hat.iter().enumerate() {
+            if gk.is_some() && dv[k][k].abs() < 0.5 {
+                dv[k][k] = -dv
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i != k)
+                    .map(|(_, drops)| drops[k])
+                    .sum::<f64>();
+            }
+        }
+        let first = first.map(|(v, phi, residual)| {
+            self.solution_from_potential(&fields[0], &v, &dv[0], phi, residual)
+        });
         let wv: Vec<f64> = self
             .volumes
             .iter()

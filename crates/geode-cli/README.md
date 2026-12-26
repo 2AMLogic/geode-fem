@@ -1612,9 +1612,8 @@ consumed by that subcommand.
   `resistance_sensitivities` gives `−R² ∂G_00/∂σ` in Ω per (S/m) at
   index `[]`. Both hold `r_ext` fixed. The optional `fd_check` runs two
   perturbed matrix solves per parameter and reuses them for resistance,
-  so only the conductance check counts these solves. For disconnected
-  contacts the conductance check also floors the denominator at machine
-  epsilon times the mesh span in metres to tolerate roundoff in zero fields.
+  so only the conductance check counts these solves. A conducting component
+  touching a single terminal contributes zero conductance and zero gradient.
 - **Capacitance observable.** The library's capacitance adjoint is P2,
   so the differentiated `C` is the P2 two-terminal capacitance, named
   `"c_farad_p2"` and reported as each entry's `value`; the report's own

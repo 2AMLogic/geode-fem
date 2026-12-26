@@ -8777,7 +8777,7 @@
           ]
         },
         "fd_rel_error": {
-          "description": "`|gradient − fd_gradient| / max(|gradient|, |fd_gradient|, 0.01 ·\n|value / p|)` with `p` the parameter value — relative, with a floor\nat 1 % of the component's natural (log-derivative) scale so a\nstructurally ~zero component is not judged against\ncentral-difference round-off (present only with `fd_check`).\nFor conductance the denominator is also at least machine epsilon\ntimes the mesh span in metres, including on an open circuit.",
+          "description": "`|gradient − fd_gradient| / max(|gradient|, |fd_gradient|, 0.01 ·\n|value / p|)` with `p` the parameter value — relative, with a floor\nat 1 % of the component's natural (log-derivative) scale so a\nstructurally ~zero component is not judged against\ncentral-difference round-off (present only with `fd_check`).",
           "format": "double",
           "type": [
             "number",

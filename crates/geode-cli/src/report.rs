@@ -2689,8 +2689,6 @@ pub struct SensitivityEntry {
     /// at 1 % of the component's natural (log-derivative) scale so a
     /// structurally ~zero component is not judged against
     /// central-difference round-off (present only with `fd_check`).
-    /// For conductance the denominator is also at least machine epsilon
-    /// times the mesh span in metres, including on an open circuit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fd_rel_error: Option<f64>,
     /// Lossy / open eigen path (issue #1329): the mode's quality factor

@@ -489,20 +489,60 @@ fn conduction_sensitivity_series_bar_in_si() {
 }
 
 #[test]
+fn high_contrast_layer_gradient_matches_series_resistance_in_both_terminal_orders() {
+    let dir = Scratch::new("geode-", "conduction-high-contrast");
+    let mut s = split_bar();
+    s["materials"][0]["conductivity_s_m"] = json!(1e-16);
+    s["materials"][1]["conductivity_s_m"] = json!(1.0);
+    s["sensitivity"] = json!({
+        "parameters": [{"physical_group": "layer1", "kind": "sigma"}],
+        "fd_check": {}
+    });
+    // R = (L/A) (1/σ₁ + 1/σ₂), with L/A = 50 m⁻¹ for each layer.
+    let r = 50.0 * (1.0 + 1e16);
+    let dg = 50.0 / (r * r);
+    for terminals in [["a", "b"], ["b", "a"]] {
+        s["conduction"]["terminals"] = json!(terminals);
+        let report = run(&dir, "conduction", "contrast", &s).unwrap();
+        assert!(rel(report["resistance_ohm"].as_f64().unwrap(), r) < 1e-10);
+        let current_density = report["max_current_density_a_m2"].as_f64().unwrap();
+        assert!(rel(current_density, 1.0 / (r * 1e-4)) < 1e-10);
+        let dr = report["resistance_sensitivities"]["entries"][0]["gradient"]
+            .as_f64()
+            .unwrap();
+        assert!(rel(dr, -50.0) < 1e-10, "{terminals:?}: dR/dσ₁ = {dr}");
+        let entries = report["sensitivities"]["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 4);
+        for (entry, expected) in entries.iter().zip([dg, -dg, -dg, dg]) {
+            let actual = entry["gradient"].as_f64().unwrap();
+            assert!(
+                rel(actual, expected) < 1e-10,
+                "{terminals:?}: {actual} vs {expected}"
+            );
+        }
+    }
+}
+
+#[test]
 fn conduction_sensitivity_open_circuit_and_invalid_parameters() {
     let dir = Scratch::new("geode-", "conduction-sensitivity-errors");
     let mut s = split_bar();
     s["materials"].as_array_mut().unwrap().pop();
     s["sensitivity"]["parameters"].as_array_mut().unwrap().pop();
-    let open = run(&dir, "conduction", "open", &s).unwrap();
-    assert!(open["resistance_ohm"].is_null());
-    assert!(open["resistance_sensitivities"].is_null());
-    assert!(
-        open["sensitivities"]["fd_check"]["max_rel_error"]
-            .as_f64()
-            .unwrap()
-            < 1e-6
-    );
+    s["materials"][0]["conductivity_s_m"] = json!(1e-6);
+    s["sensitivity"]["fd_check"] = json!({});
+    for series in [json!({}), json!({"b": 0.001})] {
+        let mut open_spec = s.clone();
+        open_spec["conduction"]["r_ext"] = series;
+        let open = run(&dir, "conduction", "open", &open_spec).unwrap();
+        assert!(open["resistance_ohm"].is_null());
+        assert!(open["resistance_sensitivities"].is_null());
+        for entry in open["sensitivities"]["entries"].as_array().unwrap() {
+            for key in ["value", "gradient", "fd_gradient"] {
+                assert_eq!(entry[key].as_f64(), Some(0.0), "{entry}");
+            }
+        }
+    }
     for (group, kind, why) in [
         ("layer1", "sigma", "insulating"),
         ("absent", "sigma", "absent"),
