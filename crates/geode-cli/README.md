@@ -1642,7 +1642,7 @@ consumed by that subcommand.
 | analysis (subcommand) | observable | `kind` | method | cost on top of the solve |
 |---|---|---|---|---|
 | `capacitance`, **exactly one** terminal | two-terminal `C` (F) at **P2** | `eps_r` | discrete adjoint (`capacitance_adjoint_gradient_p2`) | one P2 forward + one adjoint solve, one factorization |
-| 3-D `conduction` | every `G_ij` (S) and finite two-terminal `resistance_ohm` (Ω) | `sigma` (S/m) | self-adjoint energy form | reuses the terminal fields, zero extra solves |
+| 3-D `conduction` | every `G_ij` (S) and finite two-terminal `resistance_ohm` (Ω) | `sigma` (S/m) | self-adjoint energy form | terminal potentials refined on the same factorization |
 | `inductance` | every `L_ij` (H) | `nu_r` (= `1/μ_r`), `mu_r` | self-adjoint energy form (`inductance_adjoint_sensitivity`), `∂L/∂μ_r = −ν_r² ∂L/∂ν_r` | the forward solves again on one factorization; no adjoint solve |
 | `eigen`, **lossless** (real `eps_r`, no `absorbing_regions`) | `frequency_hz` of each `modes[]` entry | `eps_r` | Hellmann–Feynman (`EigenSensitivity::deigenvalue_deps`), `∂f/∂ε = (f/2λ) ∂λ/∂ε` | a local contraction; no solve |
 | `driven`, **exactly one** lumped port, no `wave_ports` / `absorbing_regions`, direct solver, dense sweep (issue #739) | `s11_mag_sq` = `\|S11\|²` at **every** swept frequency (dimensionless) | `eps_r` | port-loaded discrete adjoint (`driven_material_adjoint_gradient_ports` + `s11_sq_objective`) | per frequency: one assembly + LU of the port-loaded `A(ω)`, one forward + one adjoint back-solve |
@@ -1665,14 +1665,16 @@ consumed by that subcommand.
   so only the conductance check counts these solves. A conducting
   component with zero or one equipotential contact carries zero current
   and contributes zero gradient, including when the contact has a series
-  resistance. The sensitivity solve checks for coupled potentials with
-  roundoff-scale terminal anchoring or unit drives that fail to sum to
-  1 V within √ε (about 1.5 × 10⁻⁸ V). For two-terminal resistance this
-  includes branches outside the design region. For each drive pair, the solve
-  integrates the estimated field roundoff over the requested material
-  and rejects a derivative if that uncertainty exceeds 10⁻⁴ of its magnitude.
-  Each material derivative matrix must also have zero row sums within 10⁻⁴
-  of the row’s absolute sum. These checks run with FD disabled.
+  resistance. The derivatives use potentials refined on the same
+  factorization with residuals accumulated beyond double precision, so
+  contact cancellation does not reach them and near-zero entries (a
+  balanced bridge) carry only an absolute error. For two-terminal
+  resistance the reported `G` and operating point come from those
+  potentials too. The run fails with `solve_failed` when the refinement
+  does not converge, when a coupled potential has only roundoff-scale
+  terminal anchoring or unit drives fail to sum to 1 V within √ε (about
+  1.5 × 10⁻⁸ V), or when a region's energy underflows. These checks run
+  with FD disabled.
 - **Capacitance observable.** The library's capacitance adjoint is P2,
   so the differentiated `C` is the P2 two-terminal capacitance, named
   `"c_farad_p2"` and reported as each entry's `value`; the report's own

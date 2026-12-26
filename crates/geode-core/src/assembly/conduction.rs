@@ -50,6 +50,11 @@
 //! `∂G_ij/∂σ_r = Σ_{t in r} V_t ∇φ_i·∇φ_j`. Weighting all derivatives
 //! by their conductivities recovers G minus the resistor energy.
 //!
+//! The fields are differentiated from potentials refined on the same LU
+//! factorization, with double-double residuals built from the unmerged
+//! element couplings: an assembled `f64` matrix loses voltage drops to
+//! contact cancellation that no after-the-fact estimate bounds reliably.
+//!
 //! # Zero conductivity
 //!
 //! A node touched only by `σ = 0` tets carries no current and is dropped
@@ -120,12 +125,10 @@ pub struct ConductionSystem<M = TetMesh> {
     dof_of_node: Vec<Option<usize>>,
     /// Conducting elements with a constant potential enforced by connectivity.
     equipotential: Vec<bool>,
-    /// Sum of basis-gradient norms per element (inverse mesh length).
-    gradient_scale: Vec<f64>,
-    assembly_growth: Vec<f64>,
-    links: Vec<Vec<(usize, BoundaryWeight)>>,
-    /// Drives for which the free-node equations admit one common voltage.
-    common_free_voltage: Vec<bool>,
+    /// Unmerged element couplings `(a, b, σ̂ k_ab)`. The sensitivity
+    /// solve forms its residual from these, so that contact cancellation
+    /// and sub-ulp parallel paths are not lost in the assembled matrix.
+    couplings: Vec<(u32, u32, Dd)>,
     /// Reduced DOF of each r_ext terminal.
     dof_of_terminal: Vec<Option<usize>>,
     sigma: Vec<f64>,
@@ -154,7 +157,10 @@ pub struct ConductanceSensitivity {
 struct RegionGradients<'a> {
     labels: &'a [Option<usize>],
     voltage_sum: Vec<f64>,
-    field_error: Vec<Vec<f64>>,
+    required: Vec<bool>,
+    /// Element fields and contact drops of each drive's refined potential.
+    fields: Vec<Vec<[f64; 3]>>,
+    drops: Vec<Vec<f64>>,
     check_full_matrix: bool,
     dg: Vec<Vec<Vec<f64>>>,
 }
@@ -384,105 +390,6 @@ fn eliminate_equipotential_regions<const N: usize>(
     equipotential
 }
 
-// Keep the operands themselves: unequal material inputs may round to the same
-// stiffness product, and a weak parallel edge may disappear in a matrix sum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum BoundaryWeight {
-    Element { sigma: u64, stiffness: u64 },
-    Resistor { resistance: u64 },
-}
-
-// Substitute a common free voltage u into each free-node equation. Internal
-// links vanish. Identical multisets of boundary terms multiplying u and u-1
-// give identical equations, proving a constant solution for that drive.
-fn common_voltage_drives(mut links: Vec<Vec<(usize, BoundaryWeight)>>, n: usize) -> Vec<bool> {
-    // Rows without a boundary link vanish identically for constant u.
-    links.retain(|row| !row.is_empty());
-    let Some((reference, remaining)) = links.split_first() else {
-        return vec![false; n];
-    };
-    // Different numbers of boundary links cannot give identical multisets.
-    if remaining.iter().any(|row| row.len() != reference.len()) {
-        return vec![false; n];
-    }
-    (0..n)
-        .map(|drive| {
-            let signature = |links: &[(usize, BoundaryWeight)]| {
-                let mut terms: Vec<_> = links.iter().map(|&(k, w)| (k == drive, w)).collect();
-                terms.sort_unstable();
-                terms
-            };
-            let first = signature(reference);
-            remaining.iter().all(|row| signature(row) == first)
-        })
-        .collect()
-}
-
-// Refine voltage classes until every row in a class has the same
-// external terms. Uniqueness then forces the solution to be constant
-// within each class. Pinned vertices follow the free indices.
-fn voltage_classes(links: &[Vec<(usize, BoundaryWeight)>], drive: usize) -> Vec<usize> {
-    let n = links.len();
-    let mut classes = vec![0; n];
-    // A bounded number of passes keeps long meshes inexpensive. An
-    // unfinished partition cannot certify equality.
-    for _ in 0..32 {
-        let mut ids = std::collections::BTreeMap::new();
-        let mut next = Vec::with_capacity(n);
-        for (i, row) in links.iter().enumerate() {
-            let mut terms = Vec::new();
-            for &(j, w) in row {
-                let target = if j >= n {
-                    n + usize::from(j - n == drive)
-                } else {
-                    classes[j]
-                };
-                if target != classes[i] {
-                    terms.push((target, w));
-                }
-            }
-            terms.sort_unstable();
-            let id = ids.len();
-            next.push(*ids.entry((classes[i], terms)).or_insert(id));
-        }
-        if next == classes {
-            // A passive interior surrounded by a single class takes
-            // its voltage too (e.g. the interior of a bridge arm).
-            let mut seen = vec![false; n];
-            for start in 0..n {
-                if seen[start] || links[start].iter().any(|&(j, _)| j >= n) {
-                    continue;
-                }
-                let mut component = vec![start];
-                seen[start] = true;
-                let mut boundary = Vec::new();
-                let mut pos = 0;
-                while pos < component.len() {
-                    for &(j, _) in &links[component[pos]] {
-                        if links[j].iter().any(|&(k, _)| k >= n) {
-                            boundary.push(classes[j]);
-                        } else if !seen[j] {
-                            seen[j] = true;
-                            component.push(j);
-                        }
-                    }
-                    pos += 1;
-                }
-                if let Some(&id) = boundary.first()
-                    && boundary.iter().all(|&b| b == id)
-                {
-                    for j in component {
-                        classes[j] = id;
-                    }
-                }
-            }
-            return classes;
-        }
-        classes = next;
-    }
-    (0..n).collect()
-}
-
 fn assemble_elements<M, const N: usize>(
     mesh: &M,
     elements: &[[u32; N]],
@@ -589,15 +496,11 @@ fn assemble_elements<M, const N: usize>(
 
     // Full normalised stiffness.
     let mut trips: Vec<Triplet<usize, usize, f64>> = Vec::with_capacity(n_elements * N * N);
-    let mut assembly_growth = vec![0.0; n_dof];
-    let mut links = vec![Vec::new(); n_dof];
-    let mut boundary_links = vec![Vec::new(); n_dof];
-    let mut gradient_scale = Vec::with_capacity(n_elements);
+    let mut couplings = Vec::new();
     let mut volumes = Vec::with_capacity(n_elements);
     for (t, element) in elements.iter().enumerate() {
         let (k_local, volume) = (geometry.stiffness)(mesh, element)?;
         volumes.push(volume);
-        gradient_scale.push((0..N).map(|p| (k_local[p][p] / volume).sqrt()).sum());
         let s = sigma[t] / sigma_max;
         if s == 0.0 || equipotential[t] {
             continue;
@@ -608,45 +511,14 @@ fn assemble_elements<M, const N: usize>(
                 let col = element[q] as usize;
                 let stiffness = k_local[p][q];
                 trips.push(Triplet::new(row, col, s * stiffness));
-                if let Some(d) = dof_of_node[row]
-                    && stiffness != 0.0
-                {
-                    let weight = BoundaryWeight::Element {
-                        sigma: sigma[t].to_bits(),
-                        stiffness: stiffness.to_bits(),
-                    };
-                    if dof_of_node[col] == Some(d) {
-                        assembly_growth[d] += s * stiffness.abs();
-                    } else if let Some(other) = dof_of_node[col] {
-                        links[d].push((other, weight));
-                    } else if let Some(pin) = owner[col] {
-                        boundary_links[d].push((pin, weight));
-                        links[d].push((n_dof + pin, weight));
-                    }
+                if p < q && stiffness != 0.0 {
+                    couplings.push((element[p], element[q], Dd::product(s, stiffness)));
                 }
             }
         }
     }
     let k_full = SparseColMat::<usize, f64>::try_new_from_triplets(n_nodes, n_nodes, &trips)
         .map_err(|e| ElectrostaticError::Assembly(format!("{e:?}")))?;
-
-    for (k, terminal) in terminals.iter().enumerate() {
-        if let (Some(d), Some(resistance)) = (dof_of_terminal[k], terminal.r_ext) {
-            links[d].push((
-                n_dof + k,
-                BoundaryWeight::Resistor {
-                    resistance: resistance.to_bits(),
-                },
-            ));
-            boundary_links[d].push((
-                k,
-                BoundaryWeight::Resistor {
-                    resistance: resistance.to_bits(),
-                },
-            ));
-        }
-    }
-    let common_free_voltage = common_voltage_drives(boundary_links, terminals.len());
 
     let mut red: Vec<Triplet<usize, usize, f64>> = Vec::with_capacity(trips.len());
     let kr = k_full.as_ref();
@@ -696,11 +568,6 @@ fn assemble_elements<M, const N: usize>(
             }
         }
     }
-    // Contact condensation sums signed stiffness entries. Cancellation
-    // amplifies assembly roundoff before the reduced solve even starts.
-    for (growth, diagonal) in assembly_growth.iter_mut().zip(&diag) {
-        *growth = (*growth / diagonal).max(1.0);
-    }
     let k_scaled = SparseColMat::<usize, f64>::try_new_from_triplets(n_dof, n_dof, &scaled)
         .map_err(|e| ElectrostaticError::Assembly(format!("{e:?}")))?;
     let lu = k_scaled
@@ -714,10 +581,7 @@ fn assemble_elements<M, const N: usize>(
         field: geometry.field,
         dimensions: geometry.dimensions,
         element_nodes: geometry.element_nodes,
-        gradient_scale,
-        common_free_voltage,
-        links,
-        assembly_growth,
+        couplings,
         names: terminals.iter().map(|t| t.name.clone()).collect(),
         nodes,
         g_hat,
@@ -825,6 +689,111 @@ impl<M> ConductionSystem<M> {
             }
         }
         Ok((phi, rel))
+    }
+
+    /// Potential as an unevaluated sum `hi + lo`, for differentiation.
+    ///
+    /// Iterative refinement on the existing factorization, with the
+    /// residual accumulated in double-double arithmetic from the element
+    /// couplings. Voltage differences then keep their digits even when the
+    /// assembled matrix loses them to cancellation.
+    fn refined_potential(
+        &self,
+        v: &[f64],
+        required: &[bool],
+    ) -> Result<(Vec<f64>, Vec<f64>), ElectrostaticError> {
+        use faer::linalg::solvers::Solve;
+        const MAX_STEPS: usize = 60;
+        // Corrections are relative to the 1 V excitation.
+        const ACCEPT: f64 = 1e-18;
+        let max_abs = |x: &[f64]| x.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+        let mut phi = vec![Dd::default(); self.n_nodes];
+        for (ti, nodes) in self.nodes.iter().enumerate() {
+            if self.g_hat[ti].is_none() {
+                for &n in nodes {
+                    phi[n as usize] = Dd::from(v[ti]);
+                }
+            }
+        }
+        let mut u = vec![Dd::default(); self.n_dof];
+        let (mut first_norm, mut previous) = (0.0, f64::INFINITY);
+        let mut rel = 0.0;
+        // Blocks separated by ideal pins do not interact: leave the ones no
+        // derivative needs at zero, however badly conditioned they are.
+        for step in 0..MAX_STEPS {
+            let mut r = vec![Dd::default(); self.n_dof];
+            for &(a, b, w) in &self.couplings {
+                let flux = w * (phi[b as usize] - phi[a as usize]);
+                if let Some(d) = self.dof_of_node[a as usize] {
+                    r[d] = r[d] - flux;
+                }
+                if let Some(d) = self.dof_of_node[b as usize] {
+                    r[d] = r[d] + flux;
+                }
+            }
+            for (ti, g) in self.g_hat.iter().enumerate() {
+                if let (Some(g), Some(d)) = (g, self.dof_of_terminal[ti]) {
+                    r[d] = r[d] + Dd::from(*g) * (Dd::from(v[ti]) - u[d]);
+                }
+            }
+            let rhs: Vec<f64> = r
+                .iter()
+                .zip(required)
+                .map(|(x, &needed)| if needed { x.hi } else { 0.0 })
+                .collect();
+            // Max norms: a squared norm underflows for a weak excitation.
+            let norm = max_abs(&rhs);
+            if step == 0 {
+                first_norm = norm;
+            }
+            if norm == 0.0 {
+                rel = 0.0;
+                previous = 0.0;
+                break;
+            }
+            rel = norm / first_norm;
+            let mut m: Mat<f64> = Mat::from_fn(self.n_dof, 1, |i, _| rhs[i] * self.scale[i]);
+            self.lu.solve_in_place(m.as_mut());
+            let delta: Vec<f64> = (0..self.n_dof)
+                .map(|i| {
+                    if required[i] {
+                        m[(i, 0)] * self.scale[i]
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
+            if delta.iter().any(|d| !d.is_finite()) {
+                previous = f64::INFINITY;
+                break;
+            }
+            for (ui, &d) in u.iter_mut().zip(&delta) {
+                *ui = *ui + Dd::from(d);
+            }
+            for (value, d) in phi.iter_mut().zip(&self.dof_of_node) {
+                if let Some(d) = d {
+                    *value = u[*d];
+                }
+            }
+            let size = max_abs(&delta);
+            let stalled = size > 0.5 * previous;
+            previous = size;
+            // Run to stagnation rather than a fixed tolerance: a drop of
+            // 1e-140 V beside a 1 V contact still has digits to gain in `lo`.
+            if size == 0.0 || (step >= 2 && stalled) {
+                break;
+            }
+        }
+        if previous.is_nan() || previous > ACCEPT || rel > self.opts.residual_tol {
+            return Err(ElectrostaticError::NotConverged(format!(
+                "unresolved conductivity sensitivity: refinement stopped at a \
+                 potential correction of {previous:.3e} V"
+            )));
+        }
+        Ok((
+            phi.iter().map(|x| x.hi).collect(),
+            phi.iter().map(|x| x.lo).collect(),
+        ))
     }
 
     fn electric_field(&self, mesh: &M, phi: &[f64]) -> Result<Vec<[f64; 3]>, ElectrostaticError> {
@@ -943,11 +912,8 @@ impl<M> ConductionSystem<M> {
         ))
     }
 
-    fn check_sensitivity_fields(
-        &self,
-        mesh: &M,
-        gradients: &RegionGradients<'_>,
-    ) -> Result<(), ElectrostaticError> {
+    /// DOFs whose potentials enter a requested derivative.
+    fn required_dofs(&self, mesh: &M, gradients: &RegionGradients<'_>) -> Vec<bool> {
         let stiffness = self.k_red.as_ref();
         let mut required = vec![gradients.check_full_matrix; self.n_dof];
         let mut stack = Vec::new();
@@ -966,9 +932,6 @@ impl<M> ConductionSystem<M> {
                     }
                 }
             }
-            if stack.is_empty() {
-                return Ok(());
-            }
             while let Some(d) = stack.pop() {
                 for next in stiffness.row_idx_of_col(d) {
                     if !required[next] {
@@ -978,6 +941,20 @@ impl<M> ConductionSystem<M> {
                 }
             }
         }
+        required
+    }
+
+    fn check_sensitivity_fields(
+        &self,
+        mesh: &M,
+        gradients: &RegionGradients<'_>,
+    ) -> Result<(), ElectrostaticError> {
+        let stiffness = self.k_red.as_ref();
+        let required = self.required_dofs(mesh, gradients);
+        if !required.contains(&true) {
+            return Ok(());
+        }
+        let mut stack = Vec::new();
         let observable = if gradients.check_full_matrix {
             "conductivity sensitivity of the resistance"
         } else {
@@ -1060,7 +1037,10 @@ impl<M> ConductionSystem<M> {
     /// Returns [`ElectrostaticError::NotConverged`] if a coupled
     /// potential unknown lacks a path to a prescribed voltage above roundoff
     /// or the unit terminal potentials fail to sum to 1 V within √ε.
-    /// Also fails when voltage roundoff obscures a requested region integral.
+    /// Also fails when iterative refinement cannot resolve the potentials,
+    /// or a region's energy underflows. Potentials are refined beyond
+    /// double precision, so near-zero entries (balanced bridges) carry
+    /// only an absolute error.
     pub fn conductance_sensitivity(
         &self,
         mesh: &M,
@@ -1071,7 +1051,8 @@ impl<M> ConductionSystem<M> {
     }
 
     /// Compute conductivity derivatives when the caller will also use the
-    /// total conductance to differentiate two-terminal resistance.
+    /// total conductance to differentiate two-terminal resistance. The
+    /// returned matrix and operating point come from the refined potentials.
     ///
     /// # Errors
     ///
@@ -1121,10 +1102,13 @@ impl<M> ConductionSystem<M> {
         let mut gradients = RegionGradients {
             labels: regions,
             voltage_sum: vec![0.0; self.n_nodes],
-            field_error: vec![vec![0.0; regions.len()]; n],
+            required: Vec::new(),
+            fields: Vec::with_capacity(n),
+            drops: Vec::with_capacity(n),
             check_full_matrix,
             dg: vec![vec![vec![0.0; n]; n]; n_regions],
         };
+        gradients.required = self.required_dofs(mesh, &gradients);
         let (matrix, first) = self.compute_conductance_matrix(mesh, true, Some(&mut gradients))?;
         Ok(ConductanceSensitivity {
             matrix,
@@ -1153,60 +1137,38 @@ impl<M> ConductionSystem<M> {
             v[i] = 1.0;
             let (phi, rel) = self.potential(&v)?;
             max_residual = max_residual.max(rel);
+            let field = self.electric_field(mesh, &phi)?;
+            let drops = self.terminal_drops(&phi, &v);
             if let Some(gradients) = &mut sensitivity {
-                for (total, voltage) in gradients.voltage_sum.iter_mut().zip(&phi) {
-                    *total += voltage;
+                // Differentiate from potentials refined beyond double
+                // precision; `lo` carries the digits below `hi`.
+                let (hi, lo) = self.refined_potential(&v, &gradients.required)?;
+                let mut refined = self.electric_field(mesh, &hi)?;
+                for (e, de) in refined.iter_mut().zip(self.electric_field(mesh, &lo)?) {
+                    for (a, b) in e.iter_mut().zip(de) {
+                        *a += b;
+                    }
                 }
+                let mut refined_drops = self.terminal_drops(&hi, &v);
+                for (drop, nodes) in refined_drops.iter_mut().zip(&self.nodes) {
+                    *drop -= lo[nodes[0] as usize];
+                }
+                for (node, total) in gradients.voltage_sum.iter_mut().enumerate() {
+                    *total += hi[node] + lo[node];
+                }
+                gradients.fields.push(refined);
+                gradients.drops.push(refined_drops);
             }
-            let mut classes = None;
-            let mut field = self.electric_field(mesh, &phi)?;
             for (t, drive) in dominant_drive.iter_mut().enumerate() {
                 if self.sigma[t] == 0.0 || self.equipotential[t] {
                     continue;
                 }
                 let nodes = (self.element_nodes)(mesh, t);
-                if self.common_free_voltage[i]
-                    && nodes
-                        .iter()
-                        .all(|&node| self.dof_of_node[node as usize].is_some())
-                {
-                    field[t] = [0.0; 3];
-                    continue;
-                }
-                if let Some(gradients) = &mut sensitivity
-                    && gradients.labels[t].is_some()
-                {
-                    // Pinned voltages are exact. Propagate nodal roundoff
-                    // through the P1 gradient, including thin elements.
-                    let scale = nodes
-                        .iter()
-                        .copied()
-                        .filter(|&node| self.dof_of_node[node as usize].is_some())
-                        .map(|node| {
-                            let d = self.dof_of_node[node as usize].unwrap();
-                            phi[node as usize].abs() * self.assembly_growth[d]
-                        })
-                        .fold(0.0, f64::max);
-                    let uncertainty = 64.0 * f64::EPSILON * scale * self.gradient_scale[t];
-                    if norm2(&field[t]) <= uncertainty
-                        && nodes
-                            .iter()
-                            .all(|&node| self.dof_of_node[node as usize].is_some())
-                    {
-                        let ids = classes.get_or_insert_with(|| voltage_classes(&self.links, i));
-                        let class = |node: u32| ids[self.dof_of_node[node as usize].unwrap()];
-                        if nodes.iter().all(|&node| class(node) == class(nodes[0])) {
-                            field[t] = [0.0; 3];
-                            continue;
-                        }
-                    }
-                    gradients.field_error[i][t] = uncertainty;
-                }
                 if nodes.iter().all(|&node| phi[node as usize] > 0.5) {
                     *drive = Some(i);
                 }
             }
-            dv.push(self.terminal_drops(&phi, &v));
+            dv.push(drops);
             if i == 0 && include_first_solution {
                 first = Some((v, phi, rel));
             }
@@ -1231,15 +1193,6 @@ impl<M> ConductionSystem<M> {
                     }
                 }
                 fields[i][t] = complement;
-                if let Some(gradients) = &mut sensitivity {
-                    gradients.field_error[i][t] = gradients
-                        .field_error
-                        .iter()
-                        .enumerate()
-                        .filter(|(j, _)| *j != i)
-                        .map(|(_, e)| e[t])
-                        .sum();
-                }
             }
         }
         // The same identity holds for each contact's voltage drops. The
@@ -1253,6 +1206,15 @@ impl<M> ConductionSystem<M> {
                     .map(|(_, drops)| drops[k])
                     .sum::<f64>();
             }
+        }
+        // The resistance derivative multiplies by R², so take the total
+        // conductance from the refined potentials as well: assembled-matrix
+        // drift on a fixed branch must not bias it. Every DOF is required.
+        if let Some(gradients) = &sensitivity
+            && gradients.check_full_matrix
+        {
+            fields.clone_from(&gradients.fields);
+            dv.clone_from(&gradients.drops);
         }
         let first = first.map(|(v, phi, residual)| {
             self.solution_from_potential(&fields[0], &v, &dv[0], phi, residual)
@@ -1269,27 +1231,19 @@ impl<M> ConductionSystem<M> {
                 }
             })
             .collect();
-        // A relative resolution criterion for each reported region entry.
-        const GRADIENT_TOL: f64 = 1e-4;
-        let mut error = vec![0.0; sensitivity.as_ref().map_or(0, |g| g.dg.len())];
         let mut g = vec![vec![0.0_f64; n]; n];
         for i in 0..n {
             for j in i..n {
                 let mut s = 0.0;
-                error.fill(0.0);
                 for (t, w) in wv.iter().enumerate() {
                     let (a, b) = (fields[i][t], fields[j][t]);
-                    let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-                    s += w * dot;
+                    s += w * (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]);
                     if let Some(gradients) = &mut sensitivity
                         && let Some(r) = gradients.labels[t]
                     {
-                        let ei = gradients.field_error[i][t];
-                        let ej = gradients.field_error[j][t];
-                        // Expand (a + da)·(b + db) and integrate its error
-                        // over this region before judging the requested entry.
-                        error[r] += self.volumes[t] * (ei * norm2(&b) + ej * norm2(&a) + ei * ej);
-                        let contribution = self.volumes[t] * dot;
+                        let (a, b) = (gradients.fields[i][t], gradients.fields[j][t]);
+                        let contribution =
+                            self.volumes[t] * (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]);
                         // A subnormal energy can lose significant digits that
                         // are magnified by the subsequent R² conversion.
                         if i == j && contribution < f64::MIN_POSITIVE && a != [0.0; 3] {
@@ -1306,13 +1260,10 @@ impl<M> ConductionSystem<M> {
                     }
                 }
                 if let Some(gradients) = &mut sensitivity {
-                    for (r, (d, &err)) in gradients.dg.iter_mut().zip(&error).enumerate() {
-                        if !d[i][j].is_finite()
-                            || !err.is_finite()
-                            || err > GRADIENT_TOL * d[i][j].abs()
-                        {
+                    for (r, d) in gradients.dg.iter_mut().enumerate() {
+                        if !d[i][j].is_finite() {
                             return Err(ElectrostaticError::NotConverged(format!(
-                                "unresolved conductivity sensitivity in region {r}, drives ({i}, {j}): voltage differences give estimated integral uncertainty {err:.3e}"
+                                "unresolved conductivity sensitivity in region {r}, drives ({i}, {j}): non-finite integral"
                             )));
                         }
                         d[j][i] = d[i][j];
@@ -1320,20 +1271,6 @@ impl<M> ConductionSystem<M> {
                 }
                 g[i][j] = s;
                 g[j][i] = s;
-            }
-        }
-        // A common voltage shift gives zero field. Its derivative must
-        // therefore vanish in each row, independently in each material.
-        if let Some(gradients) = sensitivity {
-            for (r, matrix) in gradients.dg.iter().enumerate() {
-                for (i, row) in matrix.iter().enumerate() {
-                    let scale: f64 = row.iter().map(|v| v.abs()).sum();
-                    if row.iter().sum::<f64>().abs() > GRADIENT_TOL * scale {
-                        return Err(ElectrostaticError::NotConverged(format!(
-                            "unresolved conductivity sensitivity in region {r}: drive {i} derivatives violate the zero row sum"
-                        )));
-                    }
-                }
             }
         }
         Ok((
@@ -1344,6 +1281,73 @@ impl<M> ConductionSystem<M> {
             },
             first,
         ))
+    }
+}
+
+/// Unevaluated sum `hi + lo` (double-double), for refinement residuals.
+#[derive(Debug, Clone, Copy, Default)]
+struct Dd {
+    hi: f64,
+    lo: f64,
+}
+
+impl Dd {
+    /// `hi + lo` renormalised; needs `|hi| >= |lo|` or `hi == 0`.
+    fn quick(hi: f64, lo: f64) -> Self {
+        let s = hi + lo;
+        Self {
+            hi: s,
+            lo: lo - (s - hi),
+        }
+    }
+
+    fn two_sum(a: f64, b: f64) -> (f64, f64) {
+        let s = a + b;
+        let v = s - a;
+        (s, (a - (s - v)) + (b - v))
+    }
+
+    /// The exact product of two doubles.
+    fn product(a: f64, b: f64) -> Self {
+        let p = a * b;
+        Self {
+            hi: p,
+            lo: a.mul_add(b, -p),
+        }
+    }
+}
+
+impl From<f64> for Dd {
+    fn from(hi: f64) -> Self {
+        Self { hi, lo: 0.0 }
+    }
+}
+
+impl std::ops::Add for Dd {
+    type Output = Self;
+    fn add(self, o: Self) -> Self {
+        let (s, e) = Self::two_sum(self.hi, o.hi);
+        let (t, f) = Self::two_sum(self.lo, o.lo);
+        let x = Self::quick(s, e + t);
+        Self::quick(x.hi, x.lo + f)
+    }
+}
+
+impl std::ops::Sub for Dd {
+    type Output = Self;
+    fn sub(self, o: Self) -> Self {
+        self + Self {
+            hi: -o.hi,
+            lo: -o.lo,
+        }
+    }
+}
+
+impl std::ops::Mul for Dd {
+    type Output = Self;
+    fn mul(self, o: Self) -> Self {
+        let p = Self::product(self.hi, o.hi);
+        Self::quick(p.hi, p.lo + self.hi * o.lo + self.lo * o.hi)
     }
 }
 

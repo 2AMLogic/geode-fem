@@ -647,6 +647,121 @@ fn balanced_bridge_sensitivity_accepts_zero_field_under_some_drives() {
     }
 }
 
+/// Five-arm Wheatstone bridge (a--c, c--b, a--d, d--b, c--d) of unit
+/// cubes, with `cells[k]` axial cells in arm `k`. Contacts c and d have R = 1.
+fn bridge(cells: [usize; 5]) -> (TetMesh, [ConductionTerminal; 4]) {
+    use geode_core::testing::mesh::box_mesh_with;
+    let mut mesh = TetMesh {
+        nodes: Vec::new(),
+        tets: Vec::new(),
+        physical_groups: Default::default(),
+    };
+    let mut terms = [
+        term("a", Vec::new(), None),
+        term("b", Vec::new(), None),
+        term("c", Vec::new(), Some(1.0)),
+        term("d", Vec::new(), Some(1.0)),
+    ];
+    for (arm, (left, right)) in [(0, 2), (2, 1), (0, 3), (3, 1), (2, 3)]
+        .into_iter()
+        .enumerate()
+    {
+        let cube = box_mesh_with([cells[arm], 1, 1], [1.0; 3], [0.0; 3], |_, _, _| true);
+        let offset = mesh.nodes.len() as u32;
+        for (node, &[x, y, z]) in cube.nodes.iter().enumerate() {
+            mesh.nodes.push([x, y + 2.0 * arm as f64, z]);
+            if x == 0.0 || x == 1.0 {
+                let terminal = if x == 0.0 { left } else { right };
+                terms[terminal].nodes.push(offset + node as u32);
+            }
+        }
+        mesh.tets
+            .extend(cube.tets.iter().map(|t| t.map(|v| v + offset)));
+    }
+    (mesh, terms)
+}
+
+#[test]
+fn unequal_refinement_keeps_the_balanced_bridge_gradient() {
+    for cells in [[2, 1, 1, 1, 1], [3; 5], [2, 1, 1, 1, 7]] {
+        let (mesh, terms) = bridge(cells);
+        let first = 6 * cells[..4].iter().sum::<usize>();
+        let labels: Vec<_> = (0..mesh.n_tets())
+            .map(|t| (t >= first).then_some(0))
+            .collect();
+        let sigma = vec![1.0; mesh.n_tets()];
+        let sys = assemble_conduction(&mesh, &sigma, &terms, ConductionOptions::default()).unwrap();
+        let result = sys.conductance_sensitivity(&mesh, &labels, 1).unwrap();
+        let drop = [0.0, 0.0, 0.2, -0.2];
+        for i in 0..4 {
+            for j in 0..4 {
+                let actual = result.dg_dsigma[0][i][j];
+                let expected = drop[i] * drop[j];
+                assert!(
+                    (actual - expected).abs() < 1e-13,
+                    "{cells:?} G[{i}][{j}]: {actual} vs {expected}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn interior_design_cell_keeps_the_sign_behind_contact_cancellation() {
+    let (mut mesh, terms) = bridge([1, 1, 1, 1, 3]);
+    for node in &mut mesh.nodes[..8] {
+        node[2] /= 16384.0;
+    }
+    // Arm c--d starts at tet 24, six tets per cell: take its middle cell.
+    let labels: Vec<_> = (0..mesh.n_tets())
+        .map(|t| (30..36).contains(&t).then_some(0))
+        .collect();
+    assert!((30..36).all(|t| (centroid(&mesh, t)[0] - 0.5).abs() < 1.0 / 6.0));
+    for w in [1e-9, 1e-6] {
+        let mut sigma = vec![1.0; mesh.n_tets()];
+        sigma[..6].fill(16384.0 * (1.0 + w));
+        let sys = assemble_conduction(&mesh, &sigma, &terms, ConductionOptions::default()).unwrap();
+        let result = sys.conductance_sensitivity(&mesh, &labels, 1).unwrap();
+        let expected = 2.0 * w / (15.0 + 4.0 * w).powi(2);
+        let actual = result.dg_dsigma[0][0][2];
+        assert!(
+            rel(actual, expected) < 1e-6,
+            "w={w}: {actual} vs {expected}"
+        );
+    }
+}
+
+#[test]
+fn weak_series_layer_is_resolved_or_reported_as_underflow() {
+    let mesh = bar(2, 2.0, 1.0, 1.0);
+    let labels: Vec<_> = (0..mesh.n_tets())
+        .map(|t| (centroid(&mesh, t)[0] < 1.0).then_some(0))
+        .collect();
+    let mut terms = ends(&mesh, 2.0);
+    for weak in [1e-140, 1e-162] {
+        let sigma: Vec<_> = labels
+            .iter()
+            .map(|r| if r.is_some() { 1.0 } else { weak })
+            .collect();
+        for _ in 0..2 {
+            terms.reverse();
+            let sys =
+                assemble_conduction(&mesh, &sigma, &terms, ConductionOptions::default()).unwrap();
+            let result = sys.conductance_sensitivity(&mesh, &labels, 1);
+            if weak > 1e-150 {
+                // R = 1 + 1/weak, so dR/dsigma of the strong layer is -1.
+                let result = result.unwrap();
+                let g = result.matrix.g[0][0];
+                let dr = -result.dg_dsigma[0][0][0] / g / g;
+                assert!(rel(dr, -1.0) < 1e-9, "{dr}");
+            } else {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("energy underflow"), "{error}");
+            }
+        }
+    }
+}
+
 fn check_bridge(cells: usize) {
     use geode_core::testing::mesh::box_mesh_with;
     // Five unit cubes realize unit-conductance branches. Only the terminal
@@ -717,6 +832,8 @@ fn check_bridge(cells: usize) {
     for node in &mut thin.nodes[..8] {
         node[2] /= 16384.0;
     }
+    // Contact cancellation in the reduced equations must not reach the
+    // derivatives: the exact values follow from the c--d voltage drop.
     for w in [0.0, 1e-8] {
         let mut material = sigma.clone();
         material[..6].fill(16384.0 * (1.0 + w));
@@ -726,10 +843,19 @@ fn check_bridge(cells: usize) {
             .iter()
             .map(|&r| (r == Some(1)).then_some(0))
             .collect();
-        assert!(matches!(
-            system.conductance_sensitivity(&thin, &labels, 1),
-            Err(ElectrostaticError::NotConverged(_))
-        ));
+        let result = system.conductance_sensitivity(&thin, &labels, 1).unwrap();
+        let det = 15.0 + 4.0 * w;
+        let drop = [2.0 * w / det, -w / det, 3.0 / det, -(3.0 + w) / det];
+        for i in 0..4 {
+            for j in 0..4 {
+                let actual = result.dg_dsigma[0][i][j];
+                let expected = drop[i] * drop[j];
+                assert!(
+                    (actual - expected).abs() < 1e-15,
+                    "w={w}, G[{i}][{j}]: {actual} vs {expected}"
+                );
+            }
+        }
     }
 
     // Add a sub-ulp parallel arm to a--c. It changes the bridge drop
@@ -750,9 +876,10 @@ fn check_bridge(cells: usize) {
         sigma.push(1e-16);
     }
     let sys = assemble_conduction(&mesh, &sigma, &terms, ConductionOptions::default()).unwrap();
-    let error = sys.conductance_sensitivity(&mesh, &regions, 2).unwrap_err();
-    assert!(matches!(error, ElectrostaticError::NotConverged(_)));
-    assert!(error.to_string().contains("region 1"), "{error}");
+    // Assembly would round this arm away; the refined residual keeps it.
+    let tiny = sys.conductance_sensitivity(&mesh, &regions, 2).unwrap();
+    let expected = 6.0 * 1e-16 / 225.0;
+    assert!(rel(tiny.dg_dsigma[1][0][2], expected) < 1e-9);
 
     // When that arm is resolvable, recover the positive transfer derivative.
     let w = 1e-3;

@@ -713,8 +713,8 @@ fn resistance_sensitivity_checks_the_fixed_parallel_branch() {
         (0, 1 | 3) => "weak",
         _ => "stiff",
     });
-    // Both branches are nominally 2 GΩ. The design branch's fields are
-    // accurate, but the other branch can drift and bias R and dR/dσ.
+    // Both branches are nominally 2 GΩ. The fixed branch drifts in the
+    // assembled matrix, which must not bias R or dR/dσ.
     for terminals in [["a", "b"], ["b", "a"]] {
         let mut s = json!({
             "schema_version": 1,
@@ -731,13 +731,19 @@ fn resistance_sensitivity_checks_the_fixed_parallel_branch() {
             if fd {
                 s["sensitivity"]["fd_check"] = json!({});
             }
-            let (code, msg) =
-                cli_support::run_err_in(&dir, "conduction", "fixed-branch", s.clone());
-            assert_eq!(code, "solve_failed", "{msg}");
-            assert!(
-                msg.contains("unresolved") && msg.contains("resistance"),
-                "{msg}"
-            );
+            // Parallel branch resistances in mesh units: 2/1e-6 + 3/1e7
+            // (fixed) and 5/2.5e-6 (design), with unit cross sections.
+            let fixed = (2.0 / 1e-6 + 3.0 / 1e7) / 1.0;
+            let design = 5.0 / 2.5e-6;
+            let r = (1.0_f64 / fixed + 1.0 / design).recip();
+            let dr = -r * r * 0.2;
+            let report = run(&dir, "conduction", "fixed-branch", &s).unwrap();
+            let actual = report["resistance_ohm"].as_f64().unwrap();
+            assert!(rel(actual, r * 1000.0) < 1e-9, "{actual}");
+            let actual = report["resistance_sensitivities"]["entries"][0]["gradient"]
+                .as_f64()
+                .unwrap();
+            assert!(rel(actual, dr * 1000.0) < 1e-9, "{actual}");
         }
     }
 }
@@ -802,14 +808,18 @@ fn series_contact_can_hide_a_design_drop_under_both_drives() {
                 if fd {
                     s["sensitivity"]["fd_check"] = json!({});
                 }
-                let (code, msg) =
-                    cli_support::run_err_in(&dir, "conduction", "series-drop", s.clone());
-                assert_eq!(code, "solve_failed", "{msg}");
-                assert!(
-                    msg.contains("unresolved conductivity sensitivity")
-                        && msg.contains("voltage differences"),
-                    "{msg}"
-                );
+                // Branch resistances behind the contact, times thickness:
+                // 1 + 1/weak (design and weak cells) and 2 (bulk).
+                let branch = 1.0 + 1.0 / weak;
+                let parallel = 2.0 * branch / (2.0 + branch);
+                let dr = -(2.0_f64 / (2.0 + branch)).powi(2) / thickness;
+                let report = run(&dir, "conduction", "series-drop", &s).unwrap();
+                let r = report["resistance_ohm"].as_f64().unwrap();
+                assert!(rel(r, (2000.0 + parallel * 1000.0) / thickness) < TOL);
+                let actual = report["resistance_sensitivities"]["entries"][0]["gradient"]
+                    .as_f64()
+                    .unwrap();
+                assert!(rel(actual, dr * 1000.0) < 1e-6, "{actual} vs {dr}");
             }
 
             // At a resolvable contrast the same contact and mesh have the
