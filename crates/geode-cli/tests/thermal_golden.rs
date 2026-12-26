@@ -182,6 +182,76 @@ fn self_heating_spec(path: &Path, volts: f64, picard: Value) -> Value {
     )
 }
 
+fn split_bar_self_heating(sigma: [f64; 2], terminals: &[(&str, f64)]) -> Value {
+    let mesh = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/eqs/two_layer.msh");
+    let contacts: Vec<_> = terminals
+        .iter()
+        .map(|(name, voltage)| json!({"surface": name, "voltage_v": voltage}))
+        .collect();
+    let regions = ["layer1", "layer2"]
+        .into_iter()
+        .zip(sigma)
+        .map(|(name, sigma)| {
+            json!({
+                "physical_group": name,
+                "sigma_ref_s_m": sigma,
+                "alpha_per_k": 0.0,
+                "t_ref_k": T0,
+                "conductivity_w_m_k": 40.0
+            })
+        })
+        .collect::<Vec<_>>();
+    spec(
+        &mesh,
+        "self_heating",
+        json!({
+            "terminals": contacts,
+            "fixed_temperatures": [
+                {"surface": "a", "temperature_k": T0},
+                {"surface": "b", "temperature_k": T0}
+            ],
+            "initial_temperature_k": T0,
+            "regions": regions
+        }),
+    )
+}
+
+#[test]
+fn self_heating_conserves_current_at_extreme_conductivity_contrast() {
+    let dir = Scratch::new("geode-", "self-heating-contrast");
+    for (a, b) in [(1.0, 0.0), (0.0, 1.0)] {
+        let s = split_bar_self_heating([1.0, 1e-140], &[("a", a), ("b", b)]);
+        let report = run(&dir, "self-heating", "contrast", &s).unwrap();
+        assert_eq!(report["termination"], "converged");
+        let expected = (a - b) * 2e-142;
+        let currents = report["terminal_current_a"].as_array().unwrap();
+        for (measured, expected) in currents.iter().zip([expected, -expected]) {
+            assert!(
+                (f(measured) / expected - 1.0).abs() < 1e-10,
+                "bias [{a}, {b}]: {measured} vs {expected:e}"
+            );
+        }
+    }
+}
+
+#[test]
+fn self_heating_preserves_contact_voltage_difference_under_reference_shift() {
+    let dir = Scratch::new("geode-", "self-heating-contact-drop");
+    let a = 1.5;
+    let plate = 1.5000000000000002;
+    let expected = (a - plate) * 5.8e7 / 50.0;
+    for b in [0.0, 0.4] {
+        let s = split_bar_self_heating([5.8e7, 1.0], &[("a", a), ("plate", plate), ("b", b)]);
+        let report = run(&dir, "self-heating", "contact-drop", &s).unwrap();
+        assert_eq!(report["termination"], "converged");
+        let measured = f(&report["terminal_current_a"][0]);
+        assert!(
+            (measured / expected - 1.0).abs() < 1e-10,
+            "{b}: {measured:e} vs {expected:e}"
+        );
+    }
+}
+
 #[test]
 fn self_heating_distinguishes_the_three_outcomes() {
     let dir = Scratch::new("geode-", "self-heating-bar");

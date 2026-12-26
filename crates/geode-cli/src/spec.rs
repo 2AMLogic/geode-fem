@@ -34,7 +34,7 @@
 //! walls (open-boundary problems); driven specs may use `wave_ports`
 //! instead of lumped `ports` (issue #683).
 //!
-//! Capacitance (one terminal), inductance, lossless eigen and driven specs
+//! Capacitance (one terminal), conduction, inductance, eigen and driven specs
 //! may also carry a [`SensitivitySpec`] `sensitivity` section (additive in
 //! v1, issues #707 / #739 / #883): not an analysis of its own, it adds exact
 //! gradients of that analysis's observable to the report — on a driven spec
@@ -168,7 +168,7 @@ pub struct ProblemSpec {
     pub self_heating: Option<SelfHeatingSpec>,
     /// Design sensitivities of the analysis's observable (additive in v1,
     /// issues #707 / #739 / #883). Not an analysis section: it rides on a
-    /// `capacitance` (two-terminal), `inductance`, lossless `eigen` or
+    /// `capacitance` (two-terminal), 3-D `conduction`, `inductance`, `eigen` or
     /// `driven` spec (lumped, wave, mixed or hybrid ports; N-port S
     /// observables and shape parameters, issue #883) and adds a
     /// `sensitivities` block to that report. Extract specs reject it in v1.
@@ -1448,6 +1448,7 @@ pub struct CurrentPathSpec {
 /// | analysis | observable | parameter kinds | method |
 /// |---|---|---|---|
 /// | `capacitance` (exactly one terminal) | two-terminal `C` (F) at **P2** | `eps_r` | discrete adjoint |
+/// | 3-D `conduction` | every `G_ij` (S) and finite two-terminal resistance (Ω) | `sigma` (positive) | self-adjoint energy form |
 /// | `inductance` | every `L_ij` (H) | `nu_r`, `mu_r` | self-adjoint energy form |
 /// | `eigen` (lossless) | `frequency_hz` of the listed `modes` | `eps_r` | Hellmann–Feynman |
 /// | `driven` (one lumped port, scalar nondispersive insulators, direct, dense, no UPML) | squared reflection `s11_mag_sq` per frequency | `eps_r` | port-loaded discrete adjoint |
@@ -1465,7 +1466,7 @@ pub struct CurrentPathSpec {
 /// Not supported in v1 (rejected with `invalid_spec`, naming what would
 /// lift it): extract specs (`Z`, `L₀`, `Q`), driven specs with UPML, iterative
 /// solvers or `mu_r_diag`, N-terminal capacitance matrices,
-/// lossy / open eigen specs (`Q`), and the new parameter kinds or
+/// axisymmetric conduction and capacitance, and
 /// `observables` on any analysis other than `driven`.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1744,7 +1745,8 @@ pub enum SensitivityParameterKind {
     TanDelta,
     /// Volumetric conductivity `σ` in S/m (driven N-port S sensitivity,
     /// issue #1254): `∂A/∂σ = jωM`. The region's `conductivity_s_m` is the
-    /// design point (absent = 0).
+    /// design point (absent = 0). For 3-D DC conduction the design
+    /// group must have positive conductivity.
     Sigma,
     /// Relative reluctivity `ν_r = 1/μ_r` (inductance) — the parameter
     /// the inductance energy form is linear in.

@@ -2,7 +2,7 @@
 //! Phase 5): the spec's optional `sensitivity` section
 //! ([`crate::spec::SensitivitySpec`], resolved to
 //! [`crate::problem::SensitivityTarget`]) adds a `sensitivities` block
-//! ([`SensitivityReport`]) to the capacitance, inductance, eigen and driven
+//! ([`SensitivityReport`]) to the capacitance, conduction, inductance, eigen and driven
 //! reports.
 //!
 //! No new adjoint math lives here: each analysis wires the library's
@@ -62,6 +62,9 @@ use std::time::Instant;
 use burn::tensor::backend::BackendTypes;
 use faer::c64;
 use geode_core::adjoint::{capacitance_adjoint_gradient_p2, inductance_adjoint_sensitivity};
+use geode_core::assembly::conduction::{
+    ConductionOptions, ConductionTerminal, assemble_conduction,
+};
 use geode_core::assembly::electrostatic::{Electrode, assemble_electrostatic_p2};
 use geode_core::assembly::magnetostatic3d::{
     CurrentTerminal, assemble_magnetostatic3d, extract_inductance,
@@ -95,9 +98,15 @@ pub const FD_SCALE_FLOOR: f64 = 1e-2;
 /// component (e.g. a mutual inductance w.r.t. a region only one path's
 /// field fills) from being judged against central-difference round-off.
 pub fn rel_error(a: f64, b: f64, floor: f64) -> f64 {
+    if !a.is_finite() || !b.is_finite() || !floor.is_finite() {
+        return f64::NAN;
+    }
     let scale = a.abs().max(b.abs()).max(floor);
     if scale == 0.0 {
         0.0
+    } else if a.is_sign_negative() != b.is_sign_negative() {
+        // Scale first when subtraction could overflow.
+        a.abs() / scale + b.abs() / scale
     } else {
         (a - b).abs() / scale
     }
@@ -176,6 +185,7 @@ fn finish(
     observable_unit: &'static str,
     method: &'static str,
     g: Gradients,
+    energy_matrix_order: Option<usize>,
     describe: impl Fn(&[usize]) -> String,
     mut forward: impl FnMut(usize, f64) -> Result<Vec<f64>, CliError>,
     t0: Instant,
@@ -217,12 +227,44 @@ fn finish(
             for (k, prm) in sens.parameters.iter().enumerate() {
                 let h = step * prm.value.abs();
                 let (p_plus, p_minus) = (prm.value + h, prm.value - h);
+                let width = p_plus - p_minus;
+                if !(p_minus < prm.value && prm.value < p_plus && width.is_finite()) {
+                    return Err(CliError::FdCheckFailed {
+                        detail: format!(
+                            "relative step {step:e} does not give distinct finite perturbations around {} for parameter `{}`",
+                            prm.value, prm.physical_group
+                        ),
+                        tolerance: tol,
+                    });
+                }
                 let plus = forward(k, p_plus)?;
                 let minus = forward(k, p_minus)?;
                 for c in 0..n_comp {
-                    let fd = (plus[c] - minus[c]) / (p_plus - p_minus);
+                    let fd = (plus[c] - minus[c]) / width;
                     let e = &mut entries[k * n_comp + c];
-                    let floor = FD_SCALE_FLOOR * (e.value / prm.value).abs();
+                    // Scale first to avoid overflow in resistance / sigma.
+                    // A tiny numerator can divide first to avoid underflow.
+                    let value = e.value.abs();
+                    let parameter = prm.value.abs();
+                    let floor = if value >= f64::MIN_POSITIVE / FD_SCALE_FLOOR {
+                        FD_SCALE_FLOOR * value / parameter
+                    } else {
+                        FD_SCALE_FLOOR * (value / parameter)
+                    };
+                    // In an energy Gram matrix a transfer entry can cancel to
+                    // zero. Cauchy-Schwarz bounds its contraction scale by
+                    // the geometric mean of the two driving-point energies.
+                    let mut floor = floor;
+                    if let Some(n) = energy_matrix_order
+                        && c / n != c % n
+                    {
+                        let (i, j) = (c / n, c % n);
+                        let noise = |values: &[f64]| {
+                            (f64::EPSILON * values[i * n + i].sqrt()) * values[j * n + j].sqrt()
+                        };
+                        let fd_noise = (noise(&plus) + noise(&minus)) / width;
+                        floor = floor.max((fd_noise / tol).min(f64::MAX));
+                    }
                     let rel = rel_error(e.gradient, fd, floor);
                     // A NaN disagreement ranks as the worst possible.
                     let key = if rel.is_nan() { f64::INFINITY } else { rel };
@@ -271,7 +313,7 @@ fn finish(
                 axis: None,
                 pinned: Vec::new(),
                 moved_groups: None,
-                unit: None,
+                unit: (p.kind == SensitivityParameterKind::Sigma).then_some("S/m"),
             })
             .collect(),
         entries,
@@ -281,6 +323,84 @@ fn finish(
         forward_parity: None,
         warnings: Vec::new(),
     })
+}
+
+/// Report the forward energy contractions in SI. Both observables share
+/// the same perturbed matrix solves, including the original scaled r_ext.
+pub fn conduction(
+    p: &Problem,
+    sens: &SensitivityTarget,
+    terminals: &[ConductionTerminal],
+    g: &[Vec<f64>],
+    resistance: Option<f64>,
+    dg: &[Vec<Vec<f64>>],
+) -> Result<(SensitivityReport, Option<SensitivityReport>), CliError> {
+    let t0 = Instant::now();
+    let mesh = &p.tagged.mesh;
+    let scale = p.length_unit_m();
+    let sigma = &p
+        .conduction
+        .as_ref()
+        .expect("resolved conduction")
+        .sigma_s_m;
+    let n = terminals.len();
+    let gradients = Gradients {
+        components: (0..n * n)
+            .map(|c| (vec![c / n, c % n], g[c / n][c % n]))
+            .collect(),
+        grad: dg
+            .iter()
+            .map(|d| d.iter().flatten().map(|x| x * scale).collect())
+            .collect(),
+    };
+    let mut perturbed_r = std::collections::HashMap::new();
+    let forward = |k: usize, value: f64| -> Result<Vec<f64>, CliError> {
+        let shifted =
+            with_region_value(sigma, &sens.region_of_tet, sens.parameters[k].region, value);
+        let system = assemble_conduction(mesh, &shifted, terminals, ConductionOptions::default())?;
+        let matrix = system.conductance_matrix(mesh)?;
+        let values: Vec<_> = matrix.g.iter().flatten().map(|x| x * scale).collect();
+        if resistance.is_some() {
+            perturbed_r.insert((k, value.to_bits()), values[0].recip());
+        }
+        Ok(values)
+    };
+    let conductance = finish(
+        sens,
+        "g_siemens",
+        "S",
+        "self_adjoint_energy",
+        gradients,
+        Some(n),
+        |ij| format!("G[{}][{}]", terminals[ij[0]].name, terminals[ij[1]].name),
+        forward,
+        t0,
+    )?;
+    let Some(r) = resistance else {
+        return Ok((conductance, None));
+    };
+    let gradients = Gradients {
+        components: vec![(vec![], r)],
+        grad: dg
+            .iter()
+            .map(|d| vec![-(d[0][0] * scale * r) * r])
+            .collect(),
+    };
+    let mut report = finish(
+        sens,
+        "resistance_ohm",
+        "ohm",
+        "self_adjoint_energy",
+        gradients,
+        None,
+        |_| "resistance_ohm".into(),
+        |k, value| Ok(vec![perturbed_r[&(k, value.to_bits())]]),
+        Instant::now(),
+    )?;
+    if let Some(fd) = &mut report.fd_check {
+        fd.n_forward_solves = 0; // counted in the conductance check
+    }
+    Ok((conductance, Some(report)))
 }
 
 /// `∂C/∂ε_r` of the two-terminal (one terminal + ground) P2 capacitance.
@@ -334,6 +454,7 @@ pub fn capacitance(
         "F",
         "adjoint_p2",
         g,
+        None,
         |_| format!("C({})", electrodes[0].name),
         forward,
         t0,
@@ -404,6 +525,7 @@ pub fn inductance(
         "H",
         "self_adjoint_energy",
         g,
+        None,
         |idx| format!("L[{}][{}]", names[idx[0]], names[idx[1]]),
         forward,
         t0,
@@ -485,6 +607,7 @@ pub fn eigen(
         "Hz",
         "hellmann_feynman",
         g,
+        None,
         |idx| format!("mode {} frequency", idx[0]),
         forward,
         t0,
@@ -620,6 +743,7 @@ pub fn eigen_lossy(
         "Hz",
         "hellmann_feynman_unconjugated",
         g,
+        None,
         |idx| format!("mode {} frequency", idx[0]),
         forward,
         t0,
@@ -791,6 +915,7 @@ pub fn driven(
         "1",
         "adjoint_port_loaded",
         g,
+        None,
         |idx| format!("|S11|² at {} Hz", hz[idx[0]]),
         forward,
         t0,
@@ -809,6 +934,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn conduction_fd_detects_omitted_region() {
+        let spec = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "mesh": {"path": "../geode-core/tests/fixtures/coax_capacitance_smoke.msh", "length_unit_m": 1e-3},
+            "conduction": {"terminals":["inner","outer"]},
+            "materials": [
+                {"physical_group":"dielectric_inner","conductivity_s_m":2.0},
+                {"physical_group":"dielectric_outer","conductivity_s_m":1.0}
+            ],
+            "sensitivity": {"parameters":[{"kind":"sigma","physical_group":"dielectric_inner"}],"fd_check":{}}
+        })).unwrap();
+        let p = crate::problem::load_parsed(
+            spec,
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+            None,
+        )
+        .unwrap();
+        let target = p.conduction.as_ref().unwrap();
+        let terminals: Vec<_> = target
+            .terminals
+            .iter()
+            .map(|t| ConductionTerminal {
+                name: t.surface.name.clone(),
+                nodes: t.nodes.clone(),
+                r_ext: None,
+            })
+            .collect();
+        let mesh = &p.tagged.mesh;
+        let sys = assemble_conduction(
+            mesh,
+            &target.sigma_s_m,
+            &terminals,
+            ConductionOptions::default(),
+        )
+        .unwrap();
+        // Omit the design region from the contraction, but leave the
+        // resolved spec intact for the independent forward perturbations.
+        let wrong = sys
+            .conductance_sensitivity(mesh, &vec![None; mesh.n_tets()], 1)
+            .unwrap();
+        let g = crate::error::scaled_matrix(&wrong.matrix.g, p.length_unit_m(), "G").unwrap();
+        let error = conduction(
+            &p,
+            p.sensitivity.as_ref().unwrap(),
+            &terminals,
+            &g,
+            None,
+            &wrong.dg_dsigma,
+        )
+        .unwrap_err();
+        assert!(matches!(error, CliError::FdCheckFailed { .. }), "{error}");
+    }
+
+    #[test]
     fn rel_error_is_symmetric_and_zero_safe() {
         assert_eq!(rel_error(0.0, 0.0, 0.0), 0.0);
         assert_eq!(rel_error(1.0, 1.0, 0.0), 0.0);
@@ -816,6 +995,10 @@ mod tests {
         assert!((rel_error(0.9, 1.0, 0.0) - 0.1).abs() < 1e-15);
         assert_eq!(rel_error(1.0, 0.0, 0.0), 1.0);
         assert!(rel_error(1.0, f64::NAN, 0.0).is_nan());
+        assert!(rel_error(0.0, f64::NAN, 0.0).is_nan());
+        assert!(rel_error(0.0, f64::INFINITY, 0.0).is_nan());
+        assert!(rel_error(1.0, 2.0, f64::INFINITY).is_nan());
+        assert_eq!(rel_error(f64::MAX, -f64::MAX, 0.0), 2.0);
         // The floor only matters for components far below it.
         assert!((rel_error(1.0, 0.9, 1e-3) - 0.1).abs() < 1e-15);
         assert!((rel_error(1e-8, 2e-8, 1.0) - 1e-8).abs() < 1e-20);
