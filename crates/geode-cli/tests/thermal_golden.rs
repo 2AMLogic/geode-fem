@@ -513,7 +513,7 @@ mod stress {
             (
                 "/constraints",
                 json!([fix("left", X), fix("base", Y), fix("front", Z)]),
-                "rotation about x",
+                "rotation",
             ),
             ("/constraints/2/components", json!(X), "translation along y"),
         ] {
@@ -564,5 +564,94 @@ mod stress {
                 },
             );
         }
+    }
+
+    fn clamped_tet_spec(
+        dir: &Path,
+        nodes: &[[f64; 3]],
+        tets: &[[u32; 4]],
+        right: [u32; 3],
+    ) -> Value {
+        let path = dir.join("clamped.msh");
+        std::fs::write(
+            &path,
+            msh::write_msh_volumes(
+                nodes,
+                &[(1, "bar", tets)],
+                &[(11, "left", &[[0, 1, 2]]), (12, "right", &[right])],
+            ),
+        )
+        .unwrap();
+        let mut s = uniform(&path);
+        s["thermal"]["fixed_temperatures"] = json!([{"surface":"left","temperature_k":T0}]);
+        s["thermal"]["stress"] = json!({
+            "t_ref_k": T0 - 10.0,
+            "regions": [{
+                "physical_group": "bar",
+                "youngs_modulus_pa": 1e9,
+                "poisson_ratio": 0.25,
+                "alpha_per_k": 1e-5
+            }],
+            "constraints": [fix("left", [true; 3])]
+        });
+        s
+    }
+
+    #[test]
+    fn skew_edge_hinge_is_rejected_in_both_orientations() {
+        let mut nodes = [
+            [0., 0., 0.],
+            [0.7, 0.4, 0.00001],
+            [0., 1., 0.],
+            [0., 0., 1.],
+            [0., -1., 0.],
+            [0., 0., -1.],
+        ];
+        for support_axis in [X, Z] {
+            let dir = Scratch::new("geode-", "stress-skew-hinge");
+            let mut s = clamped_tet_spec(&dir, &nodes, &[[0, 1, 2, 3], [0, 1, 4, 5]], [0, 4, 5]);
+            reject(&dir, &s, "invalid_spec", "free rigid motion");
+
+            s["thermal"]["stress"]["constraints"]
+                .as_array_mut()
+                .unwrap()
+                .push(fix("right", support_axis));
+            let report = run(&dir, "thermal", "supported-hinge", &s).expect("supported hinge");
+            assert_eq!(report["stress"]["status"], "evaluated");
+            nodes = nodes.map(|[x, y, z]| [y, z, x]);
+        }
+    }
+
+    #[test]
+    fn large_finite_stresses_give_finite_von_mises_bounds() {
+        let dir = Scratch::new("geode-", "large-stress");
+        let nodes = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let mut s = clamped_tet_spec(&dir, &nodes, &[[0, 1, 2, 3]], [1, 2, 3]);
+        let youngs_modulus = 1e170;
+        s["thermal"]["stress"]["regions"][0]["youngs_modulus_pa"] = json!(youngs_modulus);
+        let (report, _, _) = export(&dir, "thermal", &s);
+        assert_eq!(report["stress"]["status"], "evaluated");
+        // Equibiaxial in-plane compression, with zero out-of-plane stress.
+        let expected = youngs_modulus * 1e-5 * 10.0 / (1.0 - 0.25);
+        let range = &report["stress"]["regions"][0]["von_mises_range_pa"];
+        for bound in range.as_array().unwrap() {
+            assert!((f(bound) / expected - 1.0).abs() < 1e-12, "{range}");
+        }
+    }
+
+    #[test]
+    fn non_finite_recovered_stresses_prevent_export() {
+        let dir = Scratch::new("geode-", "non-finite-stress");
+        let nodes = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let mut s = clamped_tet_spec(&dir, &nodes, &[[0, 1, 2, 3]], [1, 2, 3]);
+        s["thermal"]["stress"]["constraints"]
+            .as_array_mut()
+            .unwrap()
+            .push(fix("right", [true; 3]));
+        s["thermal"]["stress"]["regions"][0]["alpha_per_k"] = json!(1e308);
+        let path = write_spec(&dir, "spec.json", &s);
+        let out = geode_spec(&["thermal", "--outdir", dir.to_str().unwrap()], &path);
+        assert!(error_of(&out, "non_finite").contains("stress"));
+        assert!(!dir.join("stress.vtu").exists());
     }
 }

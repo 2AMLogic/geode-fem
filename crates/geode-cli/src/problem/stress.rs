@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use faer::Mat;
 use geode_core::assembly::current_path::edge_node_components;
 use geode_core::assembly::electrostatic::face_to_tet_map;
 use geode_core::assembly::thermoelastic::{DisplacementConstraint, ThermoelasticMaterial};
@@ -131,20 +132,20 @@ fn check_rigid_modes(mesh: &TetMesh, fixed: &[[Option<f64>; 3]]) -> Result<(), C
     });
     let bodies = edge_node_components(mesh.n_tets(), pairs);
     drop(owner);
-    let mut nodes = vec![Vec::new(); bodies.count];
+    let mut body_nodes = vec![Vec::new(); bodies.count];
     for (tet, label) in mesh.tets.iter().zip(bodies.label) {
-        nodes[label.expect("each tet has faces") as usize].extend_from_slice(tet);
+        body_nodes[label.expect("each tet has faces") as usize].extend_from_slice(tet);
     }
-    let mut pivots = vec![None; 6 * bodies.count];
+    let mut constraints = vec![Vec::new(); bodies.count];
     let mut first = vec![None; mesh.n_nodes()];
-    for (body, group) in nodes.iter_mut().enumerate() {
-        group.sort_unstable();
-        group.dedup();
+    for (body, nodes) in body_nodes.iter_mut().enumerate() {
+        nodes.sort_unstable();
+        nodes.dedup();
         // Centre and scale each body independently in mesh units.
-        let origin = mesh.nodes[group[0] as usize];
+        let origin = mesh.nodes[nodes[0] as usize];
         let offset =
             |n: u32| -> [f64; 3] { std::array::from_fn(|i| mesh.nodes[n as usize][i] - origin[i]) };
-        let scale = group
+        let scale = nodes
             .iter()
             .flat_map(|&n| offset(n))
             .map(f64::abs)
@@ -152,69 +153,126 @@ fn check_rigid_modes(mesh: &TetMesh, fixed: &[[Option<f64>; 3]]) -> Result<(), C
         if scale == 0.0 || !scale.is_finite() {
             return Err(invalid("invalid extent of stress body"));
         }
-        for &n in group.iter() {
+        for &n in nodes.iter() {
             let node = n as usize;
-            let position = offset(n).map(|v| v / scale);
+            let motion = MotionAtNode {
+                body,
+                position: offset(n).map(|v| v / scale),
+            };
             for (axis, prescribed) in fixed[node].iter().enumerate() {
-                let mut row = Row::new();
-                if prescribed.is_none() {
-                    let Some((other, other_position)) = first[node] else {
-                        continue;
-                    };
-                    add_motion(&mut row, other, axis, other_position, -1.);
-                }
-                add_motion(&mut row, body, axis, position, 1.);
-                insert_row(row, &mut pivots);
+                let other = if prescribed.is_some() {
+                    None
+                } else if let Some(first_motion) = first[node] {
+                    Some(first_motion)
+                } else {
+                    continue;
+                };
+                constraints[body].push(RigidConstraint {
+                    axis,
+                    motion,
+                    other,
+                });
             }
-            first[node].get_or_insert((body, position));
+            first[node].get_or_insert(motion);
         }
     }
-    if let Some(col) = pivots.iter().position(Option::is_none) {
-        let motion = [
-            "translation along x",
-            "translation along y",
-            "translation along z",
-            "rotation about x",
-            "rotation about y",
-            "rotation about z",
-        ][col % 6];
-        return Err(invalid(format!(
-            "stress constraints leave a free rigid motion ({motion} component on body {}); add displacement constraints",
-            col / 6 + 1
-        )));
+
+    // Only continuity equations couple bodies. Analyze independent sets
+    // separately so the matrix for a single body always has six columns.
+    let ties = constraints.iter().flatten().filter_map(|row| {
+        row.other
+            .map(|other| [row.motion.body as u32, other.body as u32])
+    });
+    let groups = edge_node_components(
+        bodies.count,
+        (0..bodies.count as u32).map(|b| [b, b]).chain(ties),
+    );
+    let mut members = vec![Vec::new(); groups.count];
+    for (body, group) in groups.label.into_iter().enumerate() {
+        members[group.expect("each body belongs to a group") as usize].push(body);
+    }
+    let mut offsets = vec![0; bodies.count];
+    for group in members {
+        let first_body = group[0] + 1;
+        let free_motion = |motion| {
+            invalid(format!(
+                "stress constraints leave a free rigid motion ({motion} on or coupled to body {first_body}); add displacement constraints"
+            ))
+        };
+        let rows = || group.iter().flat_map(|&body| &constraints[body]);
+        let mut fixed_axes = [false; 3];
+        for row in rows().filter(|row| row.other.is_none()) {
+            fixed_axes[row.axis] = true;
+        }
+        if let Some(axis) = fixed_axes.iter().position(|&fixed| !fixed) {
+            return Err(free_motion(
+                [
+                    "translation along x",
+                    "translation along y",
+                    "translation along z",
+                ][axis],
+            ));
+        }
+
+        let n_rows = rows().count();
+        let n_cols = 6 * group.len();
+        if n_rows < n_cols {
+            return Err(free_motion("rotation"));
+        }
+        for (local, &body) in group.iter().enumerate() {
+            offsets[body] = 6 * local;
+        }
+        let mut matrix = Mat::<f64>::zeros(n_rows, n_cols);
+        for (i, row) in rows().enumerate() {
+            row.motion
+                .fill(&mut matrix, i, offsets[row.motion.body], row.axis, 1.);
+            if let Some(other) = row.other {
+                other.fill(&mut matrix, i, offsets[other.body], row.axis, -1.);
+            }
+        }
+
+        // Test numerical rank relative to the largest singular value. This
+        // avoids normalizing by a small elimination pivot on a skew hinge.
+        let singular = matrix.singular_values().map_err(|e| {
+            invalid(format!(
+                "could not check rigid motions on body {first_body}: {e:?}"
+            ))
+        })?;
+        let largest = singular[0];
+        let smallest = singular[n_cols - 1];
+        if !largest.is_finite() || !smallest.is_finite() {
+            return Err(invalid(format!(
+                "non-finite singular values while checking rigid motions on body {first_body}"
+            )));
+        }
+        if smallest <= 1e-12 * largest {
+            return Err(free_motion("rotation"));
+        }
     }
     Ok(())
 }
 
-type Row = BTreeMap<usize, f64>;
+#[derive(Clone, Copy)]
+struct MotionAtNode {
+    body: usize,
+    position: [f64; 3],
+}
 
-fn add_motion(row: &mut Row, body: usize, axis: usize, [x, y, z]: [f64; 3], sign: f64) {
-    // One row of translation + rotation cross position.
-    let spin = [[0., z, -y], [-z, 0., x], [y, -x, 0.]][axis];
-    row.insert(6 * body + axis, sign);
-    for (i, v) in spin.into_iter().enumerate() {
-        row.insert(6 * body + 3 + i, sign * v);
+impl MotionAtNode {
+    fn fill(self, matrix: &mut Mat<f64>, row: usize, col: usize, axis: usize, sign: f64) {
+        // One row of translation + rotation cross position.
+        let [x, y, z] = self.position;
+        let spin = [[0., z, -y], [-z, 0., x], [y, -x, 0.]][axis];
+        matrix[(row, col + axis)] = sign;
+        for (i, value) in spin.into_iter().enumerate() {
+            matrix[(row, col + 3 + i)] = sign * value;
+        }
     }
 }
 
-// Incremental elimination stores only independent rows. Columns are
-// ordered with translations first so a missing rotation pivot identifies
-// a spin even when its axis does not pass through the local origin.
-fn insert_row(mut row: Row, pivots: &mut [Option<Row>]) {
-    while let Some((col, value)) = row.pop_first() {
-        if value.abs() <= 1e-12 {
-            continue;
-        }
-        if let Some(pivot) = &pivots[col] {
-            for (&j, &v) in pivot {
-                *row.entry(j).or_default() -= value * v;
-            }
-        } else {
-            for v in row.values_mut() {
-                *v /= value;
-            }
-            pivots[col] = Some(row);
-            break;
-        }
-    }
+#[derive(Clone, Copy)]
+struct RigidConstraint {
+    axis: usize,
+    motion: MotionAtNode,
+    other: Option<MotionAtNode>,
 }
