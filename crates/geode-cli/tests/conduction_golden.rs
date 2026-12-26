@@ -573,3 +573,29 @@ fn conduction_sensitivity_open_circuit_and_invalid_parameters() {
         );
     }
 }
+
+#[test]
+fn insulated_layer_behind_series_contact_has_zero_gradient() {
+    let dir = Scratch::new("geode-", "conduction-internal-plate");
+    let mut s = split_bar();
+    for material in s["materials"].as_array_mut().unwrap() {
+        material["conductivity_s_m"] = json!(1.0);
+    }
+    s["conduction"]["r_ext"] = json!({"plate": 50.0});
+    for terminals in [["a", "plate"], ["plate", "a"]] {
+        s["conduction"]["terminals"] = json!(terminals);
+        for insulated_sigma in [1.0, 1e16] {
+            s["materials"][0]["conductivity_s_m"] = json!(insulated_sigma);
+            let report = run(&dir, "conduction", "plate", &s).unwrap();
+            assert!(rel(report["resistance_ohm"].as_f64().unwrap(), 100.0) < 1e-10);
+            let dr = &report["resistance_sensitivities"]["entries"];
+            for key in ["gradient", "fd_gradient"] {
+                assert_eq!(dr[0][key].as_f64(), Some(0.0));
+                assert!(rel(dr[1][key].as_f64().unwrap(), -50.0) < 1e-6);
+                for entry in &report["sensitivities"]["entries"].as_array().unwrap()[..4] {
+                    assert_eq!(entry[key].as_f64(), Some(0.0));
+                }
+            }
+        }
+    }
+}

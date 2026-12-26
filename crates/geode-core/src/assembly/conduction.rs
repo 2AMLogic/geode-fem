@@ -15,8 +15,9 @@
 //!
 //! # Conditioning for 12+ decades of contrast
 //!
-//! `σ` is normalised by its maximum, the reduced matrix is Jacobi-scaled
-//! `D^-1/2 K D^-1/2` before the sparse LU, and the **unscaled** relative
+//! Normalise `σ` by its maximum on the retained conducting elements and
+//! Jacobi-scale the reduced matrix `D^-1/2 K D^-1/2` before the sparse
+//! LU. The **unscaled** relative
 //! residual `‖K u − b‖/‖b‖` is evaluated; a few steps of iterative
 //! refinement run only if it exceeds [`ConductionOptions::refine_above`], and
 //! the solve fails with [`ElectrostaticError::NotConverged`] if it still
@@ -116,6 +117,8 @@ pub struct ConductionSystem<M = TetMesh> {
     g_hat: Vec<Option<f64>>,
     /// Reduced DOF of a node: `None` for pinned or inactive nodes.
     dof_of_node: Vec<Option<usize>>,
+    /// Conducting elements held at one contact potential by connectivity.
+    equipotential: Vec<bool>,
     /// Reduced DOF of each r_ext terminal.
     dof_of_terminal: Vec<Option<usize>>,
     sigma: Vec<f64>,
@@ -143,6 +146,7 @@ pub struct ConductanceSensitivity {
 
 struct RegionGradients<'a> {
     labels: &'a [Option<usize>],
+    dependent_region: Vec<Option<usize>>,
     unresolved_drive: Vec<Option<usize>>,
     dg: Vec<Vec<Vec<f64>>>,
 }
@@ -308,6 +312,68 @@ struct ElementGeometry<M, const N: usize> {
     field: FieldRecovery<M>,
 }
 
+/// Cut the conducting mesh at each equipotential contact. A component
+/// incident to only one contact has the constant contact potential as its
+/// unique solution, even when that potential is an unknown behind a resistor.
+/// Tie its nodes to the contact and omit its identically zero stiffness energy.
+fn attach_equipotential_regions<const N: usize>(
+    elements: &[[u32; N]],
+    sigma: &[f64],
+    owner: &mut [Option<usize>],
+    contacts: &mut [Vec<u32>],
+) -> Vec<bool> {
+    let mut incident = vec![Vec::new(); owner.len()];
+    for (t, nodes) in elements.iter().enumerate() {
+        if sigma[t] > 0.0 {
+            for &node in nodes {
+                if owner[node as usize].is_none() {
+                    incident[node as usize].push(t);
+                }
+            }
+        }
+    }
+    let mut visited = vec![false; elements.len()];
+    let mut equipotential = vec![false; elements.len()];
+    let mut component = Vec::new();
+    for seed in 0..elements.len() {
+        if visited[seed] || sigma[seed] == 0.0 {
+            continue;
+        }
+        component.clear();
+        component.push(seed);
+        visited[seed] = true;
+        let mut cursor = 0;
+        while cursor < component.len() {
+            for &node in &elements[component[cursor]] {
+                for next in incident[node as usize].drain(..) {
+                    if !visited[next] {
+                        visited[next] = true;
+                        component.push(next);
+                    }
+                }
+            }
+            cursor += 1;
+        }
+        let mut boundary = component
+            .iter()
+            .flat_map(|&t| &elements[t])
+            .filter_map(|&n| owner[n as usize]);
+        if let Some(terminal) = boundary.next()
+            && boundary.all(|t| t == terminal)
+        {
+            for &t in &component {
+                equipotential[t] = true;
+                for &node in &elements[t] {
+                    if owner[node as usize].replace(terminal).is_none() {
+                        contacts[terminal].push(node);
+                    }
+                }
+            }
+        }
+    }
+    equipotential
+}
+
 fn assemble_elements<M, const N: usize>(
     mesh: &M,
     elements: &[[u32; N]],
@@ -326,8 +392,7 @@ fn assemble_elements<M, const N: usize>(
     if let Some(s) = sigma.iter().find(|s| !s.is_finite() || **s < 0.0) {
         return Err(shape(format!("sigma must be finite and >= 0, got {s}")));
     }
-    let sigma_max = sigma.iter().copied().fold(0.0, f64::max);
-    if sigma_max <= 0.0 {
+    if sigma.iter().all(|&s| s == 0.0) {
         return Err(shape("sigma is zero everywhere".into()));
     }
     if terminals.is_empty() {
@@ -366,6 +431,18 @@ fn assemble_elements<M, const N: usize>(
         }
     }
 
+    let mut nodes: Vec<_> = terminals.iter().map(|t| t.nodes.clone()).collect();
+    let equipotential = attach_equipotential_regions(elements, sigma, &mut owner, &mut nodes);
+
+    // A dead-end region contributes neither stiffness nor a conductivity scale.
+    // In an open circuit only the (possibly empty) resistor system remains.
+    let sigma_max = sigma
+        .iter()
+        .zip(&equipotential)
+        .filter_map(|(&s, &constant)| (!constant && s > 0.0).then_some(s))
+        .reduce(f64::max)
+        .unwrap_or(1.0);
+
     // Full normalised stiffness.
     let mut trips: Vec<Triplet<usize, usize, f64>> = Vec::with_capacity(n_elements * N * N);
     let mut active = vec![false; n_nodes];
@@ -374,7 +451,7 @@ fn assemble_elements<M, const N: usize>(
         let (k_local, volume) = (geometry.stiffness)(mesh, element)?;
         volumes.push(volume);
         let s = sigma[t] / sigma_max;
-        if s == 0.0 {
+        if s == 0.0 || equipotential[t] {
             continue;
         }
         for p in 0..N {
@@ -399,7 +476,7 @@ fn assemble_elements<M, const N: usize>(
     for (ti, t) in terminals.iter().enumerate() {
         if t.r_ext.is_some() {
             dof_of_terminal[ti] = Some(n_dof);
-            for &n in &t.nodes {
+            for &n in &nodes[ti] {
                 dof_of_node[n as usize] = Some(n_dof);
             }
             n_dof += 1;
@@ -479,12 +556,13 @@ fn assemble_elements<M, const N: usize>(
         dimensions: geometry.dimensions,
         element_nodes: geometry.element_nodes,
         names: terminals.iter().map(|t| t.name.clone()).collect(),
-        nodes: terminals.iter().map(|t| t.nodes.clone()).collect(),
+        nodes,
         g_hat,
         dof_of_node,
         dof_of_terminal,
         sigma: sigma.to_vec(),
         sigma_max,
+        equipotential,
         k_full,
         k_red,
         scale,
@@ -586,6 +664,16 @@ impl<M> ConductionSystem<M> {
         Ok((phi, rel))
     }
 
+    fn electric_field(&self, mesh: &M, phi: &[f64]) -> Result<Vec<[f64; 3]>, ElectrostaticError> {
+        let mut field = (self.field)(mesh, phi)?;
+        for (value, &constant) in field.iter_mut().zip(&self.equipotential) {
+            if constant {
+                *value = [0.0; 3];
+            }
+        }
+        Ok(field)
+    }
+
     /// External minus internal voltage at each equipotential contact.
     fn terminal_drops(&self, phi: &[f64], v: &[f64]) -> Vec<f64> {
         self.nodes
@@ -607,7 +695,7 @@ impl<M> ConductionSystem<M> {
             return Err(shape("mesh differs from the assembled system".into()));
         }
         let (phi, residual) = self.potential(v)?;
-        let field = (self.field)(mesh, &phi)?;
+        let field = self.electric_field(mesh, &phi)?;
         let drops = self.terminal_drops(&phi, v);
         Ok(self.solution_from_potential(&field, v, &drops, phi, residual))
     }
@@ -692,6 +780,55 @@ impl<M> ConductionSystem<M> {
         ))
     }
 
+    /// A design field depends on every coupled unknown in its reduced
+    /// stiffness block. A fixed terminal separates independent branches,
+    /// whereas a series contact shares an unknown across its branches.
+    fn sensitivity_field_dependencies(
+        &self,
+        mesh: &M,
+        labels: &[Option<usize>],
+    ) -> Vec<Option<usize>> {
+        let mut coupled = vec![None; self.n_dof];
+        let mut stack = Vec::new();
+        for (t, label) in labels.iter().enumerate() {
+            if !self.equipotential[t]
+                && let Some(region) = *label
+            {
+                for &node in (self.element_nodes)(mesh, t) {
+                    if let Some(d) = self.dof_of_node[node as usize]
+                        && coupled[d].is_none()
+                    {
+                        coupled[d] = Some(region);
+                        stack.push(d);
+                    }
+                }
+            }
+        }
+        while let Some(d) = stack.pop() {
+            for next in self.k_red.symbolic().row_idx_of_col(d) {
+                if coupled[next].is_none() {
+                    coupled[next] = coupled[d];
+                    stack.push(next);
+                }
+            }
+        }
+        labels
+            .iter()
+            .enumerate()
+            .map(|(t, label)| {
+                if self.equipotential[t] || self.sigma[t] == 0.0 {
+                    return None;
+                }
+                label.or_else(|| {
+                    (self.element_nodes)(mesh, t)
+                        .iter()
+                        .filter_map(|&n| self.dof_of_node[n as usize])
+                        .find_map(|d| coupled[d])
+                })
+            })
+            .collect()
+    }
+
     /// Differentiate G with respect to a uniform conductivity increment
     /// in each design region. Label each element with its region index
     /// or `None` to hold it fixed (required for insulating elements).
@@ -700,13 +837,16 @@ impl<M> ConductionSystem<M> {
     ///
     /// As for [`Self::conductance_matrix`], or for invalid design labels.
     /// Returns [`ElectrostaticError::NotConverged`] when multiple unit
-    /// drives lose a design element's potential differences to roundoff.
+    /// drives lose potential differences on which a design field depends.
     pub fn conductance_sensitivity(
         &self,
         mesh: &M,
         regions: &[Option<usize>],
         n_regions: usize,
     ) -> Result<ConductanceSensitivity, ElectrostaticError> {
+        if (self.dimensions)(mesh) != (self.n_nodes, self.volumes.len()) {
+            return Err(shape("mesh differs from the assembled system".into()));
+        }
         if regions.len() != self.sigma.len() {
             return Err(shape("expected one region label per element".into()));
         }
@@ -725,6 +865,7 @@ impl<M> ConductionSystem<M> {
         let n = self.n_terminals();
         let mut gradients = RegionGradients {
             labels: regions,
+            dependent_region: self.sensitivity_field_dependencies(mesh, regions),
             unresolved_drive: vec![None; regions.len()],
             dg: vec![vec![vec![0.0; n]; n]; n_regions],
         };
@@ -756,9 +897,9 @@ impl<M> ConductionSystem<M> {
             v[i] = 1.0;
             let (phi, rel) = self.potential(&v)?;
             max_residual = max_residual.max(rel);
-            let field = (self.field)(mesh, &phi)?;
+            let field = self.electric_field(mesh, &phi)?;
             for (t, drive) in dominant_drive.iter_mut().enumerate() {
-                if self.sigma[t] == 0.0 {
+                if self.sigma[t] == 0.0 || self.equipotential[t] {
                     continue;
                 }
                 let nodes = (self.element_nodes)(mesh, t);
@@ -766,12 +907,12 @@ impl<M> ConductionSystem<M> {
                     *drive = Some(i);
                 }
                 if let Some(gradients) = &mut sensitivity
-                    && let Some(region) = gradients.labels[t]
+                    && let Some(region) = gradients.dependent_region[t]
                     && voltage_drop_at_roundoff(nodes, &phi)
                     && let Some(other) = gradients.unresolved_drive[t].replace(i)
                 {
                     return Err(ElectrostaticError::NotConverged(format!(
-                        "unresolved conductivity sensitivity in region {region}, element {t}: \
+                        "unresolved conductivity sensitivity in region {region}: coupled element {t}, \
                          drives {other} and {i} both have voltage differences at roundoff"
                     )));
                 }
@@ -823,8 +964,14 @@ impl<M> ConductionSystem<M> {
         let wv: Vec<f64> = self
             .volumes
             .iter()
-            .zip(&self.sigma)
-            .map(|(v, s)| v * s)
+            .enumerate()
+            .map(|(t, v)| {
+                if self.equipotential[t] {
+                    0.0
+                } else {
+                    v * self.sigma[t]
+                }
+            })
             .collect();
         let mut g = vec![vec![0.0_f64; n]; n];
         for i in 0..n {

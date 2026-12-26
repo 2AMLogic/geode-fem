@@ -569,3 +569,56 @@ fn interior_layer_sensitivity_requires_resolved_voltage_differences() {
         }
     }
 }
+
+#[test]
+fn resistive_design_layer_depends_on_neighboring_conductor_field() {
+    use geode_core::testing::mesh::box_mesh_with;
+
+    // Two parallel bars share only their pinned end faces. The design
+    // parameter is the FIRST weak layer, whose own voltage drop is large.
+    let mesh = box_mesh_with([5, 3, 1], [5.0, 3.0, 1.0], [0.0; 3], |_, y, _| y != 1);
+    let mut terms = ends(&mesh, 5.0);
+    for weak in [1e-6, 1e-16] {
+        let mut sigma = Vec::new();
+        let mut design = Vec::new();
+        let mut uniform = Vec::new();
+        for t in 0..mesh.n_tets() {
+            let [x, y, _] = centroid(&mesh, t);
+            let layer = x.floor() as usize;
+            sigma.push(if y < 1.0 && (layer == 1 || layer == 3) {
+                weak
+            } else {
+                1.0
+            });
+            design.push((y < 1.0 && layer == 1).then_some(0));
+            uniform.push((y > 2.0).then_some(0));
+        }
+        for _ in 0..2 {
+            terms.reverse();
+            let sys =
+                assemble_conduction(&mesh, &sigma, &terms, ConductionOptions::default()).unwrap();
+            let result = sys.conductance_sensitivity(&mesh, &design, 1);
+            // With unit area and layer length, R_branch = 3 + 2/weak.
+            let transfer = -1.0 / (3.0 * weak + 2.0_f64).powi(2);
+            let resistance = 1.0 / (0.2 + 1.0 / (3.0 + 2.0 / weak));
+            match result {
+                Ok(result) => {
+                    let dg = result.dg_dsigma[0][0][1];
+                    assert!(
+                        rel(dg, transfer) < 1e-7,
+                        "weak={weak}, dG01/dσ={dg}, expected {transfer}"
+                    );
+                    let dr = -result.dg_dsigma[0][0][0] / result.matrix.g[0][0].powi(2);
+                    assert!(rel(dr, transfer * resistance * resistance) < 1e-7);
+                }
+                Err(ElectrostaticError::NotConverged(msg)) if weak == 1e-16 => {
+                    assert!(msg.contains("unresolved conductivity sensitivity"), "{msg}");
+                }
+                Err(error) => panic!("{error}"),
+            }
+            // The ideal pins isolate the uniform bar's fields from this error.
+            let independent = sys.conductance_sensitivity(&mesh, &uniform, 1).unwrap();
+            assert!(rel(independent.dg_dsigma[0][0][1], -0.2) < 1e-12);
+        }
+    }
+}
