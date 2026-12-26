@@ -1105,3 +1105,73 @@ fn rotated_uniform_conductor_checks_roundoff_scale_transfer_entries() {
     assert!(entries[3]["gradient"].as_f64().unwrap().abs() < 1e-16);
     assert!((entries[0]["gradient"].as_f64().unwrap() - 0.003).abs() < 1e-15);
 }
+
+#[test]
+fn cancellation_in_transfer_fd_is_insensitive_to_tetrahedron_order() {
+    const LAYERS: usize = 192;
+    const TETS_PER_LAYER: usize = 54;
+    let dir = Scratch::new("geode-", "conduction-ordered-corners");
+    let mut mesh = geode_core::testing::mesh::box_mesh([3, 3, LAYERS], [3.0, 3.0, LAYERS as f64]);
+    let contacts = [(0., 0.), (2., 0.), (0., 2.), (2., 2.)].map(|(x, y)| {
+        mesh.faces()
+            .into_iter()
+            .filter(|face| {
+                let row = mesh.nodes[face[0] as usize][1];
+                (y..=y + 1.0).contains(&row)
+                    && face.iter().all(|&node| {
+                        let p = mesh.nodes[node as usize];
+                        p[1] == row && (x..=x + 1.0).contains(&p[0])
+                    })
+            })
+            .collect::<Vec<_>>()
+    });
+    // The central quadrilateral is cyclic. Its two contributions to the
+    // transfer entry across the a–d diagonal cancel in the exact integral.
+    for p in &mut mesh.nodes {
+        let x = if p[1] < 2.0 {
+            [-1., 0., 3., 4.]
+        } else {
+            [-1., 1., 2., 4.]
+        };
+        p[0] = x[p[0] as usize];
+    }
+    let by_position: Vec<_> = (0..TETS_PER_LAYER)
+        .flat_map(|t| (0..LAYERS).map(move |z| z * TETS_PER_LAYER + t))
+        .map(|i| mesh.tets[i])
+        .collect();
+    for (name, tets) in [("by-layer", &mesh.tets), ("by-position", &by_position)] {
+        let path = dir.join(format!("{name}.msh"));
+        std::fs::write(
+            &path,
+            msh::write_msh_volumes(
+                &mesh.nodes,
+                &[(1, "bar", tets)],
+                &[
+                    (11, "a", &contacts[0]),
+                    (12, "b", &contacts[1]),
+                    (13, "c", &contacts[2]),
+                    (14, "d", &contacts[3]),
+                ],
+            ),
+        )
+        .unwrap();
+        let s = spec(
+            &path,
+            json!({
+                "materials":[{"physical_group":"bar","conductivity_s_m":1.0}],
+                "conduction":{"terminals":["a","b","c","d"]},
+                "sensitivity":{"parameters":[{"physical_group":"bar","kind":"sigma"}],"fd_check":{}}
+            }),
+        );
+        let report = run(&dir, "conduction", name, &s).unwrap();
+        let entry = &report["sensitivities"]["entries"][3];
+        assert!(
+            entry["gradient"].as_f64().unwrap().abs() < 1e-16,
+            "{name}: {entry}"
+        );
+        assert!(
+            entry["fd_gradient"].as_f64().unwrap().abs() < 1e-13,
+            "{name}: {entry}"
+        );
+    }
+}
