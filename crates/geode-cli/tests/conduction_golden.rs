@@ -1056,3 +1056,52 @@ fn strip_gradient_survives_energy_underflow_in_distant_elements() {
         assert!(rel(entry["fd_gradient"].as_f64().unwrap(), -r) < 1e-6);
     }
 }
+
+#[test]
+fn rotated_uniform_conductor_checks_roundoff_scale_transfer_entries() {
+    let dir = Scratch::new("geode-", "conduction-rotated-corners");
+    let mut mesh = geode_core::testing::mesh::box_mesh([3, 3, 1], [3.0, 3.0, 1.0]);
+    let contacts = [(0., 0.), (2., 0.), (0., 2.), (2., 2.)].map(|(x, y)| {
+        mesh.faces()
+            .into_iter()
+            .filter(|face| {
+                let z = mesh.nodes[face[0] as usize][2];
+                face.iter().all(|&node| {
+                    let p = mesh.nodes[node as usize];
+                    p[2] == z && (x..=x + 1.0).contains(&p[0]) && (y..=y + 1.0).contains(&p[1])
+                })
+            })
+            .collect::<Vec<_>>()
+    });
+    for p in &mut mesh.nodes {
+        let [x, y, z] = *p;
+        *p = [0.6 * x - 0.8 * y, 0.8 * x + 0.6 * y, z];
+    }
+    let path = dir.join("corners.msh");
+    std::fs::write(
+        &path,
+        msh::write_msh_volumes(
+            &mesh.nodes,
+            &[(1, "bar", &mesh.tets)],
+            &[
+                (11, "a", &contacts[0]),
+                (12, "b", &contacts[1]),
+                (13, "c", &contacts[2]),
+                (14, "d", &contacts[3]),
+            ],
+        ),
+    )
+    .unwrap();
+    let s = spec(
+        &path,
+        json!({
+            "materials":[{"physical_group":"bar","conductivity_s_m":1.0}],
+            "conduction":{"terminals":["a","b","c","d"]},
+            "sensitivity":{"parameters":[{"physical_group":"bar","kind":"sigma"}],"fd_check":{}}
+        }),
+    );
+    let report = run(&dir, "conduction", "corners", &s).unwrap();
+    let entries = report["sensitivities"]["entries"].as_array().unwrap();
+    assert!(entries[3]["gradient"].as_f64().unwrap().abs() < 1e-16);
+    assert!((entries[0]["gradient"].as_f64().unwrap() - 0.003).abs() < 1e-15);
+}

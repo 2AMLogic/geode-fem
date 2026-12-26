@@ -627,6 +627,23 @@ fn unresolved_branch_rejects_matrix_even_with_an_independent_design_region() {
             "{error}"
         );
     }
+
+    // The self-heating path assembles this mesh in metres. Equal biases
+    // on the first two contacts put the stalled branch at constant voltage.
+    let mut si = mesh.clone();
+    for p in &mut si.nodes {
+        *p = p.map(|x| x * 1e-3);
+    }
+    let system =
+        assemble_conduction(&si, &sigma, &terminals, ConductionOptions::default()).unwrap();
+    for v in [[0.0, 0.0, 1.0], [0.0; 3], [1.0, 1.0, 0.0]] {
+        let point = system.solve(&si, &v).unwrap();
+        let current = 1e-3 * (v[2] - v[1]);
+        for (actual, expected) in point.terminal_current.iter().zip([0.0, -current, current]) {
+            assert!((actual - expected).abs() < 1e-13);
+        }
+        assert!((point.power_volume - current * (v[2] - v[1])).abs() < 1e-13);
+    }
 }
 
 #[test]

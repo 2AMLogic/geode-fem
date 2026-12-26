@@ -1714,7 +1714,11 @@ consumed by that subcommand.
   |g − g_FD| / max(|g|, |g_FD|, 0.01·|value/p|)` (relative, floored at 1 %
   of the entry's natural log-derivative scale so a structurally ~zero
   component — e.g. a mutual inductance w.r.t. a region only one path's
-  field fills — is not judged against central-difference round-off). Any
+  field fills — is not judged against central-difference round-off).
+  For off-diagonal conductance entries, the denominator also includes an estimate of the FD
+  roundoff divided by the requested tolerance. Each perturbed matrix
+  contributes ε√(GᵢᵢGⱼⱼ) divided by the separation of the two conductivity
+  samples. This allows cancellation in transfer entries near zero. Any
   entry above `tolerance` fails the run with `solve_failed`. The defaults
   mirror the library's own adjoint-vs-FD tests (central FD, `< 1e-4`
   relative); a central difference at `1e-4` has `O(h²) ≈ 1e-8`

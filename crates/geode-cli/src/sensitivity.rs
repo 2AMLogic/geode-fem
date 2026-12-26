@@ -185,6 +185,7 @@ fn finish(
     observable_unit: &'static str,
     method: &'static str,
     g: Gradients,
+    energy_matrix_order: Option<usize>,
     describe: impl Fn(&[usize]) -> String,
     mut forward: impl FnMut(usize, f64) -> Result<Vec<f64>, CliError>,
     t0: Instant,
@@ -250,6 +251,20 @@ fn finish(
                     } else {
                         FD_SCALE_FLOOR * (value / parameter)
                     };
+                    // In an energy Gram matrix a transfer entry can cancel to
+                    // zero. Cauchy-Schwarz bounds its contraction scale by
+                    // the geometric mean of the two driving-point energies.
+                    let mut floor = floor;
+                    if let Some(n) = energy_matrix_order
+                        && c / n != c % n
+                    {
+                        let (i, j) = (c / n, c % n);
+                        let noise = |values: &[f64]| {
+                            (f64::EPSILON * values[i * n + i].sqrt()) * values[j * n + j].sqrt()
+                        };
+                        let fd_noise = (noise(&plus) + noise(&minus)) / width;
+                        floor = floor.max((fd_noise / tol).min(f64::MAX));
+                    }
                     let rel = rel_error(e.gradient, fd, floor);
                     // A NaN disagreement ranks as the worst possible.
                     let key = if rel.is_nan() { f64::INFINITY } else { rel };
@@ -356,6 +371,7 @@ pub fn conduction(
         "S",
         "self_adjoint_energy",
         gradients,
+        Some(n),
         |ij| format!("G[{}][{}]", terminals[ij[0]].name, terminals[ij[1]].name),
         forward,
         t0,
@@ -376,6 +392,7 @@ pub fn conduction(
         "ohm",
         "self_adjoint_energy",
         gradients,
+        None,
         |_| "resistance_ohm".into(),
         |k, value| Ok(vec![perturbed_r[&(k, value.to_bits())]]),
         Instant::now(),
@@ -437,6 +454,7 @@ pub fn capacitance(
         "F",
         "adjoint_p2",
         g,
+        None,
         |_| format!("C({})", electrodes[0].name),
         forward,
         t0,
@@ -507,6 +525,7 @@ pub fn inductance(
         "H",
         "self_adjoint_energy",
         g,
+        None,
         |idx| format!("L[{}][{}]", names[idx[0]], names[idx[1]]),
         forward,
         t0,
@@ -588,6 +607,7 @@ pub fn eigen(
         "Hz",
         "hellmann_feynman",
         g,
+        None,
         |idx| format!("mode {} frequency", idx[0]),
         forward,
         t0,
@@ -723,6 +743,7 @@ pub fn eigen_lossy(
         "Hz",
         "hellmann_feynman_unconjugated",
         g,
+        None,
         |idx| format!("mode {} frequency", idx[0]),
         forward,
         t0,
@@ -894,6 +915,7 @@ pub fn driven(
         "1",
         "adjoint_port_loaded",
         g,
+        None,
         |idx| format!("|S11|² at {} Hz", hz[idx[0]]),
         forward,
         t0,
