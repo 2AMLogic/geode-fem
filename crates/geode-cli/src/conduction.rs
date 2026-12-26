@@ -101,7 +101,11 @@ pub fn run(
                 labels[prm.region] = Some(k);
             }
             let regions: Vec<_> = sens.region_of_tet.iter().map(|&r| labels[r]).collect();
-            let result = sys.conductance_sensitivity(mesh, &regions, sens.parameters.len())?;
+            let result = if terminals.len() == 2 {
+                sys.conductance_sensitivity_for_resistance(mesh, &regions, sens.parameters.len())?
+            } else {
+                sys.conductance_sensitivity(mesh, &regions, sens.parameters.len())?
+            };
             (result.matrix, result.first, Some((sens, result.dg_dsigma)))
         } else {
             let (gm, sol) = sys.conductance_matrix_with_first_solution(mesh)?;

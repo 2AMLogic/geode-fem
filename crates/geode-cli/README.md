@@ -1612,13 +1612,15 @@ consumed by that subcommand.
   `resistance_sensitivities` gives `−R² ∂G_00/∂σ` in Ω per (S/m) at
   index `[]`. Both hold `r_ext` fixed. The optional `fd_check` runs two
   perturbed matrix solves per parameter and reuses them for resistance,
-  so only the conductance check counts these solves. A conducting region
-  attached to just one equipotential contact carries zero current and has
-  zero gradient, including when the contact has a series resistance. The
-  solve reports an unresolved sensitivity if a coupled potential is linked
-  to the prescribed terminal voltages only through roundoff-scale stiffness
-  entries or if the unit terminal potentials at that unknown fail to sum
-  to 1 V within √ε (about 1.5 × 10⁻⁸ V). Both checks run with FD disabled.
+  so only the conductance check counts these solves. A conducting
+  component with zero or one equipotential contact carries zero current
+  and contributes zero gradient, including when the contact has a series
+  resistance. The sensitivity solve checks for coupled potentials with
+  roundoff-scale terminal anchoring or unit drives that fail to sum to
+  1 V within √ε (about 1.5 × 10⁻⁸ V). For two-terminal resistance this
+  includes branches outside the design region. The solve also checks for
+  local voltage differences lost to roundoff across the unit drives on
+  design elements. These checks run with FD disabled.
 - **Capacitance observable.** The library's capacitance adjoint is P2,
   so the differentiated `C` is the P2 two-terminal capacitance, named
   `"c_farad_p2"` and reported as each entry's `value`; the report's own
