@@ -177,10 +177,11 @@
 //! estimate of the energy-norm error up to an **effectivity index**
 //! `θ = η / ‖E − E_h‖_E`. [`VALIDATED_EFFECTIVITY`] records the range of `θ`
 //! measured on the analytic validation problems of the
-//! `hcurl_error_estimator` test target. [`ErrorEstimate::error_bracket`]
-//! turns `η` into the honest range of true error that range implies. It is
-//! an empirical range, valid for meshes and problems like those
-//! benchmarks, in the asymptotic regime.
+//! `hcurl_error_estimator` test target.
+//! [`ErrorEstimate::relative_error_bracket`] turns `η_rel` into the honest
+//! range of true relative error that range implies. It is an empirical
+//! range, valid for meshes and problems like those benchmarks, in the
+//! asymptotic regime.
 //!
 //! # Element order
 //!
@@ -671,9 +672,10 @@ pub struct ErrorEstimate {
 }
 
 impl ErrorEstimate {
-    /// The range of true energy-norm error `‖E − E_h‖_E` implied by `η` and
-    /// [`VALIDATED_EFFECTIVITY`]: `(η / θ_max, η / θ_min)`. Empirical; see
-    /// the [module docs](self).
+    /// The range of true energy-norm error `‖E − E_h‖_E`, relative to
+    /// `‖E_h‖_E`, implied by `η_rel` and [`VALIDATED_EFFECTIVITY`]:
+    /// `(η_rel / θ_max, η_rel / θ_min)`. Empirical; see the
+    /// [module docs](self).
     ///
     /// Two cases where the bracket is **not** a statement about the true
     /// error:
@@ -690,14 +692,6 @@ impl ErrorEstimate {
     ///   the bracket omits them too. It is not an error bound for the
     ///   regions next to those boundaries. UPML tets are estimated as
     ///   ordinary material.
-    pub fn error_bracket(&self) -> (f64, f64) {
-        (
-            self.eta / VALIDATED_EFFECTIVITY.max,
-            self.eta / VALIDATED_EFFECTIVITY.min,
-        )
-    }
-
-    /// [`ErrorEstimate::error_bracket`] relative to `‖E_h‖_E`.
     pub fn relative_error_bracket(&self) -> (f64, f64) {
         (
             self.eta_rel / VALIDATED_EFFECTIVITY.max,

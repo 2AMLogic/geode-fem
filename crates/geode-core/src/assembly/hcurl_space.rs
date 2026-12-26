@@ -33,8 +33,8 @@
 //! Only uniform order is built here ([`HcurlSpace::build`]), but variable
 //! per-element order (hp, owned by the AMR epic #835) is an extension of
 //! these tables, not a rewrite: every accessor already reads the per-entity
-//! counts ([`HcurlSpace::edge_dof_count`], [`HcurlSpace::face_dof_count`],
-//! [`HcurlSpace::tet_dofs`] returns a slice of per-tet length).
+//! counts ([`HcurlSpace::edge_dofs`], [`HcurlSpace::face_dofs`] and
+//! [`HcurlSpace::tet_dofs`] return slices of per-entity or per-tet length).
 //!
 //! # Hooks for the sibling v0.9 epics
 //!
@@ -250,16 +250,6 @@ impl HcurlSpace {
     /// The global face table, identical to [`TetMesh::faces`].
     pub fn faces(&self) -> &[[u32; 3]] {
         &self.faces
-    }
-
-    /// DOFs carried by global edge `edge_gid` (the per-entity count).
-    pub fn edge_dof_count(&self, edge_gid: usize) -> usize {
-        (self.edge_ptr[edge_gid + 1] - self.edge_ptr[edge_gid]) as usize
-    }
-
-    /// DOFs carried by global face `face_gid` (the per-entity count).
-    pub fn face_dof_count(&self, face_gid: usize) -> usize {
-        (self.face_ptr[face_gid + 1] - self.face_ptr[face_gid]) as usize
     }
 
     /// Global DOFs of tet `t` in the element's local layout: 6 edge DOFs at
