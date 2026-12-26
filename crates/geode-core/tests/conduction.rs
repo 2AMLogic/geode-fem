@@ -642,6 +642,13 @@ fn resistive_design_layer_depends_on_neighboring_conductor_field() {
 
 #[test]
 fn balanced_bridge_sensitivity_accepts_zero_field_under_some_drives() {
+    for cells in [1, 2] {
+        check_bridge(cells);
+    }
+}
+
+fn check_bridge(cells: usize) {
+    use geode_core::testing::mesh::box_mesh_with;
     // Five unit cubes realize unit-conductance branches. Only the terminal
     // constraints connect the branches, and contacts c and d each have R = 1.
     let branches = [(0, 2), (2, 1), (0, 3), (3, 1), (2, 3)];
@@ -658,10 +665,13 @@ fn balanced_bridge_sensitivity_accepts_zero_field_under_some_drives() {
     ];
     let mut regions = Vec::new();
     for (branch, (left, right)) in branches.into_iter().enumerate() {
-        let cube = bar(1, 1.0, 1.0, 1.0);
+        let cube = box_mesh_with([cells, 1, 1], [1.0; 3], [0.0; 3], |_, _, _| true);
         let offset = mesh.nodes.len() as u32;
         for (node, &[x, y, z]) in cube.nodes.iter().enumerate() {
             mesh.nodes.push([x, y + 2.0 * branch as f64, z]);
+            if x != 0.0 && x != 1.0 {
+                continue;
+            }
             let terminal = if x == 0.0 { left } else { right };
             terms[terminal].nodes.push(offset + node as u32);
         }
@@ -697,6 +707,31 @@ fn balanced_bridge_sensitivity_accepts_zero_field_under_some_drives() {
             }
         }
     }
+    if cells == 2 {
+        return;
+    }
+
+    // Preserve the nominal conductance while making cancellation in
+    // the fixed arm larger than the imbalance signal.
+    let mut thin = mesh.clone();
+    for node in &mut thin.nodes[..8] {
+        node[2] /= 16384.0;
+    }
+    for w in [0.0, 1e-8] {
+        let mut material = sigma.clone();
+        material[..6].fill(16384.0 * (1.0 + w));
+        let system =
+            assemble_conduction(&thin, &material, &terms, ConductionOptions::default()).unwrap();
+        let labels: Vec<_> = regions
+            .iter()
+            .map(|&r| (r == Some(1)).then_some(0))
+            .collect();
+        assert!(matches!(
+            system.conductance_sensitivity(&thin, &labels, 1),
+            Err(ElectrostaticError::NotConverged(_))
+        ));
+    }
+
     // Add a sub-ulp parallel arm to a--c. It changes the bridge drop
     // under drive a by 2w/(15+4w), even if assembly rounds it away.
     let offset = mesh.nodes.len() as u32;

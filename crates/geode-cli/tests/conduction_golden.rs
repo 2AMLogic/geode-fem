@@ -489,6 +489,24 @@ fn conduction_sensitivity_series_bar_in_si() {
 }
 
 #[test]
+fn underflowing_energy_cannot_certify_zero_resistance_derivative() {
+    let dir = Scratch::new("geode-", "conduction-underflow");
+    let mut s = split_bar();
+    s["materials"][0]["conductivity_s_m"] = json!(1e-162);
+    s["materials"][1]["conductivity_s_m"] = json!(1.0);
+    s["sensitivity"] = json!({
+        "parameters": [{"physical_group": "layer1", "kind": "sigma"}],
+        "fd_check": {}
+    });
+    for terminals in [["a", "b"], ["b", "a"]] {
+        s["conduction"]["terminals"] = json!(terminals);
+        let (code, msg) = cli_support::run_err_in(&dir, "conduction", "underflow", s.clone());
+        assert_eq!(code, "solve_failed", "{msg}");
+        assert!(msg.contains("energy underflow"), "{msg}");
+    }
+}
+
+#[test]
 fn high_contrast_layer_gradient_matches_series_resistance_in_both_terminal_orders() {
     let dir = Scratch::new("geode-", "conduction-high-contrast");
     let mut s = split_bar();
