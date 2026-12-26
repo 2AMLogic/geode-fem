@@ -603,7 +603,7 @@ fn insulated_layer_behind_series_contact_has_zero_gradient() {
 #[test]
 fn refined_parallel_bar_rejects_unresolved_gradient_in_both_terminal_orders() {
     let dir = Scratch::new("geode-", "conduction-refined");
-    let path = write_parallel_bars(&dir, 160, 5.0, true, |x, y| match (y, x) {
+    let path = write_parallel_bars(&dir, 160, 5.0, 1.0, true, |x, y| match (y, x) {
         (0, 1) => "first",
         (0, 3) => "second",
         _ => "bulk",
@@ -639,13 +639,16 @@ fn write_parallel_bars(
     dir: &Path,
     nx: usize,
     length: f64,
+    thickness: f64,
     contact_upper_bar: bool,
     material: impl Fn(usize, usize) -> &'static str,
 ) -> std::path::PathBuf {
     use geode_core::testing::mesh::box_mesh_with;
     use std::collections::BTreeMap;
 
-    let mesh = box_mesh_with([nx, 3, 1], [length, 3.0, 1.0], [0.0; 3], |_, y, _| y != 1);
+    let mesh = box_mesh_with([nx, 3, 1], [length, 3.0, thickness], [0.0; 3], |_, y, _| {
+        y != 1
+    });
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     for &tet in &mesh.tets {
         // All six tetrahedra start at the cell's lower corner.
@@ -687,7 +690,7 @@ fn write_parallel_bars(
 #[test]
 fn resistance_sensitivity_checks_the_fixed_parallel_branch() {
     let dir = Scratch::new("geode-", "conduction-resistance-parallel");
-    let path = write_parallel_bars(&dir, 40, 5.0, true, |x, y| match (y, x) {
+    let path = write_parallel_bars(&dir, 40, 5.0, 1.0, true, |x, y| match (y, x) {
         (2, _) => "design",
         (0, 1 | 3) => "weak",
         _ => "stiff",
@@ -724,7 +727,7 @@ fn resistance_sensitivity_checks_the_fixed_parallel_branch() {
 #[test]
 fn shared_design_material_includes_only_the_contacted_bar_energy() {
     let dir = Scratch::new("geode-", "conduction-isolated-material");
-    let path = write_parallel_bars(&dir, 2, 2.0, false, |_, _| "metal");
+    let path = write_parallel_bars(&dir, 2, 2.0, 1.0, false, |_, _| "metal");
     for terminals in [["a", "b"], ["b", "a"]] {
         let mut s = json!({
             "schema_version": 1,
@@ -759,50 +762,87 @@ fn shared_design_material_includes_only_the_contacted_bar_energy() {
 #[test]
 fn series_contact_can_hide_a_design_drop_under_both_drives() {
     let dir = Scratch::new("geode-", "conduction-series-drop");
-    let path = write_parallel_bars(&dir, 2, 2.0, true, |x, y| match (y, x) {
-        (0, 0) => "design",
-        (0, 1) => "weak",
-        _ => "bulk",
-    });
-    for terminals in [["a", "b"], ["b", "a"]] {
-        let mut s = json!({
-            "schema_version": 1,
-            "mesh": {"path": path, "length_unit_m": UNIT_M},
-            "materials": [
-                {"physical_group": "design", "conductivity_s_m": 1.0},
-                {"physical_group": "weak", "conductivity_s_m": 1e-16},
-                {"physical_group": "bulk", "conductivity_s_m": 1.0}
-            ],
-            "conduction": {"terminals": terminals, "r_ext": {"a": 2000.0}},
-            "sensitivity": {"parameters": [{"kind": "sigma", "physical_group": "design"}]}
+    for (thickness, weak) in [(1.0, 1e-16), (0.01, 1e-13)] {
+        let path = write_parallel_bars(&dir, 2, 2.0, thickness, true, |x, y| match (y, x) {
+            (0, 0) => "design",
+            (0, 1) => "weak",
+            _ => "bulk",
         });
+        for terminals in [["a", "b"], ["b", "a"]] {
+            let mut s = json!({
+                "schema_version": 1,
+                "mesh": {"path": path, "length_unit_m": UNIT_M},
+                "materials": [
+                    {"physical_group": "design", "conductivity_s_m": 1.0},
+                    {"physical_group": "weak", "conductivity_s_m": weak},
+                    {"physical_group": "bulk", "conductivity_s_m": 1.0}
+                ],
+                "conduction": {"terminals": terminals, "r_ext": {"a": 2000.0 / thickness}},
+                "sensitivity": {"parameters": [{"kind": "sigma", "physical_group": "design"}]}
+            });
+            for fd in [false, true] {
+                if fd {
+                    s["sensitivity"]["fd_check"] = json!({});
+                }
+                let (code, msg) =
+                    cli_support::run_err_in(&dir, "conduction", "series-drop", s.clone());
+                assert_eq!(code, "solve_failed", "{msg}");
+                assert!(
+                    msg.contains("unresolved conductivity sensitivity")
+                        && msg.contains("voltage differences"),
+                    "{msg}"
+                );
+            }
+
+            // At a resolvable contrast the same contact and mesh have the
+            // derivative of two parallel resistors behind the fixed contact.
+            s["materials"][1]["conductivity_s_m"] = json!(1e-2);
+            s["sensitivity"].as_object_mut().unwrap().remove("fd_check");
+            let report = run(&dir, "conduction", "resolved-series-drop", &s).unwrap();
+            let dr = -1000.0 / thickness * (2.0_f64 / (2.0 + 101.0)).powi(2);
+            let r = (2000.0 + (1.0_f64 / 2000.0 + 1.0 / 101_000.0).recip()) / thickness;
+            let actual = report["resistance_sensitivities"]["entries"][0]["gradient"]
+                .as_f64()
+                .unwrap();
+            assert!(rel(actual, dr) < TOL, "{terminals:?}: {actual} vs {dr}");
+            let transfer = report["sensitivities"]["entries"][1]["gradient"]
+                .as_f64()
+                .unwrap();
+            assert!(rel(transfer, dr / r.powi(2)) < TOL);
+        }
+    }
+}
+
+#[test]
+fn blind_branch_tip_does_not_obscure_whole_material_sensitivity() {
+    use geode_core::testing::mesh::box_mesh_with;
+    let mesh = box_mesh_with([3, 25, 1], [3.0, 25.0, 1.0], [0.0; 3], |x, y, _| {
+        y == 0 || x == 1
+    });
+    let dir = Scratch::new("geode-", "conduction-blind-tip");
+    let path = msh::write_uniform_bar(&dir, &mesh, 3.0);
+    for terminals in [["left", "right"], ["right", "left"]] {
+        let mut s = spec(
+            &path,
+            json!({
+                "materials": [{"physical_group": "bar", "conductivity_s_m": 1.0}],
+                "conduction": {"terminals": terminals},
+                "sensitivity": {"parameters": [{"kind": "sigma", "physical_group": "bar"}]}
+            }),
+        );
         for fd in [false, true] {
             if fd {
                 s["sensitivity"]["fd_check"] = json!({});
             }
-            let (code, msg) = cli_support::run_err_in(&dir, "conduction", "series-drop", s.clone());
-            assert_eq!(code, "solve_failed", "{msg}");
-            assert!(
-                msg.contains("unresolved conductivity sensitivity")
-                    && msg.contains("voltage differences"),
-                "{msg}"
-            );
+            let report = run(&dir, "conduction", "blind-tip", &s).unwrap();
+            // With one material and ideal contacts, R scales exactly as 1/sigma.
+            let resistance = report["resistance_ohm"].as_f64().unwrap();
+            assert!(rel(resistance, 2639.530868) < TOL);
+            let entry = &report["resistance_sensitivities"]["entries"][0];
+            assert!(rel(entry["gradient"].as_f64().unwrap(), -resistance) < TOL);
+            if fd {
+                assert!(rel(entry["fd_gradient"].as_f64().unwrap(), -resistance) < 1e-6);
+            }
         }
-
-        // At a resolvable contrast the same contact and mesh have the
-        // derivative of two parallel resistors behind the fixed contact.
-        s["materials"][1]["conductivity_s_m"] = json!(1e-2);
-        s["sensitivity"].as_object_mut().unwrap().remove("fd_check");
-        let report = run(&dir, "conduction", "resolved-series-drop", &s).unwrap();
-        let dr = -1000.0 * (2.0_f64 / (2.0 + 101.0)).powi(2);
-        let r = 2000.0 + (1.0_f64 / 2000.0 + 1.0 / 101_000.0).recip();
-        let actual = report["resistance_sensitivities"]["entries"][0]["gradient"]
-            .as_f64()
-            .unwrap();
-        assert!(rel(actual, dr) < TOL, "{terminals:?}: {actual} vs {dr}");
-        let transfer = report["sensitivities"]["entries"][1]["gradient"]
-            .as_f64()
-            .unwrap();
-        assert!(rel(transfer, dr / r.powi(2)) < TOL);
     }
 }

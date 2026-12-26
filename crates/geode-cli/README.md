@@ -1618,9 +1618,11 @@ consumed by that subcommand.
   resistance. The sensitivity solve checks for coupled potentials with
   roundoff-scale terminal anchoring or unit drives that fail to sum to
   1 V within √ε (about 1.5 × 10⁻⁸ V). For two-terminal resistance this
-  includes branches outside the design region. The solve also checks for
-  local voltage differences lost to roundoff across the unit drives on
-  design elements. These checks run with FD disabled.
+  includes branches outside the design region. For each drive pair, the solve
+  integrates the estimated field roundoff over the requested material
+  and rejects a derivative if that uncertainty exceeds 10⁻⁴ of its magnitude.
+  Each material derivative matrix must also have zero row sums within 10⁻⁴
+  of the row’s absolute sum. These checks run with FD disabled.
 - **Capacitance observable.** The library's capacitance adjoint is P2,
   so the differentiated `C` is the P2 two-terminal capacitance, named
   `"c_farad_p2"` and reported as each entry's `value`; the report's own

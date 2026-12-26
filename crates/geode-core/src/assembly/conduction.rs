@@ -120,6 +120,10 @@ pub struct ConductionSystem<M = TetMesh> {
     dof_of_node: Vec<Option<usize>>,
     /// Conducting elements with a constant potential enforced by connectivity.
     equipotential: Vec<bool>,
+    /// Sum of basis-gradient norms per element (inverse mesh length).
+    gradient_scale: Vec<f64>,
+    /// Drives for which the free-node equations admit one common voltage.
+    common_free_voltage: Vec<bool>,
     /// Reduced DOF of each r_ext terminal.
     dof_of_terminal: Vec<Option<usize>>,
     sigma: Vec<f64>,
@@ -148,37 +152,9 @@ pub struct ConductanceSensitivity {
 struct RegionGradients<'a> {
     labels: &'a [Option<usize>],
     voltage_sum: Vec<f64>,
-    voltage_resolution: Vec<VoltageResolution>,
+    field_error: Vec<Vec<f64>>,
     check_full_matrix: bool,
     dg: Vec<Vec<Vec<f64>>>,
-}
-
-#[derive(Clone, Default)]
-struct VoltageResolution {
-    flat_drives: u8,
-    resolved_drop: bool,
-}
-
-impl VoltageResolution {
-    fn observe(&mut self, nodes: &[u32], phi: &[f64]) {
-        if self.resolved_drop {
-            return;
-        }
-        let mut low = f64::INFINITY;
-        let mut high = f64::NEG_INFINITY;
-        for &node in nodes {
-            let voltage = phi[node as usize];
-            low = low.min(voltage);
-            high = high.max(voltage);
-        }
-        // Allow several dozen ulps for the solve and nodal subtraction.
-        let scale = low.abs().max(high.abs());
-        if high - low > 64.0 * f64::EPSILON * scale {
-            self.resolved_drop = true;
-        } else if scale > 0.0 {
-            self.flat_drives = self.flat_drives.saturating_add(1);
-        }
-    }
 }
 
 /// Terminal conductance matrix `G` (S): `I_i = Σ_j G_ij V_j`.
@@ -406,6 +382,40 @@ fn eliminate_equipotential_regions<const N: usize>(
     equipotential
 }
 
+// Keep the operands themselves: unequal material inputs may round to the same
+// stiffness product, and a weak parallel edge may disappear in a matrix sum.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum BoundaryWeight {
+    Element { sigma: u64, stiffness: u64 },
+    Resistor { resistance: u64 },
+}
+
+// Substitute a common free voltage u into each free-node equation. Internal
+// links vanish. Identical multisets of boundary terms multiplying u and u-1
+// give identical equations, proving a constant solution for that drive.
+fn common_voltage_drives(mut links: Vec<Vec<(usize, BoundaryWeight)>>, n: usize) -> Vec<bool> {
+    // Rows without a boundary link vanish identically for constant u.
+    links.retain(|row| !row.is_empty());
+    let Some((reference, remaining)) = links.split_first() else {
+        return vec![false; n];
+    };
+    // Different numbers of boundary links cannot give identical multisets.
+    if remaining.iter().any(|row| row.len() != reference.len()) {
+        return vec![false; n];
+    }
+    (0..n)
+        .map(|drive| {
+            let signature = |links: &[(usize, BoundaryWeight)]| {
+                let mut terms: Vec<_> = links.iter().map(|&(k, w)| (k == drive, w)).collect();
+                terms.sort_unstable();
+                terms
+            };
+            let first = signature(reference);
+            remaining.iter().all(|row| signature(row) == first)
+        })
+        .collect()
+}
+
 fn assemble_elements<M, const N: usize>(
     mesh: &M,
     elements: &[[u32; N]],
@@ -475,30 +485,14 @@ fn assemble_elements<M, const N: usize>(
         .reduce(f64::max)
         .unwrap_or(1.0);
 
-    // Full normalised stiffness.
-    let mut trips: Vec<Triplet<usize, usize, f64>> = Vec::with_capacity(n_elements * N * N);
     let mut active = vec![false; n_nodes];
-    let mut volumes = Vec::with_capacity(n_elements);
-    for (t, element) in elements.iter().enumerate() {
-        let (k_local, volume) = (geometry.stiffness)(mesh, element)?;
-        volumes.push(volume);
-        let s = sigma[t] / sigma_max;
-        if s == 0.0 || equipotential[t] {
-            continue;
-        }
-        for p in 0..N {
-            active[element[p] as usize] = true;
-            for q in 0..N {
-                trips.push(Triplet::new(
-                    element[p] as usize,
-                    element[q] as usize,
-                    s * k_local[p][q],
-                ));
+    for (t, nodes) in elements.iter().enumerate() {
+        if sigma[t] / sigma_max > 0.0 && !equipotential[t] {
+            for &node in nodes {
+                active[node as usize] = true;
             }
         }
     }
-    let k_full = SparseColMat::<usize, f64>::try_new_from_triplets(n_nodes, n_nodes, &trips)
-        .map_err(|e| ElectrostaticError::Assembly(format!("{e:?}")))?;
 
     // Reduced DOFs: active non-terminal nodes are unknowns; Dirichlet
     // terminal nodes are pinned; r_ext terminals share one DOF.
@@ -525,6 +519,56 @@ fn assemble_elements<M, const N: usize>(
         .iter()
         .map(|t| t.r_ext.map(|r| 1.0 / (r * sigma_max)))
         .collect();
+
+    // Full normalised stiffness.
+    let mut trips: Vec<Triplet<usize, usize, f64>> = Vec::with_capacity(n_elements * N * N);
+    let mut boundary_links = vec![Vec::new(); n_dof];
+    let mut gradient_scale = Vec::with_capacity(n_elements);
+    let mut volumes = Vec::with_capacity(n_elements);
+    for (t, element) in elements.iter().enumerate() {
+        let (k_local, volume) = (geometry.stiffness)(mesh, element)?;
+        volumes.push(volume);
+        gradient_scale.push((0..N).map(|p| (k_local[p][p] / volume).sqrt()).sum());
+        let s = sigma[t] / sigma_max;
+        if s == 0.0 || equipotential[t] {
+            continue;
+        }
+        for p in 0..N {
+            let row = element[p] as usize;
+            for q in 0..N {
+                let col = element[q] as usize;
+                let stiffness = k_local[p][q];
+                trips.push(Triplet::new(row, col, s * stiffness));
+                if let Some(d) = dof_of_node[row]
+                    && dof_of_node[col].is_none()
+                    && let Some(pin) = owner[col]
+                    && stiffness != 0.0
+                {
+                    boundary_links[d].push((
+                        pin,
+                        BoundaryWeight::Element {
+                            sigma: sigma[t].to_bits(),
+                            stiffness: stiffness.to_bits(),
+                        },
+                    ));
+                }
+            }
+        }
+    }
+    let k_full = SparseColMat::<usize, f64>::try_new_from_triplets(n_nodes, n_nodes, &trips)
+        .map_err(|e| ElectrostaticError::Assembly(format!("{e:?}")))?;
+
+    for (k, terminal) in terminals.iter().enumerate() {
+        if let (Some(d), Some(resistance)) = (dof_of_terminal[k], terminal.r_ext) {
+            boundary_links[d].push((
+                k,
+                BoundaryWeight::Resistor {
+                    resistance: resistance.to_bits(),
+                },
+            ));
+        }
+    }
+    let common_free_voltage = common_voltage_drives(boundary_links, terminals.len());
 
     let mut red: Vec<Triplet<usize, usize, f64>> = Vec::with_capacity(trips.len());
     let kr = k_full.as_ref();
@@ -587,6 +631,8 @@ fn assemble_elements<M, const N: usize>(
         field: geometry.field,
         dimensions: geometry.dimensions,
         element_nodes: geometry.element_nodes,
+        gradient_scale,
+        common_free_voltage,
         names: terminals.iter().map(|t| t.name.clone()).collect(),
         nodes,
         g_hat,
@@ -817,27 +863,6 @@ impl<M> ConductionSystem<M> {
         mesh: &M,
         gradients: &RegionGradients<'_>,
     ) -> Result<(), ElectrostaticError> {
-        for (t, (label, voltage)) in gradients
-            .labels
-            .iter()
-            .zip(&gradients.voltage_resolution)
-            .enumerate()
-        {
-            // A flat field under one drive can be physical, and one missing
-            // field can be recovered by superposition. When multiple drives
-            // have nonzero common voltages but none resolves the local drop,
-            // the 1 V sum cannot distinguish a tiny field from roundoff.
-            if let Some(region) = label
-                && voltage.flat_drives > 1
-                && !voltage.resolved_drop
-            {
-                return Err(ElectrostaticError::NotConverged(format!(
-                    "unresolved conductivity sensitivity in region {region}, element {t}: \
-                     voltage differences under the unit drives are at roundoff"
-                )));
-            }
-        }
-
         let stiffness = self.k_red.as_ref();
         let mut required = vec![gradients.check_full_matrix; self.n_dof];
         let mut stack = Vec::new();
@@ -950,8 +975,7 @@ impl<M> ConductionSystem<M> {
     /// Returns [`ElectrostaticError::NotConverged`] if a coupled
     /// potential unknown lacks a path to a prescribed voltage above roundoff
     /// or the unit terminal potentials fail to sum to 1 V within √ε.
-    /// Also fails when local voltage differences on a design element are
-    /// unresolved across the unit drives.
+    /// Also fails when voltage roundoff obscures a requested region integral.
     pub fn conductance_sensitivity(
         &self,
         mesh: &M,
@@ -1012,7 +1036,7 @@ impl<M> ConductionSystem<M> {
         let mut gradients = RegionGradients {
             labels: regions,
             voltage_sum: vec![0.0; self.n_nodes],
-            voltage_resolution: vec![VoltageResolution::default(); regions.len()],
+            field_error: vec![vec![0.0; regions.len()]; n],
             check_full_matrix,
             dg: vec![vec![vec![0.0; n]; n]; n_regions],
         };
@@ -1049,16 +1073,33 @@ impl<M> ConductionSystem<M> {
                     *total += voltage;
                 }
             }
-            let field = self.electric_field(mesh, &phi)?;
+            let mut field = self.electric_field(mesh, &phi)?;
             for (t, drive) in dominant_drive.iter_mut().enumerate() {
                 if self.sigma[t] == 0.0 || self.equipotential[t] {
                     continue;
                 }
                 let nodes = (self.element_nodes)(mesh, t);
+                if self.common_free_voltage[i]
+                    && nodes
+                        .iter()
+                        .all(|&node| self.dof_of_node[node as usize].is_some())
+                {
+                    field[t] = [0.0; 3];
+                    continue;
+                }
                 if let Some(gradients) = &mut sensitivity
                     && gradients.labels[t].is_some()
                 {
-                    gradients.voltage_resolution[t].observe(nodes, &phi);
+                    // Pinned voltages are exact. Propagate nodal roundoff
+                    // through the P1 gradient, including thin elements.
+                    let scale = nodes
+                        .iter()
+                        .copied()
+                        .filter(|&node| self.dof_of_node[node as usize].is_some())
+                        .map(|node| phi[node as usize].abs())
+                        .fold(0.0, f64::max);
+                    gradients.field_error[i][t] =
+                        64.0 * f64::EPSILON * scale * self.gradient_scale[t];
                 }
                 if nodes.iter().all(|&node| phi[node as usize] > 0.5) {
                     *drive = Some(i);
@@ -1089,6 +1130,15 @@ impl<M> ConductionSystem<M> {
                     }
                 }
                 fields[i][t] = complement;
+                if let Some(gradients) = &mut sensitivity {
+                    gradients.field_error[i][t] = gradients
+                        .field_error
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, _)| *j != i)
+                        .map(|(_, e)| e[t])
+                        .sum();
+                }
             }
         }
         // The same identity holds for each contact's voltage drops. The
@@ -1118,10 +1168,14 @@ impl<M> ConductionSystem<M> {
                 }
             })
             .collect();
+        // A relative resolution criterion for each reported region entry.
+        const GRADIENT_TOL: f64 = 1e-4;
+        let mut error = vec![0.0; sensitivity.as_ref().map_or(0, |g| g.dg.len())];
         let mut g = vec![vec![0.0_f64; n]; n];
         for i in 0..n {
             for j in i..n {
                 let mut s = 0.0;
+                error.fill(0.0);
                 for (t, w) in wv.iter().enumerate() {
                     let (a, b) = (fields[i][t], fields[j][t]);
                     let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -1129,6 +1183,11 @@ impl<M> ConductionSystem<M> {
                     if let Some(gradients) = &mut sensitivity
                         && let Some(r) = gradients.labels[t]
                     {
+                        let ei = gradients.field_error[i][t];
+                        let ej = gradients.field_error[j][t];
+                        // Expand (a + da)·(b + db) and integrate its error
+                        // over this region before judging the requested entry.
+                        error[r] += self.volumes[t] * (ei * norm2(&b) + ej * norm2(&a) + ei * ej);
                         gradients.dg[r][i][j] += self.volumes[t] * dot;
                     }
                 }
@@ -1138,12 +1197,34 @@ impl<M> ConductionSystem<M> {
                     }
                 }
                 if let Some(gradients) = &mut sensitivity {
-                    for d in &mut gradients.dg {
+                    for (r, (d, &err)) in gradients.dg.iter_mut().zip(&error).enumerate() {
+                        if !d[i][j].is_finite()
+                            || !err.is_finite()
+                            || err > GRADIENT_TOL * d[i][j].abs()
+                        {
+                            return Err(ElectrostaticError::NotConverged(format!(
+                                "unresolved conductivity sensitivity in region {r}, drives ({i}, {j}): voltage differences give estimated integral uncertainty {err:.3e}"
+                            )));
+                        }
                         d[j][i] = d[i][j];
                     }
                 }
                 g[i][j] = s;
                 g[j][i] = s;
+            }
+        }
+        // A common voltage shift gives zero field. Its derivative must
+        // therefore vanish in each row, independently in each material.
+        if let Some(gradients) = sensitivity {
+            for (r, matrix) in gradients.dg.iter().enumerate() {
+                for (i, row) in matrix.iter().enumerate() {
+                    let scale: f64 = row.iter().map(|v| v.abs()).sum();
+                    if row.iter().sum::<f64>().abs() > GRADIENT_TOL * scale {
+                        return Err(ElectrostaticError::NotConverged(format!(
+                            "unresolved conductivity sensitivity in region {r}: drive {i} derivatives violate the zero row sum"
+                        )));
+                    }
+                }
             }
         }
         Ok((

@@ -697,4 +697,33 @@ fn balanced_bridge_sensitivity_accepts_zero_field_under_some_drives() {
             }
         }
     }
+    // Add a sub-ulp parallel arm to a--c. It changes the bridge drop
+    // under drive a by 2w/(15+4w), even if assembly rounds it away.
+    let offset = mesh.nodes.len() as u32;
+    let cube = bar(1, 1.0, 1.0, 1.0);
+    for (node, &[x, y, z]) in cube.nodes.iter().enumerate() {
+        mesh.nodes.push([x, y + 10.0, z]);
+        terms[if x == 0.0 { 0 } else { 2 }]
+            .nodes
+            .push(offset + node as u32);
+    }
+    let fixed = sigma.len();
+    let mut sigma = sigma;
+    for tet in cube.tets {
+        mesh.tets.push(tet.map(|v| v + offset));
+        regions.push(None);
+        sigma.push(1e-16);
+    }
+    let sys = assemble_conduction(&mesh, &sigma, &terms, ConductionOptions::default()).unwrap();
+    let error = sys.conductance_sensitivity(&mesh, &regions, 2).unwrap_err();
+    assert!(matches!(error, ElectrostaticError::NotConverged(_)));
+    assert!(error.to_string().contains("region 1"), "{error}");
+
+    // When that arm is resolvable, recover the positive transfer derivative.
+    let w = 1e-3;
+    sigma[fixed..].fill(w);
+    let sys = assemble_conduction(&mesh, &sigma, &terms, ConductionOptions::default()).unwrap();
+    let result = sys.conductance_sensitivity(&mesh, &regions, 2).unwrap();
+    let expected = 6.0 * w / (15.0 + 4.0 * w).powi(2);
+    assert!(rel(result.dg_dsigma[1][0][2], expected) < 1e-9);
 }
