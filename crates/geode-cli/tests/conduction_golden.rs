@@ -655,7 +655,7 @@ fn refined_parallel_bar_rejects_unresolved_gradient_in_both_terminal_orders() {
             }
             let (code, msg) = cli_support::run_err_in(&dir, "conduction", "refined", s.clone());
             assert_eq!(code, "solve_failed", "{msg}");
-            assert!(msg.contains("unresolved conductivity sensitivity"), "{msg}");
+            assert!(msg.contains("unresolved conduct"), "{msg}");
         }
     }
 }
@@ -712,6 +712,39 @@ fn write_parallel_bars(
     )
     .unwrap();
     path
+}
+
+#[test]
+fn resistance_fd_rejects_large_finite_derivatives_that_disagree() {
+    let dir = Scratch::new("geode-", "resistance-fd-large");
+    let path = write_parallel_bars(&dir, 1, 1.0, 1.0, true, |_, y| {
+        if y == 0 { "design" } else { "fixed" }
+    });
+    let sigma = 1.6e-153;
+    let mut s = spec(
+        &path,
+        json!({
+            "materials": [
+                {"physical_group": "design", "conductivity_s_m": sigma},
+                {"physical_group": "fixed", "conductivity_s_m": sigma}
+            ],
+            "conduction": {"terminals": ["a", "b"]},
+            "sensitivity": {"parameters": [{"kind": "sigma", "physical_group": "design"}]}
+        }),
+    );
+    let result = run(&dir, "conduction", "analytic", &s).unwrap();
+    let gradient = result["resistance_sensitivities"]["entries"][0]["gradient"]
+        .as_f64()
+        .unwrap();
+    assert!(rel(gradient, -9.765625e307) < TOL);
+    s["sensitivity"]["fd_check"] = json!({"relative_step": 0.1, "tolerance": 3e-3});
+    let result = run(&dir, "conduction", "loose-check", &s).unwrap();
+    let entry = &result["resistance_sensitivities"]["entries"][0];
+    assert!(rel(entry["fd_rel_error"].as_f64().unwrap(), 2.5e-3) < TOL);
+    s["sensitivity"]["fd_check"]["tolerance"] = json!(1e-6);
+    let (code, message) = cli_support::run_err_in(&dir, "conduction", "strict-check", s);
+    assert_eq!(code, "solve_failed", "{message}");
+    assert!(message.contains("resistance_ohm"), "{message}");
 }
 
 #[test]

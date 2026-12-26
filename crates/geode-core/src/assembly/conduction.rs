@@ -70,7 +70,7 @@ use crate::assembly::electrostatic_2d::{
 };
 use crate::elements::nedelec_p2::tet_barycentric_gradients;
 use crate::mesh::TetMesh;
-use crate::sparse_ops::{norm2, spmv};
+use crate::sparse_ops::norm2;
 use crate::vec3::dot3;
 
 /// A conduction terminal: a named node set, either pinned (`r_ext = None`)
@@ -89,10 +89,9 @@ pub struct ConductionTerminal {
 /// Solver tolerances for [`assemble_conduction`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ConductionOptions {
-    /// Relative residual threshold for `solve`. The unit-drive matrix solver
-    /// also uses this tolerance for its field error bound.
+    /// Relative field-error target for the unit drives, capped at 1e-13.
     pub refine_above: f64,
-    /// Maximum residual refinement steps for an individual `solve`.
+    /// Maximum correction solves after the initial solve for each unit drive.
     pub max_refine: usize,
     /// Fail with `NotConverged` if the final relative residual exceeds this.
     pub residual_tol: f64,
@@ -102,7 +101,9 @@ impl Default for ConductionOptions {
     fn default() -> Self {
         Self {
             refine_above: 1e-13,
-            max_refine: 5,
+            // Allow up to 60 back-solves including the initial unit drive.
+            // Resolved drives stop as soon as their fields settle.
+            max_refine: 59,
             residual_tol: 1e-10,
         }
     }
@@ -170,11 +171,8 @@ pub struct ConductanceSensitivity {
 struct UnitSolutions {
     fields: Vec<Vec<[f64; 3]>>,
     drops: Vec<Vec<f64>>,
-    first_phi: Vec<f64>,
-    first_residual: f64,
+    operating_phi: Vec<f64>,
     max_residual: f64,
-    voltage_sum: Vec<f64>,
-    resolved_blocks: Vec<bool>,
 }
 
 /// Terminal conductance matrix `G` (S): `I_i = Σ_j G_ij V_j`.
@@ -240,7 +238,7 @@ pub struct ConductionSolution {
     pub power_terminals: f64,
     /// `|P_volume + P_resistors − Σ V_i I_i| / max(|Σ V_i I_i|, tiny)`.
     pub power_rel_mismatch: f64,
-    /// Relative residual `‖K u − b‖/‖b‖` of the unscaled reduced system.
+    /// Worst relative residual of the unit drives used for this solution.
     pub residual: f64,
 }
 
@@ -697,86 +695,6 @@ impl<M> ConductionSystem<M> {
         (0..self.n_dof).map(|i| m[(i, 0)] * self.scale[i]).collect()
     }
 
-    /// Solve the reduced system for `b`; returns `(u, relative residual)`.
-    fn solve_reduced(&self, b: &[f64]) -> Result<(Vec<f64>, f64), ElectrostaticError> {
-        let bn = stable_norm(b);
-        if bn == 0.0 {
-            return Ok((vec![0.0; self.n_dof], 0.0));
-        }
-        let mut u = self.back_solve(b);
-        let mut rel = 0.0;
-        for step in 0..=self.opts.max_refine {
-            let ku = spmv(self.k_red.as_ref(), &u);
-            let r: Vec<f64> = b.iter().zip(&ku).map(|(b, k)| b - k).collect();
-            rel = stable_norm(&r) / bn;
-            if rel <= self.opts.refine_above || step == self.opts.max_refine {
-                break;
-            }
-            for (ui, di) in u.iter_mut().zip(self.back_solve(&r)) {
-                *ui += di;
-            }
-        }
-        if rel.is_nan() || rel > self.opts.residual_tol {
-            return Err(ElectrostaticError::NotConverged(format!(
-                "conduction relative residual {rel:.3e} > {:.3e}",
-                self.opts.residual_tol
-            )));
-        }
-        Ok((u, rel))
-    }
-
-    /// Full potential, internal terminal potentials and residual for
-    /// applied terminal voltages.
-    fn potential(&self, v: &[f64]) -> Result<(Vec<f64>, f64), ElectrostaticError> {
-        if v.len() != self.n_terminals() {
-            return Err(shape(format!(
-                "voltages length {} != terminal count {}",
-                v.len(),
-                self.n_terminals()
-            )));
-        }
-        if let Some(x) = v.iter().find(|x| !x.is_finite()) {
-            return Err(shape(format!("non-finite terminal voltage {x}")));
-        }
-        let mut phi = vec![0.0_f64; self.n_nodes];
-        for (ti, nodes) in self.nodes.iter().enumerate() {
-            if self.g_hat[ti].is_none() {
-                for &n in nodes {
-                    phi[n as usize] = v[ti];
-                }
-            }
-        }
-        // b = -K[free, pinned] V_pinned + g V on r_ext DOFs.
-        let mut b = vec![0.0_f64; self.n_dof];
-        let kr = self.k_full.as_ref();
-        let (cp, ri, kv) = (kr.col_ptr(), kr.row_idx(), kr.val());
-        for (ti, nodes) in self.nodes.iter().enumerate() {
-            if self.g_hat[ti].is_some() || v[ti] == 0.0 {
-                continue;
-            }
-            for &n in nodes {
-                let j = n as usize;
-                for k in cp[j]..cp[j + 1] {
-                    if let Some(di) = self.dof_of_node[ri[k]] {
-                        b[di] -= kv[k] * v[ti];
-                    }
-                }
-            }
-        }
-        for (ti, g) in self.g_hat.iter().enumerate() {
-            if let (Some(g), Some(d)) = (g, self.dof_of_terminal[ti]) {
-                b[d] += g * v[ti];
-            }
-        }
-        let (u, rel) = self.solve_reduced(&b)?;
-        for (n, d) in self.dof_of_node.iter().enumerate() {
-            if let Some(d) = d {
-                phi[n] = u[*d];
-            }
-        }
-        Ok((phi, rel))
-    }
-
     /// Bound the error using the *unassembled* residual. Along a path to
     /// a voltage pin, Cauchy-Schwarz gives |e_node|² ≤ R_path (eᵀKe).
     /// Since eᵀKe = eᵀr, its square root is at most √R_path ‖r‖₁.
@@ -828,7 +746,6 @@ impl<M> ConductionSystem<M> {
         let mut active = vec![true; self.n_blocks];
         let mut last = vec![f64::INFINITY; self.n_blocks];
         let mut rhs_norm = 0.0;
-        const MAX_REFINEMENT_STEPS: usize = 60;
         let mut step = 0;
         loop {
             let mut r = vec![Dd::default(); self.n_dof];
@@ -865,33 +782,42 @@ impl<M> ConductionSystem<M> {
                     *x = 0.0;
                 }
             }
-            if certified || step == MAX_REFINEMENT_STEPS || rhs.iter().all(|&x| x == 0.0) {
+            if certified || step > self.opts.max_refine || rhs.iter().all(|&x| x == 0.0) {
                 if !residual.is_finite() || residual > self.opts.residual_tol {
                     return Err(ElectrostaticError::NotConverged(format!(
-                        "unresolved conductivity sensitivity: unit-drive relative residual {residual:.3e}"
+                        "unresolved conduction: unit-drive relative residual {residual:.3e}"
                     )));
                 }
-                // A zero residual on an active block needs no correction.
-                let resolved = last
+                // Every block contributes to the forward matrix and operating point.
+                // A stopped block still needs an accuracy check even if the design
+                // material lies entirely in a different block.
+                let unresolved = last
                     .iter()
-                    .enumerate()
-                    .map(|(k, &correction)| {
-                        certified
-                            || (active[k] && step < MAX_REFINEMENT_STEPS)
-                            || correction <= 1e-18
-                    })
-                    .collect();
+                    .zip(&active)
+                    .any(|(&size, &running)| !running && size > 1e-18)
+                    || r.iter()
+                        .zip(&self.block_of_dof)
+                        .any(|(value, &block)| value.hi != 0.0 && last[block] > 1e-18);
+                if !certified && unresolved {
+                    let reason = if step > self.opts.max_refine {
+                        format!("exhausted its correction budget ({})", self.opts.max_refine)
+                    } else {
+                        "stalled".into()
+                    };
+                    return Err(ElectrostaticError::NotConverged(format!(
+                        "unresolved conduction: unit-drive refinement {reason}"
+                    )));
+                }
                 return Ok(UnitPotential {
                     hi: phi.iter().map(|x| x.hi).collect(),
                     lo: phi.iter().map(|x| x.lo).collect(),
                     residual,
-                    resolved,
                 });
             }
             let delta = self.back_solve(&rhs);
             if delta.iter().any(|d| !d.is_finite()) {
                 return Err(ElectrostaticError::NotConverged(
-                    "unresolved conductivity sensitivity: non-finite potential correction".into(),
+                    "unresolved conduction: non-finite potential correction".into(),
                 ));
             }
             let mut size = vec![0.0_f64; self.n_blocks];
@@ -959,16 +885,20 @@ impl<M> ConductionSystem<M> {
     /// # Errors
     ///
     /// [`ElectrostaticError::ShapeMismatch`] on a length mismatch or
-    /// non-finite voltage; [`ElectrostaticError::NotConverged`] if the
-    /// residual exceeds [`ConductionOptions::residual_tol`].
+    /// non-finite voltage; [`ElectrostaticError::NotConverged`] if a unit drive
+    /// has unresolved fields or exceeds [`ConductionOptions::residual_tol`].
     pub fn solve(&self, mesh: &M, v: &[f64]) -> Result<ConductionSolution, ElectrostaticError> {
-        if (self.dimensions)(mesh) != (self.n_nodes, self.volumes.len()) {
-            return Err(shape("mesh differs from the assembled system".into()));
+        if v.len() != self.n_terminals() {
+            return Err(shape(format!(
+                "voltages length {} != terminal count {}",
+                v.len(),
+                self.n_terminals()
+            )));
         }
-        let (phi, residual) = self.potential(v)?;
-        let field = self.electric_field(mesh, &phi)?;
-        let drops = self.terminal_drops(&phi, v);
-        Ok(self.solution_from_potential(&field, v, &drops, phi, residual))
+        if let Some(x) = v.iter().find(|x| !x.is_finite()) {
+            return Err(shape(format!("non-finite terminal voltage {x}")));
+        }
+        Ok(self.operating_point(self.unit_solutions(mesh, v)?, v))
     }
 
     fn solution_from_potential(
@@ -1032,7 +962,7 @@ impl<M> ConductionSystem<M> {
     ///
     /// As [`solve`](Self::solve).
     pub fn conductance_matrix(&self, mesh: &M) -> Result<ConductanceMatrix, ElectrostaticError> {
-        Ok(self.matrix_from_fields(&self.unit_solutions(mesh)?))
+        Ok(self.matrix_from_fields(&self.unit_solutions(mesh, &self.first_drive())?))
     }
 
     /// Compute the matrix and the operating point with the first terminal at
@@ -1045,7 +975,7 @@ impl<M> ConductionSystem<M> {
         &self,
         mesh: &M,
     ) -> Result<(ConductanceMatrix, ConductionSolution), ElectrostaticError> {
-        Ok(self.matrix_and_first(self.unit_solutions(mesh)?))
+        Ok(self.matrix_and_first(self.unit_solutions(mesh, &self.first_drive())?))
     }
 
     fn check_sensitivity_fields(
@@ -1053,7 +983,6 @@ impl<M> ConductionSystem<M> {
         mesh: &M,
         regions: &[Option<usize>],
         check_full_matrix: bool,
-        drives: &UnitSolutions,
     ) -> Result<(), ElectrostaticError> {
         let stiffness = self.k_red.as_ref();
         let mut needed = vec![check_full_matrix; self.n_blocks];
@@ -1065,15 +994,6 @@ impl<M> ConductionSystem<M> {
                     }
                 }
             }
-        }
-        if needed
-            .iter()
-            .zip(&drives.resolved_blocks)
-            .any(|(&need, &ok)| need && !ok)
-        {
-            return Err(ElectrostaticError::NotConverged(
-                "unresolved conductivity sensitivity: unit-drive refinement stalled".into(),
-            ));
         }
         let required = |d: usize| needed[self.block_of_dof[d]];
         let mut stack = Vec::new();
@@ -1128,24 +1048,6 @@ impl<M> ConductionSystem<M> {
                 )));
             }
         }
-        // Applying 1 V to every terminal gives a constant potential, even
-        // with series contacts. A path of individually resolved links can
-        // still leave a stiff cluster nearly floating on a refined mesh.
-        // Check the actual superposition before using it to recover fields.
-        // Allow roughly half the working precision for accumulated error
-        // in the unit solves. This is an absolute tolerance in volts.
-        let tolerance = f64::EPSILON.sqrt();
-        for (node, &sum) in drives.voltage_sum.iter().enumerate() {
-            if let Some(d) = self.dof_of_node[node]
-                && required(d)
-                && (!sum.is_finite() || (sum - 1.0).abs() > tolerance)
-            {
-                return Err(ElectrostaticError::NotConverged(format!(
-                    "unresolved {observable}: unit terminal potentials at coupled DOF {d} \
-                     sum to {sum:.9e} V instead of 1 V"
-                )));
-            }
-        }
         Ok(())
     }
 
@@ -1178,8 +1080,8 @@ impl<M> ConductionSystem<M> {
     ///
     /// # Errors
     ///
-    /// As for [`Self::conductance_sensitivity`]. The anchoring and voltage
-    /// superposition checks also cover branches outside the design regions,
+    /// As for [`Self::conductance_sensitivity`]. The anchoring check also
+    /// covers branches outside the design regions,
     /// since the resistance derivative uses the total conductance.
     pub fn conductance_sensitivity_for_resistance(
         &self,
@@ -1217,8 +1119,8 @@ impl<M> ConductionSystem<M> {
                 }
             }
         }
-        let drives = self.unit_solutions(mesh)?;
-        self.check_sensitivity_fields(mesh, regions, check_full_matrix, &drives)?;
+        let drives = self.unit_solutions(mesh, &self.first_drive())?;
+        self.check_sensitivity_fields(mesh, regions, check_full_matrix)?;
         let dg_dsigma = self.region_integrals(&drives.fields, regions, n_regions)?;
         let (matrix, first) = self.matrix_and_first(drives);
         Ok(ConductanceSensitivity {
@@ -1228,7 +1130,17 @@ impl<M> ConductionSystem<M> {
         })
     }
 
-    fn unit_solutions(&self, mesh: &M) -> Result<UnitSolutions, ElectrostaticError> {
+    fn first_drive(&self) -> Vec<f64> {
+        let mut v = vec![0.0; self.n_terminals()];
+        v[0] = 1.0;
+        v
+    }
+
+    fn unit_solutions(
+        &self,
+        mesh: &M,
+        voltages: &[f64],
+    ) -> Result<UnitSolutions, ElectrostaticError> {
         if (self.dimensions)(mesh) != (self.n_nodes, self.volumes.len()) {
             return Err(shape("mesh differs from the assembled system".into()));
         }
@@ -1236,12 +1148,10 @@ impl<M> ConductionSystem<M> {
         let mut fields: Vec<Vec<[f64; 3]>> = Vec::with_capacity(n);
         let mut contact_drops: Vec<Vec<f64>> = Vec::with_capacity(n);
         let mut max_residual = 0.0_f64;
-        let mut first_phi = Vec::new();
-        let mut first_residual = 0.0;
+        let mut operating_phi = vec![Dd::default(); self.n_nodes];
         let mut largest = vec![(0, Dd::default()); self.n_nodes];
         let mut others = vec![Dd::default(); self.n_nodes];
-        let mut resolved = vec![true; self.n_blocks];
-        for i in 0..n {
+        for (i, &voltage) in voltages.iter().enumerate() {
             let mut v = vec![0.0; n];
             v[i] = 1.0;
             let unit = self.unit_potential(mesh, i)?;
@@ -1255,6 +1165,7 @@ impl<M> ConductionSystem<M> {
             }
             for (node, (&hi, &lo)) in phi.iter().zip(&unit.lo).enumerate() {
                 let value = Dd { hi, lo };
+                operating_phi[node] = operating_phi[node] + value * Dd::from(voltage);
                 if hi > largest[node].1.hi {
                     others[node] = others[node] + largest[node].1;
                     largest[node] = (i, value);
@@ -1262,16 +1173,25 @@ impl<M> ConductionSystem<M> {
                     others[node] = others[node] + value;
                 }
             }
-            for (ok, good) in resolved.iter_mut().zip(unit.resolved) {
-                *ok &= good;
-            }
             contact_drops.push(drops);
-            if i == 0 {
-                first_phi = phi;
-                first_residual = rel;
-            }
             fields.push(field);
         }
+        // A nearly floating cluster can drift even with a small residual.
+        // Check the unit-drive identity on every coupled node before using
+        // it to recover fields for the forward problem.
+        let tolerance = f64::EPSILON.sqrt();
+        for (node, (&(_, potential), &other)) in largest.iter().zip(&others).enumerate() {
+            let sum = (potential + other).hi;
+            if let Some(d) = self.dof_of_node[node]
+                && (!sum.is_finite() || (sum - 1.0).abs() > tolerance)
+            {
+                return Err(ElectrostaticError::NotConverged(format!(
+                    "unresolved conduction: unit terminal potentials at coupled DOF {d} \
+                     sum to {sum:.9e} V instead of 1 V"
+                )));
+            }
+        }
+
         // Unit potentials sum to one. Near a driven pin, recover the field
         // from the other potentials near ground. Sum potentials *before*
         // differentiating: adding rounded opposing fields from two grounded
@@ -1298,34 +1218,43 @@ impl<M> ConductionSystem<M> {
                 contact_drops[k][k] = others[node].hi;
             }
         }
-        let voltage_sum = largest
-            .iter()
-            .zip(others)
-            .map(|(&(_, p), q)| (p + q).hi)
-            .collect();
         Ok(UnitSolutions {
             fields,
             drops: contact_drops,
-            first_phi,
-            first_residual,
+            operating_phi: operating_phi.into_iter().map(|x| x.hi).collect(),
             max_residual,
-            voltage_sum,
-            resolved_blocks: resolved,
         })
     }
 
     fn matrix_and_first(&self, drives: UnitSolutions) -> (ConductanceMatrix, ConductionSolution) {
         let matrix = self.matrix_from_fields(&drives);
-        let mut v = vec![0.0; self.n_terminals()];
-        v[0] = 1.0;
-        let first = self.solution_from_potential(
-            &drives.fields[0],
-            &v,
-            &drives.drops[0],
-            drives.first_phi,
-            drives.first_residual,
-        );
+        let first = self.operating_point(drives, &self.first_drive());
         (matrix, first)
+    }
+
+    fn operating_point(&self, drives: UnitSolutions, v: &[f64]) -> ConductionSolution {
+        // A common terminal voltage produces no field or contact drop.
+        // Subtract it before superposition to avoid cancellation for nearly
+        // equal voltages. Use the smallest magnitude to preserve unit drives.
+        let reference = v
+            .iter()
+            .copied()
+            .min_by(|a, b| a.abs().total_cmp(&b.abs()))
+            .unwrap();
+        let mut field = vec![[0.0; 3]; self.volumes.len()];
+        let mut drops = vec![0.0; self.n_terminals()];
+        for ((unit_field, unit_drops), &voltage) in drives.fields.iter().zip(&drives.drops).zip(v) {
+            let weight = voltage - reference;
+            for (e, unit) in field.iter_mut().zip(unit_field) {
+                for (component, unit_component) in e.iter_mut().zip(unit) {
+                    *component += weight * unit_component;
+                }
+            }
+            for (drop, unit) in drops.iter_mut().zip(unit_drops) {
+                *drop += weight * unit;
+            }
+        }
+        self.solution_from_potential(&field, v, &drops, drives.operating_phi, drives.max_residual)
     }
 
     fn matrix_from_fields(&self, drives: &UnitSolutions) -> ConductanceMatrix {
@@ -1418,7 +1347,6 @@ struct UnitPotential {
     hi: Vec<f64>,
     lo: Vec<f64>,
     residual: f64,
-    resolved: Vec<bool>,
 }
 
 fn stable_norm(values: &[f64]) -> f64 {
@@ -1518,6 +1446,40 @@ mod tests {
     use super::*;
     use crate::testing::mesh::box_mesh;
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn forward_solver_respects_zero_refinement_budget() {
+        let mesh = box_mesh([8, 3, 3], [5.0, 1.0, 1.0]);
+        let terminals = [0.0, 5.0].map(|x| ConductionTerminal {
+            name: x.to_string(),
+            nodes: mesh
+                .nodes
+                .iter()
+                .enumerate()
+                .filter_map(|(n, p)| (p[0] == x).then_some(n as u32))
+                .collect(),
+            r_ext: None,
+        });
+        let options = ConductionOptions {
+            max_refine: 0,
+            ..ConductionOptions::default()
+        };
+        let system =
+            assemble_conduction(&mesh, &vec![1.0; mesh.n_tets()], &terminals, options).unwrap();
+        let result = system.conductance_matrix_with_first_solution(&mesh);
+        let count = system.back_solves.load(Ordering::Relaxed);
+        match result {
+            Ok((matrix, _)) => {
+                assert_eq!(count, terminals.len());
+                assert!((matrix.g[0][0] - 0.2).abs() < 1e-13);
+            }
+            Err(ElectrostaticError::NotConverged(message)) => {
+                assert!(count > 0 && count <= terminals.len());
+                assert!(message.contains("correction budget (0)"), "{message}");
+            }
+            Err(error) => panic!("{error}"),
+        }
+    }
 
     #[test]
     fn conductivity_contraction_adds_no_lu_back_solves() {

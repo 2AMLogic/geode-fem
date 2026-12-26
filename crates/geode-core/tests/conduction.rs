@@ -546,9 +546,7 @@ fn interior_layer_sensitivity_requires_resolved_voltage_differences() {
                     let error = result.unwrap_err();
                     assert!(
                         matches!(error, ElectrostaticError::NotConverged(_))
-                            && error
-                                .to_string()
-                                .contains("unresolved conductivity sensitivity"),
+                            && error.to_string().contains("unresolved conduct"),
                         "{error}"
                     );
                 } else {
@@ -567,6 +565,67 @@ fn interior_layer_sensitivity_requires_resolved_voltage_differences() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn layered_bar_single_solve_matches_matrix_operating_point() {
+    let mut mesh = geode_core::testing::mesh::box_mesh([48, 1, 1], [6.0, 1.0, 1.0]);
+    for point in &mut mesh.nodes {
+        *point = point.map(|x| x * 0.001);
+    }
+    let sigma: Vec<_> = (0..mesh.n_tets())
+        .map(|t| match (centroid(&mesh, t)[0] / 0.001) as usize {
+            1 | 3 => 1e-6,
+            _ => 1e7,
+        })
+        .collect();
+    let terminals = ends(&mesh, 0.006);
+    let system =
+        assemble_conduction(&mesh, &sigma, &terminals, ConductionOptions::default()).unwrap();
+    let (_, first) = system
+        .conductance_matrix_with_first_solution(&mesh)
+        .unwrap();
+    let g_expected = 0.001 / (2.0 / 1e-6 + 4.0 / 1e7);
+    for (voltages, drive) in [([1.0, 0.0], 1.0), ([4.0, 2.0], 2.0), ([4.0, 4.0], 0.0)] {
+        let result = system.solve(&mesh, &voltages).unwrap();
+        for (current, unit_current) in result.terminal_current.iter().zip(&first.terminal_current) {
+            assert!((current - drive * unit_current).abs() < EPS * g_expected);
+        }
+        assert!((result.terminal_current[0] - drive * g_expected).abs() < EPS * g_expected);
+        assert!((result.power_volume - drive * drive * g_expected).abs() < EPS * g_expected);
+    }
+}
+
+#[test]
+fn unresolved_branch_rejects_matrix_even_with_an_independent_design_region() {
+    let mesh = geode_core::testing::mesh::box_mesh([192, 1, 1], [6.0, 1.0, 1.0]);
+    let terminals =
+        [0.0, 5.0, 6.0].map(|x| term(&x.to_string(), nodes_where(&mesh, |p| p[0] == x), None));
+    let sigma: Vec<_> = (0..mesh.n_tets())
+        .map(|t| match centroid(&mesh, t)[0] as usize {
+            1 | 3 => 1e-6,
+            5 => 1.0,
+            _ => 1e7,
+        })
+        .collect();
+    let regions: Vec<_> = sigma.iter().map(|&s| (s == 1.0).then_some(0)).collect();
+    let system =
+        assemble_conduction(&mesh, &sigma, &terminals, ConductionOptions::default()).unwrap();
+    for error in [
+        system.conductance_matrix(&mesh).unwrap_err(),
+        system
+            .conductance_matrix_with_first_solution(&mesh)
+            .unwrap_err(),
+        system
+            .conductance_sensitivity(&mesh, &regions, 1)
+            .unwrap_err(),
+        system.solve(&mesh, &[1.0, 0.0, 0.0]).unwrap_err(),
+    ] {
+        assert!(
+            matches!(error, ElectrostaticError::NotConverged(_)),
+            "{error}"
+        );
     }
 }
 
@@ -622,20 +681,32 @@ fn resistive_design_layer_depends_on_neighboring_conductor_field() {
                     assert!(rel(dr, transfer * resistance * resistance) < 1e-7);
                 }
                 Err(ElectrostaticError::NotConverged(msg)) if weak <= 1e-13 => {
-                    assert!(msg.contains("unresolved conductivity sensitivity"), "{msg}");
+                    assert!(msg.contains("unresolved conduct"), "{msg}");
                 }
                 Err(error) => panic!("{error}"),
             }
-            // The ideal pins isolate the uniform bar's fields from this error.
-            let independent = sys.conductance_sensitivity(&mesh, &uniform, 1).unwrap();
-            let dg = independent.dg_dsigma[0][0][1];
-            // The uniform bar's axial Laplacian has condition number O(nx²).
-            // Allow for that roundoff on the refined grid.
-            let tolerance = 1e-12_f64.max(f64::EPSILON * (nx * nx) as f64);
-            assert!(
-                rel(dg, -0.2 * thickness) < tolerance,
-                "nx={nx}, weak={weak}, uniform dG01/dσ={dg}"
-            );
+            // The uniform bar's gradient can be resolved independently,
+            // but the result also includes the matrix for both branches.
+            let independent = sys.conductance_sensitivity(&mesh, &uniform, 1);
+            match sys.conductance_matrix(&mesh) {
+                Ok(plain) => {
+                    let independent = independent.unwrap();
+                    assert_eq!(independent.matrix.g, plain.g);
+                    let dg = independent.dg_dsigma[0][0][1];
+                    let tolerance = 1e-12_f64.max(f64::EPSILON * (nx * nx) as f64);
+                    assert!(
+                        rel(dg, -0.2 * thickness) < tolerance,
+                        "nx={nx}, weak={weak}, uniform dG01/dσ={dg}"
+                    );
+                }
+                Err(ElectrostaticError::NotConverged(_)) if weak <= 1e-13 => {
+                    assert!(matches!(
+                        independent,
+                        Err(ElectrostaticError::NotConverged(_))
+                    ));
+                }
+                Err(error) => panic!("{error}"),
+            }
         }
     }
 }

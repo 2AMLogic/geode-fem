@@ -98,12 +98,15 @@ pub const FD_SCALE_FLOOR: f64 = 1e-2;
 /// component (e.g. a mutual inductance w.r.t. a region only one path's
 /// field fills) from being judged against central-difference round-off.
 pub fn rel_error(a: f64, b: f64, floor: f64) -> f64 {
-    if !a.is_finite() || !b.is_finite() {
+    if !a.is_finite() || !b.is_finite() || !floor.is_finite() {
         return f64::NAN;
     }
     let scale = a.abs().max(b.abs()).max(floor);
     if scale == 0.0 {
         0.0
+    } else if a.is_sign_negative() != b.is_sign_negative() {
+        // Scale first when subtraction could overflow.
+        a.abs() / scale + b.abs() / scale
     } else {
         (a - b).abs() / scale
     }
@@ -238,7 +241,15 @@ fn finish(
                 for c in 0..n_comp {
                     let fd = (plus[c] - minus[c]) / width;
                     let e = &mut entries[k * n_comp + c];
-                    let floor = FD_SCALE_FLOOR * (e.value / prm.value).abs();
+                    // Scale first to avoid overflow in resistance / sigma.
+                    // A tiny numerator can divide first to avoid underflow.
+                    let value = e.value.abs();
+                    let parameter = prm.value.abs();
+                    let floor = if value >= f64::MIN_POSITIVE / FD_SCALE_FLOOR {
+                        FD_SCALE_FLOOR * value / parameter
+                    } else {
+                        FD_SCALE_FLOOR * (value / parameter)
+                    };
                     let rel = rel_error(e.gradient, fd, floor);
                     // A NaN disagreement ranks as the worst possible.
                     let key = if rel.is_nan() { f64::INFINITY } else { rel };
@@ -964,6 +975,8 @@ mod tests {
         assert!(rel_error(1.0, f64::NAN, 0.0).is_nan());
         assert!(rel_error(0.0, f64::NAN, 0.0).is_nan());
         assert!(rel_error(0.0, f64::INFINITY, 0.0).is_nan());
+        assert!(rel_error(1.0, 2.0, f64::INFINITY).is_nan());
+        assert_eq!(rel_error(f64::MAX, -f64::MAX, 0.0), 2.0);
         // The floor only matters for components far below it.
         assert!((rel_error(1.0, 0.9, 1e-3) - 0.1).abs() < 1e-15);
         assert!((rel_error(1e-8, 2e-8, 1.0) - 1e-8).abs() < 1e-20);
