@@ -397,8 +397,10 @@ pub fn nnz_from_tet_dofs(space: &geode_core::assembly::hcurl_space::HcurlSpace) 
         .sum()
 }
 
-/// Interior DOF count above which direct LU runs out of memory (the
-/// memory-abundance experiment OOMs at about 1M DOF).
+/// Interior DOF count at or above which order 2 is reported as not fitting
+/// direct LU (the memory-abundance experiment OOMs at about 1M DOF). It is a
+/// count only, not a memory check: smaller systems can run out of memory on a
+/// given machine (issue #2069).
 pub const DIRECT_LU_DOF_LIMIT: usize = 1_000_000;
 
 /// The order-2 vs order-1 comparison on the same mesh (issue #1265).
@@ -418,8 +420,9 @@ fn order_comparison(
     let dof_ratio = n_interior_p2 as f64 / n_interior_p1 as f64;
     let verdict = if fits {
         format!(
-            "order 2 fits direct LU: {n_interior_p2} DOFs ({dof_ratio:.1}x order 1), \
-             ~{:.1} GB ({:.1}x order 1)",
+            "order 2 is under the direct-LU DOF limit: {n_interior_p2} DOFs (limit about \
+             {dof_limit}, {dof_ratio:.1}x order 1), estimated ~{:.1} GB ({:.1}x order 1). \
+             Memory was not checked: this does not mean the solve fits this machine",
             est.peak_memory_gb,
             est.peak_memory_gb / est_p1.peak_memory_gb
         )
@@ -427,7 +430,8 @@ fn order_comparison(
         format!(
             "order 2 on this mesh will NOT fit direct LU: {n_interior_p2} DOFs (limit about \
              {dof_limit}), ~{:.1} GB; order 1 needs {n_interior_p1} DOFs, ~{:.1} GB \
-             (coarsen the mesh or use element_order = 1)",
+             (coarsen the mesh or use element_order = 1). This is a DOF-count limit; \
+             memory was not checked",
             est.peak_memory_gb, est_p1.peak_memory_gb
         )
     };
@@ -985,7 +989,19 @@ mod tests {
 
         let fits = resource_estimate(&p).order_comparison.unwrap();
         assert!(fits.fits_direct_lu, "{}", fits.verdict);
-        assert!(fits.verdict.starts_with("order 2 fits direct LU"));
+        // Issue #2069: under the limit is not "fits this machine", whatever
+        // memory is predicted, since none is compared.
+        assert!(
+            fits.verdict
+                .starts_with("order 2 is under the direct-LU DOF limit"),
+            "{}",
+            fits.verdict
+        );
+        assert!(
+            fits.verdict.contains("Memory was not checked"),
+            "{}",
+            fits.verdict
+        );
 
         let limit = 10;
         let c = resource_estimate_with_dof_limit(&p, limit)

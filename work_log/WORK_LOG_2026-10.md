@@ -2,6 +2,17 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-25
+
+- **PR #1268**: Papers: corresponding author (antenna v13, transmon v24, motor v23)
+- **Issue #659** (closed): ops(paper): publish conformal-antenna-diffopt on Zenodo — v5 revision, human read-through, then Publish (draft deposit 21480892)
+- **Issue #593** (closed): ops(paper): publish transmon-benchmark on Zenodo — fix #763 claim, resolve TODO(operator) markers, coauthor sign-off, then Publish
+
+### 2026-10-24
+
+- **PR #1250**: fix(security): replace legacy ZIP backends and update Tokio
+- **Issue #1249** (closed): fix(security): integrate ZIP compatibility fixes and Tokio update
+
 ### 2026-10-23
 
 - **PR #1248**: fix: update Ratatui core to remove vulnerable LRU

@@ -1010,6 +1010,89 @@ pub struct SelfHeatingSpec {
     /// Picard loop overrides (default: the core defaults).
     #[serde(default)]
     pub picard: PicardSpec,
+    /// Electromigration lines to evaluate on the converged solution
+    /// (issue #2055; optional). See [`ElectromigrationLineSpec`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub electromigration: Vec<ElectromigrationLineSpec>,
+}
+
+/// One interconnect line of `self_heating.electromigration` (issue #2055),
+/// evaluated with [`geode_core::postproc::electromigration`].
+///
+/// `j` is the volume average of `|J|` over the region and `T` the volume
+/// average of the temperature, both from the converged solution; `ρ` is the
+/// region's own `σ(T)` law at that temperature. At least one of `black`,
+/// `blech` and `korhonen` must be given. **No material constant is
+/// defaulted.** All values are SI.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ElectromigrationLineSpec {
+    /// A volume region listed in `self_heating.regions` with
+    /// `sigma_ref_s_m > 0`. Each region may be named once.
+    pub physical_group: String,
+    /// Line length `L` in m (finite, `> 0`). Required by `blech` and
+    /// `korhonen`, rejected otherwise. It is not derived from the mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length_m: Option<f64>,
+    /// Atomic volume `Ω` in m³ (finite, `> 0`). Required by `blech` and
+    /// `korhonen`, rejected otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub atomic_volume_m3: Option<f64>,
+    /// Effective charge number `Z*` (finite; non-zero for `blech`).
+    /// Required by `blech` and `korhonen`, rejected otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub z_star: Option<f64>,
+    /// Black's-equation lifetime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub black: Option<BlackSpec>,
+    /// Blech short-length immortality test.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blech: Option<BlechSpec>,
+    /// Korhonen stress evolution under the DC current.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub korhonen: Option<KorhonenSpec>,
+}
+
+/// Constants of Black's equation `MTTF = A |j|⁻ⁿ exp(Eₐ / k_B T)`.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlackSpec {
+    /// Prefactor `A` in s·(A/m²)ⁿ (finite, `> 0`).
+    pub a: f64,
+    /// Current-density exponent `n` (finite, `> 0`).
+    pub n: f64,
+    /// Activation energy `Eₐ` in eV (finite, `>= 0`).
+    pub ea_ev: f64,
+}
+
+/// Constants of the Blech test `j L < (jL)_crit = 2 Ω σ_crit / (|Z*| e ρ)`
+/// (`L`, `Ω`, `Z*` are on the line).
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlechSpec {
+    /// Critical stress `σ_crit` in Pa (finite, `> 0`). This is the critical
+    /// **peak tensile stress** at the depleted end, relative to the
+    /// stress-free initial state, **not** the stress difference along the
+    /// line. If your source gives the difference, pass half of it.
+    pub critical_stress_pa: f64,
+}
+
+/// Constants of the Korhonen 1-D stress-evolution solve on a line with
+/// blocked ends (`L`, `Ω`, `Z*` are on the line). The stress starts at zero.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KorhonenSpec {
+    /// Atomic diffusivity `D` in m²/s **at the operating temperature**
+    /// (finite, `> 0`); no temperature law is applied to it.
+    pub diffusivity_m2_s: f64,
+    /// Effective bulk modulus `B` in Pa (finite, `> 0`).
+    pub bulk_modulus_pa: f64,
+    /// End time in s (finite, `>= 0`).
+    pub t_end_s: f64,
+    /// Finite-volume cells along the line (`>= 2`).
+    pub n_cells: usize,
+    /// Backward-Euler time steps (`>= 1`).
+    pub n_steps: usize,
 }
 
 /// A terminal drive waveform `V(t)` (volts, `t` in seconds), a pure

@@ -4,7 +4,7 @@ Backlog snapshot generated from the current GitHub label state by the Loom Guide
 Everything between the markers below is regenerated; do not edit it by hand.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-25T00:31:01Z (snapshot; compare against live labels)_
+_Generated: 2026-12-25T15:16:32Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -28,7 +28,9 @@ _None._
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#2051**: Consolidate the sphere-Mie reference test bodies copied across four backends into tests/common (~600 LOC)
+- **#2054**: geode thermal / self-heating: report thermo-elastic stress from an optional stress section
+- **#2056**: geode conduction: gradient of the conductance matrix with respect to region conductivity
+- **#2057**: [#841 P4] Opt-in reduced-order S-parameter gradient with adjoint snapshots and an error indicator (library)
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -42,12 +44,16 @@ Issues currently being built (`loom:building`).
 
 - **#1299**: mshio: error Display dumps unbounded hex of remaining input
 - **#2006**: Design A driver: MMA loop at p=2 from a recorded design, with a per-iteration checkpoint
+- **#2059**: Remove four uncalled geode-core methods (HcurlSpace DOF counts, error_bracket, TransientScheme::newmark)
+- **#2069**: geode check: fits_direct_lu is true for a p=2 solve that runs out of memory above 51 GB
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#1313**: fix: cap hex dump in mshio parse error Display *(held)*
+- **#2063**: refactor(core): remove four uncalled geode-core methods
+- **#2071**: fix(geode-cli): say fits_direct_lu is a DOF limit and memory is not checked
 
 ## Approved (Awaiting Merge)
 
@@ -67,17 +73,21 @@ Issues carrying `loom:curated`.
 - **#1428**: Meep R2.5/R5 Spot runs on the optimized E4 geometry with harness v3 (split from #1427) *(curated)* *(held)*
 - **#1581**: [#1537 P4c-4] Design A: p=2 re-centre and Palace Floquet cross-check *(curated)*
 - **#2006**: Design A driver: MMA loop at p=2 from a recorded design, with a per-iteration checkpoint *(curated)*
+- **#2054**: geode thermal / self-heating: report thermo-elastic stress from an optional stress section *(curated)*
+- **#2056**: geode conduction: gradient of the conductance matrix with respect to region conductivity *(curated)*
+- **#2057**: [#841 P4] Opt-in reduced-order S-parameter gradient with adjoint snapshots and an error indicator (library) *(curated)*
+- **#2069**: geode check: fits_direct_lu is true for a p=2 solve that runs out of memory above 51 GB *(curated)*
 
 ## Proposed (Architect / Hermit)
 
-_None._
+- **#2072**: Share check_quality and run_gmsh across the reference/gmsh fixture generators *(hermit)*
 
 ## Epics
 
 - **#546**: Epic: distributed EM solve over NVLink GPU clusters — domain decomposition + distributed sparse Krylov (tensor-compilation scale thesis, Leg 3)
 - **#836**: Epic: higher-order accuracy — p=2 Nédélec through driven/eigen/ports/CLI (v0.9.0)
 - **#841**: Epic: differentiable EDA — sensitivities through ports/materials/hybrid modes + geode optimize (v0.9.0)
-- **#1251**: Epic: open-PDK IC flow — differentiable mm-wave passives on IHP SG13G2, calibrate + corners, taped out and measured
+- **#1251**: Epic: open-PDK IC flow — differentiable mm-wave passives on IHP SG13G2, calibrate + corners, taped out and measured *(held)*
 - **#1252**: Epic: wide-scan phased-array element by Floquet shape adjoint, measured in a waveguide simulator
 
 ## Backlog Balance
@@ -87,12 +97,12 @@ _None._
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
 | Important | 2 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 2 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 3 |
+| In Progress (`loom:building`) | 4 |
 | Held, no other bucket | 8 |
-| PRs awaiting review | 1 |
+| PRs awaiting review | 3 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 8 |
-| Architect / Hermit proposals | 0 |
+| Curated | 12 |
+| Architect / Hermit proposals | 1 |
 | Active epics | 5 |
 <!-- guide:plan-body:end -->

@@ -1,12 +1,15 @@
-"""Shared helpers for the reference fixture generators.
+"""Shared helpers for the reference pipelines.
 
-Imported by the ``gen_*`` scripts under ``reference/{numpy,jax,tf_java}`` as
-``reference.fixture_utils`` (``reference/`` is a PEP 420 namespace package;
-each script puts the repo root on ``sys.path`` first).
+Imported as ``reference.fixture_utils`` (``reference/`` is a PEP 420
+namespace package; each script puts the repo root on ``sys.path`` first) by
+the ``gen_*`` fixture generators under ``reference/{numpy,jax,tf_java}``, the
+NumPy reference eigensolvers, and
+``reference/driver/eigensolve_from_sidecar.py``.
 """
 
 from __future__ import annotations
 
+import inspect
 import subprocess
 from pathlib import Path
 
@@ -31,3 +34,24 @@ def interleave_c128(z: np.ndarray) -> list[float]:
     ``reference/SCHEMA.md`` "Complex encoding (c128)"."""
     z = np.ascontiguousarray(z, dtype=np.complex128).reshape(-1)
     return z.view(np.float64).tolist()
+
+
+def _deterministic_arpack_kwargs(n, solver, complex_pencil=False):
+    """Deterministic ARPACK kwargs (issue #191).
+
+    Fixed-seed normalized start vector ``v0`` so near-degenerate
+    clusters converge reproducibly run-to-run; on scipy >= 1.17 also a
+    fixed-seed ``rng``, because the rewritten ARPACK wrapper draws its
+    internal *restart* vectors from OS entropy even when ``v0`` is
+    pinned (older Fortran-ARPACK scipy is deterministic given ``v0``).
+    """
+    rng = np.random.default_rng(0)
+    if complex_pencil:
+        v0 = rng.standard_normal(n) + 1j * rng.standard_normal(n)
+    else:
+        v0 = rng.standard_normal(n)
+    v0 = v0 / np.linalg.norm(v0)
+    kwargs = {"v0": v0}
+    if "rng" in inspect.signature(solver).parameters:
+        kwargs["rng"] = np.random.default_rng(0)
+    return kwargs

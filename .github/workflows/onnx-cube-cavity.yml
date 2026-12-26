@@ -61,6 +61,7 @@ on:
       - 'reference/fixtures/sphere_pec/baseline.json'
       - 'reference/fixtures/sphere_pec/onnx_sidecar.json'
       - 'reference/fixtures/sphere_pec/sphere.msh'
+      - 'reference/fixture_utils.py'
       - '.github/workflows/onnx-cube-cavity.yml'
   pull_request:
     branches: [main]
@@ -82,6 +83,7 @@ on:
       - 'reference/fixtures/sphere_pec/baseline.json'
       - 'reference/fixtures/sphere_pec/onnx_sidecar.json'
       - 'reference/fixtures/sphere_pec/sphere.msh'
+      - 'reference/fixture_utils.py'
       - '.github/workflows/onnx-cube-cavity.yml'
   workflow_dispatch:
     inputs:

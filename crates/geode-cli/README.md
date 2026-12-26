@@ -1394,13 +1394,63 @@ iteration ends before a heat solve completes (e.g. runaway on iteration 1),
 `terminal_current_a` are `null`. Otherwise they describe the last completed
 iteration (`terminal_current_a` in A, in terminal order).
 
+#### Electromigration lines (issue #2055)
+
+`self_heating.electromigration` is an optional list of lines, additive in
+schema v1. Each names one conducting volume region and gives the constants of
+the models it wants. **No material constant is defaulted.**
+
+```json
+"electromigration": [{
+  "physical_group": "bar",
+  "length_m": 5.0e-5,
+  "atomic_volume_m3": 1.18e-29,
+  "z_star": 4.0,
+  "black":    {"a": 1.0e10, "n": 2.0, "ea_ev": 0.9},
+  "blech":    {"critical_stress_pa": 4.0e8},
+  "korhonen": {"diffusivity_m2_s": 1.0e-16, "bulk_modulus_pa": 1.0e11,
+               "t_end_s": 1.0e6, "n_cells": 50, "n_steps": 400}
+}]
+```
+
+The numbers above only show the format; they are not material data.
+
+| Input | Unit | Notes |
+|---|---|---|
+| `physical_group` | — | a listed region with `sigma_ref_s_m > 0`; each at most once |
+| `length_m`, `atomic_volume_m3`, `z_star` | m, m³, — | required by `blech` and `korhonen`, rejected without them; `z_star ≠ 0` for `blech`. The length is not derived from the mesh |
+| `black.a`, `.n`, `.ea_ev` | s·(A/m²)ⁿ, —, eV | `a > 0`, `n > 0`, `ea_ev ≥ 0` |
+| `blech.critical_stress_pa` | Pa | the critical **peak tensile stress** at the depleted end, **not** the difference along the line (pass half of a difference) |
+| `korhonen.diffusivity_m2_s` | m²/s | `D` **at the operating temperature**; no temperature law is applied |
+| `korhonen.bulk_modulus_pa`, `.t_end_s` | Pa, s | |
+| `korhonen.n_cells`, `.n_steps` | — | `≥ 2`, `≥ 1` |
+
+Every model uses the volume averages of `|J|` and `T` over the region, from
+the converged solution; `ρ` is the region's `σ(T)` law at that average
+temperature. The report's `electromigration` object is
+`{"status": "evaluated", "mesh_note", "lines": [...]}`, where each line
+echoes its `inputs` and gives `current_density_avg_a_m2`,
+`current_density_max_a_m2`, `temperature_avg_k`, `temperature_max_k`,
+`resistivity_ohm_m` and, for each requested model only:
+
+- `black`: `{"state": "finite", "mttf_s": …}` or `{"state": "unlimited",
+  "reason": "zero_current_density" | "overflow"}`;
+- `blech`: `jl_a_per_m`, `critical_jl_a_per_m`, `immortal`;
+- `korhonen`: `kappa_m2_s`, `peak_tensile_stress_pa`, `time_constant_s`.
+
+**The largest `|J|` is not a converged number:** at a re-entrant corner it
+grows as the mesh is refined. When `termination` is not `converged` the
+object is `{"status": "not_evaluated", "reason": "not_converged" |
+"runaway"}`. A spec without the section has no `electromigration` key.
+
 Input errors (invalid spec, unresolved group, unlisted region, a singular or
 unconverged linear solve) exit non-zero with the usual `kind = "error"`
 report.
 
 Golden test: `tests/thermal_golden.rs` (uniformly heated bar against
 `T0 + q x(L−x)/(2k)` and the energy balance; converged, iteration-limit and
-runaway self-heating).
+runaway self-heating). `tests/electromigration_golden.rs` checks the
+electromigration lines against the closed forms on a uniform-current bar.
 
 ## Static inductance (`geode inductance`, issue #714)
 
@@ -3054,8 +3104,12 @@ The report's `mesh` block records `element_order` and `n_dofs` (global DOFs
 before PEC elimination); `n_interior` is the order-2 system size. At order 2
 `geode check` adds `resources.order_comparison`: exact order-2 `n_dofs` and
 `nnz` (from the DOF tables, no assembly), the DOF / nnz / memory ratios
-against order 1 on the same mesh, and `fits_direct_lu` with a plain verdict
-(direct LU runs out of memory near 1M DOF). Memory reuses the order-1
+against order 1 on the same mesh, and `fits_direct_lu` with a plain verdict.
+`fits_direct_lu` is a DOF-count test only (`n_interior_p2` under
+`direct_lu_dof_limit`, about 1M). It does not compare `peak_memory_gb` with the
+machine's memory, so `true` does not mean the solve will run:
+`examples/driven/microstrip_line.json` at order 2 (318 616 DOF, under the
+limit) ran out of memory under a 48 GiB cap (#2069). Memory reuses the order-1
 anchor linear in `nnz`; there is **no order-2 anchor measurement yet**, so
 `peak_memory_confidence` stays `"order_of_magnitude"`.
 

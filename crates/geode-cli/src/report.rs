@@ -36,6 +36,8 @@
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use crate::spec::ElectromigrationLineSpec;
+
 /// Report schema version. Bumped on any breaking change to the report
 /// layout; additive fields do not bump it.
 pub const REPORT_SCHEMA_VERSION: u32 = 1;
@@ -1643,14 +1645,18 @@ pub struct OrderComparison {
     pub peak_memory_gb_p1: f64,
     /// `peak_memory_gb / peak_memory_gb_p1`.
     pub memory_ratio: f64,
-    /// Interior DOF count above which direct LU runs out of memory
-    /// (memory-abundance experiment, about 1M DOF).
+    /// Interior DOF count at or above which `fits_direct_lu` is `false`
+    /// (about 1M, from the memory-abundance experiment). A count only:
+    /// smaller systems can run out of memory on a given machine.
     pub direct_lu_dof_limit: usize,
-    /// `false` when the order-2 system is at or above the direct-LU limit
-    /// (or the iterative solver is selected, which has no order-2 path).
+    /// `false` when the order-2 system is at or above
+    /// `direct_lu_dof_limit` (or the iterative solver is selected, which has
+    /// no order-2 path). `true` is **not** a statement that the solve fits
+    /// in memory: neither `peak_memory_gb` nor the machine's memory is
+    /// looked at.
     pub fits_direct_lu: bool,
-    /// Plain-language verdict, including the order-1 numbers when order 2
-    /// will not fit.
+    /// Plain-language verdict against the DOF limit (memory is not
+    /// checked), including the order-1 numbers when order 2 is over it.
     pub verdict: String,
     /// `"p1_anchor_linear_in_nnz"`: no order-2 anchor measurement exists.
     pub memory_model: &'static str,
@@ -3016,6 +3022,99 @@ pub struct SelfHeatingReport {
     /// Current (A) entering the network at each terminal in the last
     /// conduction solve; `null` without a thermal solution.
     pub terminal_current_a: Option<Vec<f64>>,
+    /// Electromigration results (issue #2055); absent when the spec has no
+    /// `self_heating.electromigration` lines.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub electromigration: Option<ElectromigrationSummary>,
     /// Solver statistics.
     pub solver: HeatSolverStats,
+}
+
+/// Electromigration block of a [`SelfHeatingReport`] (issue #2055).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ElectromigrationSummary {
+    /// The run converged and every requested line was evaluated.
+    Evaluated {
+        /// How to read the largest `|J|` of each line.
+        mesh_note: &'static str,
+        /// One entry per spec line, in spec order.
+        lines: Vec<ElectromigrationLine>,
+    },
+    /// No lifetime, margin or stress: the solution is not usable.
+    NotEvaluated {
+        /// The report's `termination`: `"not_converged"` or `"runaway"`.
+        reason: &'static str,
+    },
+}
+
+/// Results of one electromigration line. A model that was not requested is
+/// absent.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ElectromigrationLine {
+    /// The spec line: region name and every constant used.
+    pub inputs: ElectromigrationLineSpec,
+    /// Volume average of `|J|` over the region (A/m²); the value every
+    /// model below uses.
+    pub current_density_avg_a_m2: f64,
+    /// Largest per-tet `|J|` in the region (A/m²). Mesh-dependent at
+    /// corners, see `mesh_note`.
+    pub current_density_max_a_m2: f64,
+    /// Volume average of the temperature (K); the value every model below
+    /// uses.
+    pub temperature_avg_k: f64,
+    /// Largest nodal temperature in the region (K).
+    pub temperature_max_k: f64,
+    /// Resistivity `ρ` of the region's `σ(T)` law at `temperature_avg_k`
+    /// (Ω·m).
+    pub resistivity_ohm_m: f64,
+    /// Black's-equation lifetime.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub black: Option<BlackLifetime>,
+    /// Blech short-length test.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blech: Option<BlechResult>,
+    /// Korhonen stress at the end time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub korhonen: Option<KorhonenResult>,
+}
+
+/// Black's-equation median time to failure.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum BlackLifetime {
+    /// A finite lifetime.
+    Finite {
+        /// Median time to failure (s).
+        mttf_s: f64,
+    },
+    /// No finite lifetime (JSON has no infinity).
+    Unlimited {
+        /// `"zero_current_density"` (`|J| = 0`) or `"overflow"` (a non-zero
+        /// `|J|` so small that the formula exceeds the double range).
+        reason: &'static str,
+    },
+}
+
+/// Blech short-length immortality test.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct BlechResult {
+    /// `|J|_avg · L` (A/m).
+    pub jl_a_per_m: f64,
+    /// Critical product `2 Ω σ_crit / (|Z*| e ρ)` (A/m), with `σ_crit` the
+    /// critical **peak tensile stress** (not the difference along the line).
+    pub critical_jl_a_per_m: f64,
+    /// `true` when `jl_a_per_m < critical_jl_a_per_m`.
+    pub immortal: bool,
+}
+
+/// Korhonen stress state of the blocked line.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct KorhonenResult {
+    /// Stress diffusivity `κ = D B Ω / (k_B T)` (m²/s).
+    pub kappa_m2_s: f64,
+    /// Peak tensile end stress at `t_end_s` (Pa).
+    pub peak_tensile_stress_pa: f64,
+    /// Slowest diffusion time constant `L² / (π² κ)` (s).
+    pub time_constant_s: f64,
 }

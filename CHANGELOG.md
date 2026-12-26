@@ -12,6 +12,7 @@ Breaking changes to the `geode-core` public API are recorded as a `**Breaking (`
 ### Changed
 
 - **Breaking (`geode-core` library):** removed four uncalled public methods (#2059): `HcurlSpace::edge_dof_count` and `face_dof_count` (use `edge_dofs(e).len()` / `face_dofs(f).len()`), `ErrorEstimate::error_bracket` (use `relative_error_bracket`, which is relative to `‖E_h‖_E`, or divide `eta` by the `VALIDATED_EFFECTIVITY` bounds for the absolute range) and `TransientScheme::newmark` (use `from_newmark_beta_gamma(0.25, 0.5)`).
+- `geode check` at order 2: the `resources.order_comparison.verdict` text and the field descriptions now say that `fits_direct_lu` is a DOF-count limit and that memory was not checked (#2069). A report could read "order 2 fits direct LU" for a solve that runs out of memory. Field names and values are unchanged; only the wording differs.
 
 ## [0.10.0] - 2026-12-24
 

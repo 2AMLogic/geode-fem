@@ -580,6 +580,16 @@ fn adaptive_prom_rejects_hybrid_ports() {
         &mut |_| {},
     );
     assert!(rom.is_ok(), "geometric specs build: {:?}", rom.err());
+    let design = geode_core::driven::s_sensitivity::MaterialDesign::from_regions(
+        vec![Some(0); g.mesh.n_tets()],
+        vec!["guide".into()],
+    )
+    .unwrap();
+    let param = geode_core::driven::s_sensitivity::SParam::EpsPrime { region: 0 };
+    assert!(matches!(
+        rom.unwrap().prepare_gradient::<B>(&g.mesh, &bcs, &design, param, &device()),
+        Err(RomError::InvalidParameter(m)) if m.contains("wave-port")
+    ));
 }
 
 // ---------------------------------------------------------------------------

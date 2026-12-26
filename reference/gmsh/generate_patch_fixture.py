@@ -46,7 +46,6 @@ from __future__ import annotations
 
 import hashlib
 import math
-import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -54,9 +53,11 @@ from pathlib import Path
 from generate_spiral_fixture import (
     _norm,
     _sub,
+    check_quality,
     parse_msh,
     parse_simple_yaml,
     quality_report,
+    run_gmsh,
     signed_volume,
 )
 
@@ -111,29 +112,6 @@ C_MM_PER_S = 299_792_458.0e3
 # mesh — the same floor the Rust bend test asserts
 # (curved_conformal_bend_is_valid_and_actually_curved).
 MIN_BEND_VOL_RATIO = 0.2
-
-
-def run_gmsh(params: dict, output: Path) -> str:
-    """Invoke the gmsh CLI; returns the gmsh version string."""
-    version = subprocess.run(
-        ["gmsh", "--version"], capture_output=True, text=True, check=True
-    )
-    gmsh_version = (version.stdout + version.stderr).strip()
-
-    cmd = ["gmsh", "-3", "-format", "msh41", "-o", str(output)]
-    for section, keys in GEO_PARAMS.items():
-        for key in keys:
-            if section in params and key in params[section]:
-                cmd += ["-setnumber", key, str(float(params[section][key]))]
-    cmd.append(str(GEO_SCRIPT))
-
-    print(f"+ {' '.join(cmd)}")
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    if proc.returncode != 0 or "Error" in proc.stdout or "Error" in proc.stderr:
-        sys.stderr.write(proc.stdout)
-        sys.stderr.write(proc.stderr)
-        raise RuntimeError(f"gmsh failed (exit {proc.returncode})")
-    return gmsh_version
 
 
 # ---------------------------------------------------------------------------
@@ -363,37 +341,6 @@ def patch_rim_edge_stats(nodes, tris, half_w, half_l, band=0.5, tag=12):
     return (total / count, worst) if count else (0.0, 0.0)
 
 
-# ---------------------------------------------------------------------------
-# Quality checks.
-# ---------------------------------------------------------------------------
-
-
-def check_quality(report: dict, max_edges: int = MAX_EDGES) -> list:
-    failures = []
-    if report["inverted_tets"]:
-        failures.append(f"{report['inverted_tets']} inverted tets (signed volume <= 0)")
-    if report["min_dihedral_deg"] < MIN_DIHEDRAL_DEG:
-        failures.append(
-            f"min dihedral angle {report['min_dihedral_deg']:.2f} deg "
-            f"< gate {MIN_DIHEDRAL_DEG} deg"
-        )
-    if report["n_edges"] > max_edges:
-        failures.append(f"{report['n_edges']} edges exceeds budget {max_edges}")
-    for dim, tag, name in EXPECTED_GROUPS:
-        if report["group_names"].get((dim, tag)) != name:
-            failures.append(f"missing physical group (dim={dim}, tag={tag}) {name!r}")
-            continue
-        counts = report["tet_phys_counts"] if dim == 3 else report["tri_phys_counts"]
-        if counts.get(tag, 0) == 0:
-            failures.append(f"physical group {name!r} (dim={dim}, tag={tag}) has no elements")
-    n_tagged = sum(report["tet_phys_counts"].values()) - report["tet_phys_counts"].get(0, 0)
-    if n_tagged != report["n_tets"]:
-        failures.append(
-            f"only {n_tagged} of {report['n_tets']} tets carry a 3D physical tag"
-        )
-    return failures
-
-
 def main(argv: list) -> int:
     args = list(argv[1:])
     max_edges = MAX_EDGES
@@ -410,7 +357,7 @@ def main(argv: list) -> int:
     params = parse_simple_yaml(yaml_path)
     bend = params.get("bend")
     flat_path = out_path.with_name(out_path.stem + ".flat.msh") if bend else out_path
-    gmsh_version = run_gmsh(params, flat_path)
+    gmsh_version = run_gmsh(params, flat_path, geo_script=GEO_SCRIPT, geo_params=GEO_PARAMS)
 
     nodes, tets, tris, group_names, _ = parse_msh(flat_path)
     report = quality_report(nodes, tets, tris, group_names)
@@ -466,7 +413,12 @@ def main(argv: list) -> int:
         print(f"patch on arc:     max |r - R_patch| = {bent_info['patch_cyl_resid']:.3e} mm")
         print(f"ground on arc:    max |r - R_ground| = {bent_info['ground_cyl_resid']:.3e} mm")
 
-    failures = check_quality(report, max_edges)
+    failures = check_quality(
+        report,
+        max_edges=max_edges,
+        min_dihedral_deg=MIN_DIHEDRAL_DEG,
+        expected_groups=EXPECTED_GROUPS,
+    )
     if bent_info:
         if bent_info["min_vol_ratio"] < MIN_BEND_VOL_RATIO:
             failures.append(

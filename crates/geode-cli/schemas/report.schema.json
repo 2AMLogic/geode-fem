@@ -514,6 +514,115 @@
       ],
       "type": "object"
     },
+    "BlackLifetime": {
+      "description": "Black's-equation median time to failure.",
+      "oneOf": [
+        {
+          "description": "A finite lifetime.",
+          "properties": {
+            "mttf_s": {
+              "description": "Median time to failure (s).",
+              "format": "double",
+              "type": "number"
+            },
+            "state": {
+              "const": "finite",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "mttf_s"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "No finite lifetime (JSON has no infinity).",
+          "properties": {
+            "reason": {
+              "description": "`\"zero_current_density\"` (`|J| = 0`) or `\"overflow\"` (a non-zero\n`|J|` so small that the formula exceeds the double range).",
+              "type": "string"
+            },
+            "state": {
+              "const": "unlimited",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "BlackSpec": {
+      "additionalProperties": false,
+      "description": "Constants of Black's equation `MTTF = A |j|⁻ⁿ exp(Eₐ / k_B T)`.",
+      "properties": {
+        "a": {
+          "description": "Prefactor `A` in s·(A/m²)ⁿ (finite, `> 0`).",
+          "format": "double",
+          "type": "number"
+        },
+        "ea_ev": {
+          "description": "Activation energy `Eₐ` in eV (finite, `>= 0`).",
+          "format": "double",
+          "type": "number"
+        },
+        "n": {
+          "description": "Current-density exponent `n` (finite, `> 0`).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "a",
+        "n",
+        "ea_ev"
+      ],
+      "type": "object"
+    },
+    "BlechResult": {
+      "description": "Blech short-length immortality test.",
+      "properties": {
+        "critical_jl_a_per_m": {
+          "description": "Critical product `2 Ω σ_crit / (|Z*| e ρ)` (A/m), with `σ_crit` the\ncritical **peak tensile stress** (not the difference along the line).",
+          "format": "double",
+          "type": "number"
+        },
+        "immortal": {
+          "description": "`true` when `jl_a_per_m < critical_jl_a_per_m`.",
+          "type": "boolean"
+        },
+        "jl_a_per_m": {
+          "description": "`|J|_avg · L` (A/m).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "jl_a_per_m",
+        "critical_jl_a_per_m",
+        "immortal"
+      ],
+      "type": "object"
+    },
+    "BlechSpec": {
+      "additionalProperties": false,
+      "description": "Constants of the Blech test `j L < (jL)_crit = 2 Ω σ_crit / (|Z*| e ρ)`\n(`L`, `Ω`, `Z*` are on the line).",
+      "properties": {
+        "critical_stress_pa": {
+          "description": "Critical stress `σ_crit` in Pa (finite, `> 0`). This is the critical\n**peak tensile stress** at the depleted end, relative to the\nstress-free initial state, **not** the stress difference along the\nline. If your source gives the difference, pass half of it.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "critical_stress_pa"
+      ],
+      "type": "object"
+    },
     "BlochBands": {
       "description": "The Bloch band table of an `eigen.bloch` report.",
       "properties": {
@@ -2700,6 +2809,202 @@
         "residual_tol"
       ],
       "type": "object"
+    },
+    "ElectromigrationLine": {
+      "description": "Results of one electromigration line. A model that was not requested is\nabsent.",
+      "properties": {
+        "black": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlackLifetime"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Black's-equation lifetime."
+        },
+        "blech": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlechResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Blech short-length test."
+        },
+        "current_density_avg_a_m2": {
+          "description": "Volume average of `|J|` over the region (A/m²); the value every\nmodel below uses.",
+          "format": "double",
+          "type": "number"
+        },
+        "current_density_max_a_m2": {
+          "description": "Largest per-tet `|J|` in the region (A/m²). Mesh-dependent at\ncorners, see `mesh_note`.",
+          "format": "double",
+          "type": "number"
+        },
+        "inputs": {
+          "$ref": "#/$defs/ElectromigrationLineSpec",
+          "description": "The spec line: region name and every constant used."
+        },
+        "korhonen": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KorhonenResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Korhonen stress at the end time."
+        },
+        "resistivity_ohm_m": {
+          "description": "Resistivity `ρ` of the region's `σ(T)` law at `temperature_avg_k`\n(Ω·m).",
+          "format": "double",
+          "type": "number"
+        },
+        "temperature_avg_k": {
+          "description": "Volume average of the temperature (K); the value every model below\nuses.",
+          "format": "double",
+          "type": "number"
+        },
+        "temperature_max_k": {
+          "description": "Largest nodal temperature in the region (K).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "inputs",
+        "current_density_avg_a_m2",
+        "current_density_max_a_m2",
+        "temperature_avg_k",
+        "temperature_max_k",
+        "resistivity_ohm_m"
+      ],
+      "type": "object"
+    },
+    "ElectromigrationLineSpec": {
+      "additionalProperties": false,
+      "description": "One interconnect line of `self_heating.electromigration` (issue #2055),\nevaluated with [`geode_core::postproc::electromigration`].\n\n`j` is the volume average of `|J|` over the region and `T` the volume\naverage of the temperature, both from the converged solution; `ρ` is the\nregion's own `σ(T)` law at that temperature. At least one of `black`,\n`blech` and `korhonen` must be given. **No material constant is\ndefaulted.** All values are SI.",
+      "properties": {
+        "atomic_volume_m3": {
+          "description": "Atomic volume `Ω` in m³ (finite, `> 0`). Required by `blech` and\n`korhonen`, rejected otherwise.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "black": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlackSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Black's-equation lifetime."
+        },
+        "blech": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlechSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Blech short-length immortality test."
+        },
+        "korhonen": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KorhonenSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Korhonen stress evolution under the DC current."
+        },
+        "length_m": {
+          "description": "Line length `L` in m (finite, `> 0`). Required by `blech` and\n`korhonen`, rejected otherwise. It is not derived from the mesh.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "physical_group": {
+          "description": "A volume region listed in `self_heating.regions` with\n`sigma_ref_s_m > 0`. Each region may be named once.",
+          "type": "string"
+        },
+        "z_star": {
+          "description": "Effective charge number `Z*` (finite; non-zero for `blech`).\nRequired by `blech` and `korhonen`, rejected otherwise.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "physical_group"
+      ],
+      "type": "object"
+    },
+    "ElectromigrationSummary": {
+      "description": "Electromigration block of a [`SelfHeatingReport`] (issue #2055).",
+      "oneOf": [
+        {
+          "description": "The run converged and every requested line was evaluated.",
+          "properties": {
+            "lines": {
+              "description": "One entry per spec line, in spec order.",
+              "items": {
+                "$ref": "#/$defs/ElectromigrationLine"
+              },
+              "type": "array"
+            },
+            "mesh_note": {
+              "description": "How to read the largest `|J|` of each line.",
+              "type": "string"
+            },
+            "status": {
+              "const": "evaluated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "mesh_note",
+            "lines"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "No lifetime, margin or stress: the solution is not usable.",
+          "properties": {
+            "reason": {
+              "description": "The report's `termination`: `\"not_converged\"` or `\"runaway\"`.",
+              "type": "string"
+            },
+            "status": {
+              "const": "not_evaluated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "ElementOrderSpec": {
       "default": 1,
@@ -5416,6 +5721,73 @@
       ],
       "type": "object"
     },
+    "KorhonenResult": {
+      "description": "Korhonen stress state of the blocked line.",
+      "properties": {
+        "kappa_m2_s": {
+          "description": "Stress diffusivity `κ = D B Ω / (k_B T)` (m²/s).",
+          "format": "double",
+          "type": "number"
+        },
+        "peak_tensile_stress_pa": {
+          "description": "Peak tensile end stress at `t_end_s` (Pa).",
+          "format": "double",
+          "type": "number"
+        },
+        "time_constant_s": {
+          "description": "Slowest diffusion time constant `L² / (π² κ)` (s).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "kappa_m2_s",
+        "peak_tensile_stress_pa",
+        "time_constant_s"
+      ],
+      "type": "object"
+    },
+    "KorhonenSpec": {
+      "additionalProperties": false,
+      "description": "Constants of the Korhonen 1-D stress-evolution solve on a line with\nblocked ends (`L`, `Ω`, `Z*` are on the line). The stress starts at zero.",
+      "properties": {
+        "bulk_modulus_pa": {
+          "description": "Effective bulk modulus `B` in Pa (finite, `> 0`).",
+          "format": "double",
+          "type": "number"
+        },
+        "diffusivity_m2_s": {
+          "description": "Atomic diffusivity `D` in m²/s **at the operating temperature**\n(finite, `> 0`); no temperature law is applied to it.",
+          "format": "double",
+          "type": "number"
+        },
+        "n_cells": {
+          "description": "Finite-volume cells along the line (`>= 2`).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "n_steps": {
+          "description": "Backward-Euler time steps (`>= 1`).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "t_end_s": {
+          "description": "End time in s (finite, `>= 0`).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "diffusivity_m2_s",
+        "bulk_modulus_pa",
+        "t_end_s",
+        "n_cells",
+        "n_steps"
+      ],
+      "type": "object"
+    },
     "LatticeSpec": {
       "additionalProperties": false,
       "description": "An orthogonal lattice with periods `a`, `b`, `c` (mesh length units).\nThe high-symmetry points are `Γ = 0`, `X = (π/a, 0, 0)`,\n`Y = (0, π/b, 0)`, `Z = (0, 0, π/c)`, `M = (π/a, π/b, 0)` and\n`R = (π/a, π/b, π/c)`.",
@@ -6712,7 +7084,7 @@
       "description": "What `element_order = 2` costs relative to order 1 on the same mesh\n(`geode check`, issue #1265). DOF and nnz counts are **exact** (from the\norder-2 DOF tables, no assembly); memory is the order-1 anchor's\nlinear-in-nnz model applied to the order-2 pattern, with no order-2\nanchor measurement yet, so it stays `order_of_magnitude`.",
       "properties": {
         "direct_lu_dof_limit": {
-          "description": "Interior DOF count above which direct LU runs out of memory\n(memory-abundance experiment, about 1M DOF).",
+          "description": "Interior DOF count at or above which `fits_direct_lu` is `false`\n(about 1M, from the memory-abundance experiment). A count only:\nsmaller systems can run out of memory on a given machine.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
@@ -6723,7 +7095,7 @@
           "type": "number"
         },
         "fits_direct_lu": {
-          "description": "`false` when the order-2 system is at or above the direct-LU limit\n(or the iterative solver is selected, which has no order-2 path).",
+          "description": "`false` when the order-2 system is at or above\n`direct_lu_dof_limit` (or the iterative solver is selected, which has\nno order-2 path). `true` is **not** a statement that the solve fits\nin memory: neither `peak_memory_gb` nor the machine's memory is\nlooked at.",
           "type": "boolean"
         },
         "memory_model": {
@@ -6776,7 +7148,7 @@
           "type": "number"
         },
         "verdict": {
-          "description": "Plain-language verdict, including the order-1 numbers when order 2\nwill not fit.",
+          "description": "Plain-language verdict against the DOF limit (memory is not\nchecked), including the order-1 numbers when order 2 is over it.",
           "type": "string"
         }
       },
@@ -8059,6 +8431,17 @@
             "null"
           ]
         },
+        "electromigration": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ElectromigrationSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Electromigration results (issue #2055); absent when the spec has no\n`self_heating.electromigration` lines."
+        },
         "energy_rel_mismatch": {
           "description": "Energy-balance mismatch of the last heat solve; `null` without a\nthermal solution.",
           "format": "double",
@@ -8292,6 +8675,13 @@
       "additionalProperties": false,
       "description": "Electro-thermal self-heating (`geode self-heating`, issue #1804).\n\nCouples the DC conduction solve (Joule heat `σ|∇φ|²`) with the steady\nheat solve through the core's relaxed Picard iteration\n([`geode_core::assembly::thermal::solve_self_heating`]). `materials`\nmust be empty; every volume region must be listed in `regions`.",
       "properties": {
+        "electromigration": {
+          "description": "Electromigration lines to evaluate on the converged solution\n(issue #2055; optional). See [`ElectromigrationLineSpec`].",
+          "items": {
+            "$ref": "#/$defs/ElectromigrationLineSpec"
+          },
+          "type": "array"
+        },
         "fixed_temperatures": {
           "description": "Fixed-temperature surfaces (`≥ 1`, distinct).",
           "items": {

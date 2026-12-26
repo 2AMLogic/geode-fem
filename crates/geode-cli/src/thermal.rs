@@ -18,11 +18,13 @@ use geode_core::assembly::thermal::{
 use geode_core::mesh::TetMesh;
 
 use crate::check::{conductor_summaries, mesh_summary};
+use crate::electromigration;
 use crate::error::CliError;
 use crate::problem::{self, FixedTemperature, HeatRegion, Problem};
 use crate::report::{
-    FixedTemperatureSummary, HeatRegionSummary, HeatSolverStats, Provenance, SelfHeatingReport,
-    SelfHeatingSettingsSummary, ThermalReport, ThermalSettingsSummary,
+    ElectromigrationSummary, FixedTemperatureSummary, HeatRegionSummary, HeatSolverStats,
+    Provenance, SelfHeatingReport, SelfHeatingSettingsSummary, ThermalReport,
+    ThermalSettingsSummary,
 };
 use crate::spec::Analysis;
 
@@ -216,6 +218,31 @@ pub fn run_self_heating(
         .iter()
         .copied()
         .fold(f64::NEG_INFINITY, f64::max);
+    let lines = &p
+        .spec
+        .self_heating
+        .as_ref()
+        .expect("self-heating spec has a self_heating section")
+        .electromigration;
+    let electromigration = if lines.is_empty() {
+        None
+    } else {
+        // Only a converged run is usable: the core also returns a
+        // conduction solution (the last finite iterate) on the other two.
+        Some(match (res.status, res.conduction.as_ref()) {
+            (PicardStatus::Converged, Some(c)) => electromigration::evaluate(
+                &mesh,
+                &p.tagged.tet_physical_tags,
+                target,
+                lines,
+                &c.j,
+                &res.temperature,
+            )?,
+            _ => ElectromigrationSummary::NotEvaluated {
+                reason: termination,
+            },
+        })
+    };
     Ok(SelfHeatingReport {
         provenance,
         kind: "self_heating",
@@ -244,6 +271,7 @@ pub fn run_self_heating(
         boundary_power_w: res.thermal.as_ref().map(|t| t.boundary_heat),
         energy_rel_mismatch: res.thermal.as_ref().map(|t| t.energy_rel_mismatch),
         terminal_current_a: res.conduction.as_ref().map(|c| c.terminal_current.clone()),
+        electromigration,
         temperature_k: res.temperature,
         solver: HeatSolverStats {
             method: "picard_p1_galerkin",
