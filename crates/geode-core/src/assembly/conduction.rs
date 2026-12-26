@@ -146,8 +146,6 @@ pub struct ConductanceSensitivity {
 
 struct RegionGradients<'a> {
     labels: &'a [Option<usize>],
-    dependent_region: Vec<Option<usize>>,
-    unresolved_drive: Vec<Option<usize>>,
     dg: Vec<Vec<Vec<f64>>>,
 }
 
@@ -783,11 +781,12 @@ impl<M> ConductionSystem<M> {
     /// A design field depends on every coupled unknown in its reduced
     /// stiffness block. A fixed terminal separates independent branches,
     /// whereas a series contact shares an unknown across its branches.
-    fn sensitivity_field_dependencies(
+    fn check_sensitivity_anchoring(
         &self,
         mesh: &M,
         labels: &[Option<usize>],
-    ) -> Vec<Option<usize>> {
+    ) -> Result<(), ElectrostaticError> {
+        let stiffness = self.k_red.as_ref();
         let mut coupled = vec![None; self.n_dof];
         let mut stack = Vec::new();
         for (t, label) in labels.iter().enumerate() {
@@ -804,29 +803,67 @@ impl<M> ConductionSystem<M> {
                 }
             }
         }
+        if stack.is_empty() {
+            return Ok(());
+        }
         while let Some(d) = stack.pop() {
-            for next in self.k_red.symbolic().row_idx_of_col(d) {
+            for next in stiffness.row_idx_of_col(d) {
                 if coupled[next].is_none() {
                     coupled[next] = coupled[d];
                     stack.push(next);
                 }
             }
         }
-        labels
-            .iter()
-            .enumerate()
-            .map(|(t, label)| {
-                if self.equipotential[t] || self.sigma[t] == 0.0 {
-                    return None;
+
+        // A stiff cluster with only roundoff-scale links to prescribed
+        // voltages can drift almost freely. That drift corrupts fields in
+        // adjoining elements even when the residual and their voltage
+        // differences look fine. Follow links from the prescribed voltages,
+        // testing each link against the destination's reduced diagonal.
+        // This admits a weak region next to a well-anchored stiff one.
+        const ANCHOR_TOL: f64 = 64.0 * f64::EPSILON;
+        let mut anchored = vec![false; self.n_dof];
+        let mut visit = |d: usize, link: f64, stack: &mut Vec<usize>| {
+            if coupled[d].is_some()
+                && !anchored[d]
+                && link.abs() * self.scale[d] * self.scale[d] > ANCHOR_TOL
+            {
+                anchored[d] = true;
+                stack.push(d);
+            }
+        };
+
+        let full = self.k_full.as_ref();
+        for (ti, nodes) in self.nodes.iter().enumerate() {
+            if let (Some(d), Some(g)) = (self.dof_of_terminal[ti], self.g_hat[ti]) {
+                visit(d, g, &mut stack);
+            } else {
+                for &node in nodes {
+                    let col = node as usize;
+                    for (row, &link) in full.row_idx_of_col(col).zip(full.val_of_col(col)) {
+                        if let Some(d) = self.dof_of_node[row] {
+                            visit(d, link, &mut stack);
+                        }
+                    }
                 }
-                label.or_else(|| {
-                    (self.element_nodes)(mesh, t)
-                        .iter()
-                        .filter_map(|&n| self.dof_of_node[n as usize])
-                        .find_map(|d| coupled[d])
-                })
-            })
-            .collect()
+            }
+        }
+        while let Some(d) = stack.pop() {
+            for (next, &link) in stiffness.row_idx_of_col(d).zip(stiffness.val_of_col(d)) {
+                visit(next, link, &mut stack);
+            }
+        }
+        for (d, region) in coupled.iter().enumerate() {
+            if let Some(region) = region
+                && !anchored[d]
+            {
+                return Err(ElectrostaticError::NotConverged(format!(
+                    "unresolved conductivity sensitivity in region {region}: coupled DOF {d} \
+                     has no terminal anchoring above roundoff"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Differentiate G with respect to a uniform conductivity increment
@@ -836,8 +873,8 @@ impl<M> ConductionSystem<M> {
     /// # Errors
     ///
     /// As for [`Self::conductance_matrix`], or for invalid design labels.
-    /// Returns [`ElectrostaticError::NotConverged`] when multiple unit
-    /// drives lose potential differences on which a design field depends.
+    /// Returns [`ElectrostaticError::NotConverged`] if a coupled
+    /// potential unknown has no path to a prescribed voltage above roundoff.
     pub fn conductance_sensitivity(
         &self,
         mesh: &M,
@@ -862,11 +899,10 @@ impl<M> ConductionSystem<M> {
                 }
             }
         }
+        self.check_sensitivity_anchoring(mesh, regions)?;
         let n = self.n_terminals();
         let mut gradients = RegionGradients {
             labels: regions,
-            dependent_region: self.sensitivity_field_dependencies(mesh, regions),
-            unresolved_drive: vec![None; regions.len()],
             dg: vec![vec![vec![0.0; n]; n]; n_regions],
         };
         let (matrix, first) = self.compute_conductance_matrix(mesh, true, Some(&mut gradients))?;
@@ -906,16 +942,6 @@ impl<M> ConductionSystem<M> {
                 if nodes.iter().all(|&node| phi[node as usize] > 0.5) {
                     *drive = Some(i);
                 }
-                if let Some(gradients) = &mut sensitivity
-                    && let Some(region) = gradients.dependent_region[t]
-                    && voltage_drop_at_roundoff(nodes, &phi)
-                    && let Some(other) = gradients.unresolved_drive[t].replace(i)
-                {
-                    return Err(ElectrostaticError::NotConverged(format!(
-                        "unresolved conductivity sensitivity in region {region}: coupled element {t}, \
-                         drives {other} and {i} both have voltage differences at roundoff"
-                    )));
-                }
             }
             dv.push(self.terminal_drops(&phi, &v));
             if i == 0 && include_first_solution {
@@ -929,12 +955,7 @@ impl<M> ConductionSystem<M> {
         // drives, which resolve those differences near ground. An island
         // touching just one terminal then has exactly zero field.
         for (t, drive) in dominant_drive.into_iter().enumerate() {
-            // The zero-sum identity can recover one unresolved drive.
-            let recover = sensitivity
-                .as_ref()
-                .and_then(|gradients| gradients.unresolved_drive[t])
-                .or(drive);
-            if let Some(i) = recover {
+            if let Some(i) = drive {
                 let mut complement = [0.0; 3];
                 for (j, field) in fields.iter().enumerate() {
                     if j != i {
@@ -1010,19 +1031,6 @@ impl<M> ConductionSystem<M> {
             first,
         ))
     }
-}
-
-/// Near a nonzero common potential, the solve and field subtraction can
-/// consume several ulps of nodal voltage. At ground, zero is exact.
-fn voltage_drop_at_roundoff(nodes: &[u32], phi: &[f64]) -> bool {
-    let mut low = f64::INFINITY;
-    let mut high = f64::NEG_INFINITY;
-    for &node in nodes {
-        low = low.min(phi[node as usize]);
-        high = high.max(phi[node as usize]);
-    }
-    let scale = low.abs().max(high.abs());
-    scale > 0.0 && high - low <= 64.0 * f64::EPSILON * scale
 }
 
 /// `∇φ` on one tet from nodal values.

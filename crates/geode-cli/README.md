@@ -1614,9 +1614,10 @@ consumed by that subcommand.
   perturbed matrix solves per parameter and reuses them for resistance,
   so only the conductance check counts these solves. A conducting region
   attached to just one equipotential contact carries zero current and has
-  zero gradient, including when the contact has a series resistance. If
-  roundoff obscures a voltage drop needed for a design field under multiple
-  unit drives, the solve reports the unresolved field, even with FD disabled.
+  zero gradient, including when the contact has a series resistance. The
+  solve reports an unresolved sensitivity if a coupled potential is linked
+  to the prescribed terminal voltages only through roundoff-scale stiffness
+  entries. This check also runs with FD disabled.
 - **Capacitance observable.** The library's capacitance adjoint is P2,
   so the differentiated `C` is the P2 two-terminal capacitance, named
   `"c_farad_p2"` and reported as each entry's `value`; the report's own
