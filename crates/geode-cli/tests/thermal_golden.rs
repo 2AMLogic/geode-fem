@@ -253,6 +253,37 @@ fn self_heating_preserves_contact_voltage_difference_under_reference_shift() {
 }
 
 #[test]
+fn self_heating_power_is_invariant_under_a_common_contact_bias() {
+    let dir = Scratch::new("geode-", "self-heating-common-bias");
+    let drop = 2.0_f64.powi(-20);
+    let sigma = [5.8e7, 1e-6];
+    // Both layers have L/A = 50 per metre.
+    let power = (sigma[0] * drop.powi(2) + sigma[1] * (drop + 1.5).powi(2)) / 50.0;
+    for bias in [0.0, 1.5, -2.0] {
+        let s = split_bar_self_heating(
+            sigma,
+            &[("a", bias), ("plate", bias + drop), ("b", bias - 1.5)],
+        );
+        let report = run(&dir, "self-heating", "common-bias", &s).unwrap();
+        assert_eq!(report["termination"], "converged");
+        let i_a = -sigma[0] * drop / 50.0;
+        let i_b = -sigma[1] * (drop + 1.5) / 50.0;
+        let currents = report["terminal_current_a"].as_array().unwrap();
+        for (current, exact) in currents.iter().zip([i_a, -i_a - i_b, i_b]) {
+            assert!(
+                (f(current) / exact - 1.0).abs() < 1e-10,
+                "{bias}: {current} vs {exact:e}"
+            );
+        }
+        let measured = f(&report["source_power_w"]);
+        assert!(
+            (measured / power - 1.0).abs() < 1e-10,
+            "{bias}: {measured:e} vs {power:e}"
+        );
+    }
+}
+
+#[test]
 fn self_heating_distinguishes_the_three_outcomes() {
     let dir = Scratch::new("geode-", "self-heating-bar");
     let path = msh::write_uniform_bar(&dir, &bar_mesh(), LX);

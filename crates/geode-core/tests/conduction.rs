@@ -598,6 +598,42 @@ fn layered_bar_single_solve_matches_matrix_operating_point() {
 }
 
 #[test]
+fn unresolved_contact_reactions_reject_all_conduction_routes() {
+    let mesh = geode_core::testing::mesh::box_mesh([12, 1, 1], [3.0, 1.0, 1.0]);
+    let mut terms = ends(&mesh, 3.0);
+    let sigma: Vec<_> = (0..mesh.n_tets())
+        .map(|t| {
+            if (1.0..2.0).contains(&centroid(&mesh, t)[0]) {
+                1e-80
+            } else {
+                1.0
+            }
+        })
+        .collect();
+    let design: Vec<_> = (0..mesh.n_tets())
+        .map(|t| (centroid(&mesh, t)[0] > 2.0).then_some(0))
+        .collect();
+    for drive_on_a in [[1.0, 0.0], [0.0, 1.0]] {
+        let sys = assemble_conduction(&mesh, &sigma, &terms, ConductionOptions::default()).unwrap();
+        for error in [
+            sys.solve(&mesh, &drive_on_a).unwrap_err(),
+            sys.conductance_matrix(&mesh).unwrap_err(),
+            sys.conductance_matrix_with_first_solution(&mesh)
+                .unwrap_err(),
+            sys.conductance_sensitivity(&mesh, &design, 1).unwrap_err(),
+            sys.conductance_sensitivity_for_resistance(&mesh, &design, 1)
+                .unwrap_err(),
+        ] {
+            assert!(
+                matches!(error, ElectrostaticError::NotConverged(_)),
+                "{error}"
+            );
+        }
+        terms.reverse();
+    }
+}
+
+#[test]
 fn unresolved_branch_rejects_matrix_even_with_an_independent_design_region() {
     let mesh = geode_core::testing::mesh::box_mesh([192, 1, 1], [6.0, 1.0, 1.0]);
     let terminals =

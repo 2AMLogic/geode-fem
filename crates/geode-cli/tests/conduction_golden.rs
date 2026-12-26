@@ -884,6 +884,49 @@ fn series_contact_can_hide_a_design_drop_under_both_drives() {
 }
 
 #[test]
+fn series_contact_design_gradient_requires_resolved_fields() {
+    let dir = Scratch::new("geode-", "conduction-lost-field");
+    let path = write_parallel_bars(&dir, 2, 2.0, 1.0, true, |x, y| match (y, x) {
+        (0, 0) => "design",
+        (0, 1) => "weak",
+        _ => "bulk",
+    });
+    for terminals in [["a", "b"], ["b", "a"]] {
+        // The layered branch carries a fraction ~2σ_design of the current.
+        // dR/dsigma_design is therefore about -4000, independent of r_ext.
+        // Without a resolution check the last two cases gave -4009.4 and zero.
+        for sigma in [1e-16, 1e-30, 1e-36] {
+            let s = spec(
+                &path,
+                json!({
+                    "materials": [
+                        {"physical_group": "design", "conductivity_s_m": sigma},
+                        {"physical_group": "weak", "conductivity_s_m": sigma * sigma},
+                        {"physical_group": "bulk", "conductivity_s_m": sigma}
+                    ],
+                    "conduction": {"terminals": terminals, "r_ext": {"a": 1600.0 / sigma}},
+                    "sensitivity": {"parameters": [{"kind": "sigma", "physical_group": "design"}], "fd_check": {}}
+                }),
+            );
+            if sigma == 1e-16 {
+                let report = run(&dir, "conduction", "resolved-field", &s).unwrap();
+                let gradient = report["resistance_sensitivities"]["entries"][0]["gradient"]
+                    .as_f64()
+                    .unwrap();
+                assert!(rel(gradient, -4000.0) < 1e-7, "{gradient}");
+                continue;
+            }
+            let (code, message) = cli_support::run_err_in(&dir, "conduction", "lost-field", s);
+            assert_eq!(code, "solve_failed", "{message}");
+            assert!(
+                message.contains("unresolved conductivity sensitivity"),
+                "{message}"
+            );
+        }
+    }
+}
+
+#[test]
 fn blind_branch_tip_does_not_obscure_whole_material_sensitivity() {
     use geode_core::testing::mesh::box_mesh_with;
     let mesh = box_mesh_with([3, 25, 1], [3.0, 25.0, 1.0], [0.0; 3], |x, y, _| {
