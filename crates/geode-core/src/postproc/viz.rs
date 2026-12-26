@@ -300,6 +300,18 @@ pub fn write_vtu_cell_data(
     scalars: &[(&str, &[f64])],
     vectors: &[(&str, &[[f64; 3]])],
 ) -> std::io::Result<()> {
+    write_vtu_fields(path, mesh, &[], scalars, vectors)
+}
+
+/// Write named nodal vectors, cell scalars and N-component cell fields.
+/// Array names must be XML-safe. Panics on inconsistent field lengths.
+pub fn write_vtu_fields<const N: usize>(
+    path: &Path,
+    mesh: &TetMesh,
+    point_vectors: &[(&str, &[[f64; 3]])],
+    scalars: &[(&str, &[f64])],
+    vectors: &[(&str, &[[f64; N]])],
+) -> std::io::Result<()> {
     let n_nodes = mesh.n_nodes();
     let n_tets = mesh.n_tets();
     for (name, v) in scalars {
@@ -354,6 +366,18 @@ pub fn write_vtu_cell_data(
     }
     s.push_str("        </DataArray>\n      </Cells>\n");
 
+    if !point_vectors.is_empty() {
+        s.push_str("      <PointData>\n");
+        for (name, vals) in point_vectors {
+            assert_eq!(
+                vals.len(),
+                n_nodes,
+                "point array {name} length must equal n_nodes"
+            );
+            write_components(&mut s, name, vals);
+        }
+        s.push_str("      </PointData>\n");
+    }
     s.push_str("      <CellData>\n");
     for (name, vals) in scalars {
         let _ = writeln!(
@@ -366,25 +390,27 @@ pub fn write_vtu_cell_data(
         s.push_str("        </DataArray>\n");
     }
     for (name, vals) in vectors {
-        let _ = writeln!(
-            s,
-            "        <DataArray type=\"Float64\" Name=\"{name}\" NumberOfComponents=\"3\" format=\"ascii\">"
-        );
-        for [x, y, z] in *vals {
-            let _ = writeln!(
-                s,
-                "          {} {} {}",
-                fmt_f64(*x),
-                fmt_f64(*y),
-                fmt_f64(*z)
-            );
-        }
-        s.push_str("        </DataArray>\n");
+        write_components(&mut s, name, vals);
     }
     s.push_str("      </CellData>\n");
     s.push_str("    </Piece>\n  </UnstructuredGrid>\n</VTKFile>\n");
 
     std::fs::write(path, s)
+}
+
+fn write_components<const N: usize>(s: &mut String, name: &str, vals: &[[f64; N]]) {
+    let _ = writeln!(
+        s,
+        r#"        <DataArray type="Float64" Name="{name}" NumberOfComponents="{N}" format="ascii">"#
+    );
+    for row in vals {
+        s.push_str("         ");
+        for v in row {
+            let _ = write!(s, " {v:?}");
+        }
+        s.push('\n');
+    }
+    s.push_str("        </DataArray>\n");
 }
 
 /// Serialise a triangulated surface (points + `VTK_TRIANGLE` cells) plus

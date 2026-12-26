@@ -2906,6 +2906,9 @@ pub struct HeatSolverStats {
 /// `mesh.length_unit_m` before the solve.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ThermalReport {
+    /// Optional thermoelastic stress analysis.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stress: Option<StressSummary>,
     /// Provenance (flattened).
     #[serde(flatten)]
     pub provenance: Provenance,
@@ -2978,6 +2981,9 @@ pub struct SelfHeatingSettingsSummary {
 /// `termination`. Everything is SI (mesh converted to metres).
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct SelfHeatingReport {
+    /// Optional thermoelastic stress analysis.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stress: Option<StressSummary>,
     /// Provenance (flattened).
     #[serde(flatten)]
     pub provenance: Provenance,
@@ -3036,6 +3042,38 @@ pub struct SelfHeatingReport {
     pub electromigration: Option<ElectromigrationSummary>,
     /// Solver statistics.
     pub solver: HeatSolverStats,
+}
+
+/// Thermoelastic response or the reason the temperature field was unusable.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum StressSummary {
+    Evaluated {
+        /// Largest nodal displacement magnitude in metres.
+        max_displacement_m: f64,
+        regions: Vec<RegionStress>,
+        /// Interpretation of pointwise extrema.
+        warning: &'static str,
+        /// Present with `--outdir`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        fields_file: Option<FileRef>,
+    },
+    NotEvaluated {
+        /// Self-heating termination (runaway or not_converged).
+        reason: &'static str,
+    },
+}
+
+/// Stress statistics over the tetrahedra of one volume group.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct RegionStress {
+    pub physical_group: String,
+    /// Volume-weighted mean in Pa, ordered xx, yy, zz, yz, xz, xy.
+    pub mean_stress_pa: [f64; 6],
+    /// Minimum and maximum hydrostatic stress in Pa (tension positive).
+    pub hydrostatic_range_pa: [f64; 2],
+    /// Minimum and maximum von Mises stress in Pa.
+    pub von_mises_range_pa: [f64; 2],
 }
 
 /// Electromigration block of a [`SelfHeatingReport`] (issue #2055).

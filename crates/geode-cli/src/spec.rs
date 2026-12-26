@@ -913,6 +913,44 @@ pub struct ThermalRegionSpec {
     pub source_w_m3: f64,
 }
 
+/// One-way, linear isotropic thermoelasticity on the temperature field.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StressSpec {
+    /// Stress-free temperature in kelvin.
+    pub t_ref_k: f64,
+    /// Elastic constants for every heat region, each listed exactly once.
+    pub regions: Vec<ElasticRegionSpec>,
+    /// Remove all translations and rotations of each body.
+    pub constraints: Vec<DisplacementSpec>,
+}
+
+/// Temperature-independent isotropic material.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ElasticRegionSpec {
+    /// Volume physical group.
+    pub physical_group: String,
+    /// Young's modulus in Pa, positive.
+    pub youngs_modulus_pa: f64,
+    /// Dimensionless Poisson ratio, strictly between -1 and 0.5.
+    pub poisson_ratio: f64,
+    /// Linear thermal expansion coefficient in 1/K.
+    pub alpha_per_k: f64,
+}
+
+/// Prescribe displacement on a surface. Shared node components must agree.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DisplacementSpec {
+    /// Surface physical group.
+    pub surface: String,
+    /// Mask of fixed components in x, y, z order. At least one must be true.
+    pub components: [bool; 3],
+    /// Displacement in metres for each selected component, independent of mesh units.
+    pub value_m: f64,
+}
+
 /// Steady heat conduction (`geode thermal`, issue #1804).
 ///
 /// Solves `∇·(k∇T) = −q` (P1 on the tets) with per-region `k` and `q`,
@@ -922,6 +960,9 @@ pub struct ThermalRegionSpec {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ThermalSpec {
+    /// Optional thermoelastic stress analysis.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stress: Option<StressSpec>,
     /// Volume regions with their conductivity and source (cover every tet).
     pub regions: Vec<ThermalRegionSpec>,
     /// Fixed-temperature surfaces (`≥ 1`, distinct).
@@ -998,6 +1039,9 @@ pub struct PicardSpec {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SelfHeatingSpec {
+    /// Optional thermoelastic stress analysis.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stress: Option<StressSpec>,
     /// Voltage-driven terminal surfaces (`≥ 1`, distinct). A terminal may
     /// also appear in `fixed_temperatures`.
     pub terminals: Vec<SelfHeatingTerminalSpec>,

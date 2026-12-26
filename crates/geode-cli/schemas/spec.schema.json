@@ -597,6 +597,36 @@
         }
       ]
     },
+    "DisplacementSpec": {
+      "additionalProperties": false,
+      "description": "Prescribe displacement on a surface. Shared node components must agree.",
+      "properties": {
+        "components": {
+          "description": "Mask of fixed components in x, y, z order. At least one must be true.",
+          "items": {
+            "type": "boolean"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "surface": {
+          "description": "Surface physical group.",
+          "type": "string"
+        },
+        "value_m": {
+          "description": "Displacement in metres for each selected component, independent of mesh units.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "surface",
+        "components",
+        "value_m"
+      ],
+      "type": "object"
+    },
     "EigenSpec": {
       "additionalProperties": false,
       "description": "Eigenmode analysis settings (`geode eigen`).\n\nSolves the PEC-cavity pencil `K x = k₀² M_ε x` with the pure-Rust\nsparse shift-invert Lanczos (direct sparse-LU inner solve) and returns\nthe `n_modes` physical modes closest to `shift`, ascending. The pencil\nis real symmetric (lossless, `Q = null`) for real `ε_r`, and complex\nsymmetric (complex `k₀`, finite `Q`) when any `materials[].eps_r` has\n`Im < 0` or the spec has `absorbing_regions` (UPML frozen at `shift`;\nissue #706). Leontovich / Silver-Müller walls are rejected: their\nfrequency-dependent terms would make the eigenproblem nonlinear.\n`shift` must be `> 0`; place it just **below** the lowest mode of\ninterest (open cavities: **near** the resonance of interest) — the\ncurl-curl gradient nullspace sits at `k₀ = 0` and is filtered out, so a\nshift near 0 wastes the Lanczos basis on it.",
@@ -651,6 +681,38 @@
         "n_modes",
         "unit",
         "shift"
+      ],
+      "type": "object"
+    },
+    "ElasticRegionSpec": {
+      "additionalProperties": false,
+      "description": "Temperature-independent isotropic material.",
+      "properties": {
+        "alpha_per_k": {
+          "description": "Linear thermal expansion coefficient in 1/K.",
+          "format": "double",
+          "type": "number"
+        },
+        "physical_group": {
+          "description": "Volume physical group.",
+          "type": "string"
+        },
+        "poisson_ratio": {
+          "description": "Dimensionless Poisson ratio, strictly between -1 and 0.5.",
+          "format": "double",
+          "type": "number"
+        },
+        "youngs_modulus_pa": {
+          "description": "Young's modulus in Pa, positive.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "physical_group",
+        "youngs_modulus_pa",
+        "poisson_ratio",
+        "alpha_per_k"
       ],
       "type": "object"
     },
@@ -2149,6 +2211,17 @@
           },
           "type": "array"
         },
+        "stress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StressSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional thermoelastic stress analysis."
+        },
         "terminals": {
           "description": "Voltage-driven terminal surfaces (`≥ 1`, distinct). A terminal may\nalso appear in `fixed_temperatures`.",
           "items": {
@@ -2564,6 +2637,37 @@
         }
       ]
     },
+    "StressSpec": {
+      "additionalProperties": false,
+      "description": "One-way, linear isotropic thermoelasticity on the temperature field.",
+      "properties": {
+        "constraints": {
+          "description": "Remove all translations and rotations of each body.",
+          "items": {
+            "$ref": "#/$defs/DisplacementSpec"
+          },
+          "type": "array"
+        },
+        "regions": {
+          "description": "Elastic constants for every heat region, each listed exactly once.",
+          "items": {
+            "$ref": "#/$defs/ElasticRegionSpec"
+          },
+          "type": "array"
+        },
+        "t_ref_k": {
+          "description": "Stress-free temperature in kelvin.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "t_ref_k",
+        "regions",
+        "constraints"
+      ],
+      "type": "object"
+    },
     "SweepSpec": {
       "additionalProperties": false,
       "description": "Frequency-sweep strategy of a driven / extract spec (additive in v1,\nissue #708).",
@@ -2645,6 +2749,17 @@
             "$ref": "#/$defs/ThermalRegionSpec"
           },
           "type": "array"
+        },
+        "stress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StressSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional thermoelastic stress analysis."
         }
       },
       "required": [

@@ -272,6 +272,16 @@ pub(super) fn resolve_group_tags(
             .collect(),
         _ => Vec::new(),
     };
+    let stress = spec
+        .thermal
+        .as_ref()
+        .and_then(|t| t.stress.as_ref())
+        .or_else(|| spec.self_heating.as_ref().and_then(|h| h.stress.as_ref()));
+    let stress_names: Vec<_> = stress
+        .into_iter()
+        .flat_map(|s| s.constraints.iter().map(|c| c.surface.as_str()))
+        .collect();
+    let stress_tags = lookup.column(2, &stress_names, "stress displacement surface");
     let heat_region_tags = lookup.column(3, &heat_region_names, "heat region");
     let heat_fixed_tags = lookup.column(2, &heat_fixed_names, "fixed-temperature surface");
     let heat_terminal_tags = match &spec.self_heating {
@@ -339,6 +349,7 @@ pub(super) fn resolve_group_tags(
         floquet: resolved(floquet_tags),
         heat_region: resolved(heat_region_tags),
         heat_fixed: resolved(heat_fixed_tags),
+        stress_surfaces: resolved(stress_tags),
         heat_terminal: resolved(heat_terminal_tags),
         inductance_path: resolved_n(path_tags),
         sensitivity: sensitivity_tags,

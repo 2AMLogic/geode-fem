@@ -574,6 +574,8 @@ pub struct HeatRegion {
 /// A resolved `thermal` section (issue #1804).
 #[derive(Debug, Clone)]
 pub struct ThermalTarget {
+    /// Optional thermoelastic stress analysis.
+    pub stress: Option<stress::StressTarget>,
     /// Fixed-temperature surfaces, in spec order.
     pub fixed: Vec<FixedTemperature>,
     /// Volume regions, in spec order.
@@ -598,6 +600,8 @@ pub struct SigmaLaw {
 /// A resolved `self_heating` section (issue #1804).
 #[derive(Debug, Clone)]
 pub struct SelfHeatingTarget {
+    /// Optional thermoelastic stress analysis.
+    pub stress: Option<stress::StressTarget>,
     /// Voltage-driven terminals, in spec order.
     pub terminals: Vec<Conductor>,
     /// Terminal voltages (V), parallel to `terminals`.
@@ -1437,6 +1441,7 @@ struct GroupTags {
     floquet: Vec<i32>,
     heat_region: Vec<i32>,
     heat_fixed: Vec<i32>,
+    stress_surfaces: Vec<i32>,
     heat_terminal: Vec<i32>,
     inductance_path: Vec<[i32; 3]>,
     sensitivity: Vec<Option<i32>>,
@@ -2296,6 +2301,7 @@ mod eqs;
 mod ports;
 mod resolve;
 mod sensitivity;
+pub(crate) mod stress;
 mod thermal;
 mod validate;
 

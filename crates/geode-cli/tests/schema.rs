@@ -640,6 +640,24 @@ fn thermal_and_self_heating_reports_validate() {
     let v = run_and_validate(&["self-heating", &write_spec(&dir, "self_heating", &spec)]);
     assert_eq!(v["kind"], "self_heating");
 
+    // The elastic regions may appear in a different order from the heat regions.
+    let mut stressed = spec.clone();
+    stressed["self_heating"]["stress"] = json!({
+        "t_ref_k": 290.0,
+        "regions": [
+            {"physical_group":"layer2", "youngs_modulus_pa":70e9, "poisson_ratio":0.33, "alpha_per_k":23e-6},
+            {"physical_group":"layer1", "youngs_modulus_pa":169e9, "poisson_ratio":0.3, "alpha_per_k":2.6e-6}
+        ],
+        "constraints": [{"surface":"a", "components":[true,true,true], "value_m":0.0}]
+    });
+    assert!(validator("spec").is_valid(&stressed));
+    let v = run_and_validate(&["self-heating", &write_spec(&dir, "stress", &stressed)]);
+    assert_eq!(v["stress"]["regions"][0]["physical_group"], "layer1");
+    assert_eq!(v["stress"]["regions"][1]["physical_group"], "layer2");
+    stressed["self_heating"]["picard"] = json!({"max_iter": 1});
+    let v = run_and_validate(&["self-heating", &write_spec(&dir, "stress_limit", &stressed)]);
+    assert_eq!(v["stress"]["reason"], "not_converged");
+
     // Electromigration lines (issue #2055): evaluated (finite and unlimited
     // lifetimes) and not evaluated.
     let mut spec = spec;
