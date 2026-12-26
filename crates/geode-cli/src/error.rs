@@ -139,6 +139,14 @@ pub enum CliError {
         /// What was non-finite.
         what: String,
     },
+    /// Thermoelastic recovery or reduction returned a non-finite value.
+    #[error("thermoelastic result contains non-finite {quantity} (index {index})")]
+    NonFiniteThermoelastic {
+        /// The field or summary quantity.
+        quantity: &'static str,
+        /// Node, tetrahedron or region index.
+        index: usize,
+    },
     /// `geode extract`: the `L₀` consistency estimate exceeds the spec's
     /// `extract.l0_rel_tol` gate — the anchors are not yet in the
     /// asymptotic `L(f) ≈ L₀ − a·f²` regime.
@@ -347,7 +355,7 @@ impl CliError {
             | CliError::EigenSensitivity(_)
             | CliError::SensitivitySolve(_)
             | CliError::FdCheckFailed { .. } => "solve_failed",
-            CliError::NonFinite { .. } => "non_finite",
+            CliError::NonFinite { .. } | CliError::NonFiniteThermoelastic { .. } => "non_finite",
             CliError::LayoutParse { .. } => "spec_parse",
             CliError::InvalidLayout(_) => "invalid_spec",
             CliError::GmshNotFound { .. } => "gmsh_not_found",
