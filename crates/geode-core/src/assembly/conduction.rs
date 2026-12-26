@@ -70,7 +70,7 @@ use crate::assembly::electrostatic_2d::{
 };
 use crate::elements::nedelec_p2::tet_barycentric_gradients;
 use crate::mesh::TetMesh;
-use crate::sparse_ops::spmv;
+use crate::sparse_ops::{norm2, spmv};
 use crate::vec3::dot3;
 
 /// A conduction terminal: a named node set, either pinned (`r_ext = None`)
@@ -1422,7 +1422,14 @@ struct UnitPotential {
 }
 
 fn stable_norm(values: &[f64]) -> f64 {
-    values.iter().fold(0.0, |norm, &x| norm.hypot(x))
+    let norm = norm2(values);
+    // Use the ordinary norm while its sum of squares is normal. A weak
+    // excitation can otherwise disappear, or a finite large norm overflow.
+    if norm.is_finite() && norm >= f64::MIN_POSITIVE.sqrt() {
+        norm
+    } else {
+        values.iter().fold(0.0, |norm, &x| norm.hypot(x))
+    }
 }
 
 /// Unevaluated sum `hi + lo` (double-double), for refinement residuals.
