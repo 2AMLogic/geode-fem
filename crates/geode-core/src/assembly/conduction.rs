@@ -143,6 +143,7 @@ pub struct ConductanceSensitivity {
 
 struct RegionGradients<'a> {
     labels: &'a [Option<usize>],
+    unresolved_drive: Vec<Option<usize>>,
     dg: Vec<Vec<Vec<f64>>>,
 }
 
@@ -698,6 +699,8 @@ impl<M> ConductionSystem<M> {
     /// # Errors
     ///
     /// As for [`Self::conductance_matrix`], or for invalid design labels.
+    /// Returns [`ElectrostaticError::NotConverged`] when multiple unit
+    /// drives lose a design element's potential differences to roundoff.
     pub fn conductance_sensitivity(
         &self,
         mesh: &M,
@@ -722,6 +725,7 @@ impl<M> ConductionSystem<M> {
         let n = self.n_terminals();
         let mut gradients = RegionGradients {
             labels: regions,
+            unresolved_drive: vec![None; regions.len()],
             dg: vec![vec![vec![0.0; n]; n]; n_regions],
         };
         let (matrix, first) = self.compute_conductance_matrix(mesh, true, Some(&mut gradients))?;
@@ -754,12 +758,22 @@ impl<M> ConductionSystem<M> {
             max_residual = max_residual.max(rel);
             let field = (self.field)(mesh, &phi)?;
             for (t, drive) in dominant_drive.iter_mut().enumerate() {
-                if self.sigma[t] > 0.0
-                    && (self.element_nodes)(mesh, t)
-                        .iter()
-                        .all(|&node| phi[node as usize] > 0.5)
-                {
+                if self.sigma[t] == 0.0 {
+                    continue;
+                }
+                let nodes = (self.element_nodes)(mesh, t);
+                if nodes.iter().all(|&node| phi[node as usize] > 0.5) {
                     *drive = Some(i);
+                }
+                if let Some(gradients) = &mut sensitivity
+                    && let Some(region) = gradients.labels[t]
+                    && voltage_drop_at_roundoff(nodes, &phi)
+                    && let Some(other) = gradients.unresolved_drive[t].replace(i)
+                {
+                    return Err(ElectrostaticError::NotConverged(format!(
+                        "unresolved conductivity sensitivity in region {region}, element {t}: \
+                         drives {other} and {i} both have voltage differences at roundoff"
+                    )));
                 }
             }
             dv.push(self.terminal_drops(&phi, &v));
@@ -774,7 +788,12 @@ impl<M> ConductionSystem<M> {
         // drives, which resolve those differences near ground. An island
         // touching just one terminal then has exactly zero field.
         for (t, drive) in dominant_drive.into_iter().enumerate() {
-            if let Some(i) = drive {
+            // The zero-sum identity can recover one unresolved drive.
+            let recover = sensitivity
+                .as_ref()
+                .and_then(|gradients| gradients.unresolved_drive[t])
+                .or(drive);
+            if let Some(i) = recover {
                 let mut complement = [0.0; 3];
                 for (j, field) in fields.iter().enumerate() {
                     if j != i {
@@ -846,12 +865,26 @@ impl<M> ConductionSystem<M> {
     }
 }
 
+/// Near a nonzero common potential, the solve and field subtraction can
+/// consume several ulps of nodal voltage. At ground, zero is exact.
+fn voltage_drop_at_roundoff(nodes: &[u32], phi: &[f64]) -> bool {
+    let mut low = f64::INFINITY;
+    let mut high = f64::NEG_INFINITY;
+    for &node in nodes {
+        low = low.min(phi[node as usize]);
+        high = high.max(phi[node as usize]);
+    }
+    let scale = low.abs().max(high.abs());
+    scale > 0.0 && high - low <= 64.0 * f64::EPSILON * scale
+}
+
 /// `∇φ` on one tet from nodal values.
 fn grad_of(c: &[[f64; 3]; 4], tet: &[u32; 4], phi: &[f64]) -> [f64; 3] {
     let bg = tet_bary_grads(c);
     let mut g = [0.0_f64; 3];
-    for p in 0..4 {
-        let a = phi[tet[p] as usize];
+    // Barycentric gradients sum to zero; subtract the common offset first.
+    for p in 1..4 {
+        let a = phi[tet[p] as usize] - phi[tet[0] as usize];
         for d in 0..3 {
             g[d] += a * bg[p][d];
         }

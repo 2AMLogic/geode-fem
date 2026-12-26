@@ -543,6 +543,11 @@ fn conduction_sensitivity_open_circuit_and_invalid_parameters() {
             }
         }
     }
+    let mut rounded = s.clone();
+    rounded["sensitivity"]["fd_check"]["relative_step"] = json!(1e-18);
+    let msg = run(&dir, "conduction", "rounded-step", &rounded).unwrap_err();
+    assert!(msg.contains("distinct finite perturbations"), "{msg}");
+
     for (group, kind, why) in [
         ("layer1", "sigma", "insulating"),
         ("absent", "sigma", "absent"),

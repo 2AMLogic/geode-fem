@@ -506,3 +506,66 @@ fn conductance_sensitivity_matches_all_three_terminal_differences_and_euler() {
         }
     }
 }
+
+#[test]
+fn interior_layer_sensitivity_requires_resolved_voltage_differences() {
+    use geode_core::testing::mesh::box_mesh_with;
+
+    // Five layers in series, or a three-layer bar in parallel with a uniform
+    // bar sharing its two terminals. Only the center of the layered bar varies.
+    for parallel in [false, true] {
+        let nx = if parallel { 3 } else { 5 };
+        let ny = if parallel { 3 } else { 1 };
+        let mesh = box_mesh_with(
+            [nx, ny, 1],
+            [nx as f64, ny as f64, 1.0],
+            [0.0; 3],
+            |_, y, _| y != 1,
+        );
+        let mut terms = ends(&mesh, nx as f64);
+        for weak in [1e-6, if parallel { 1e-16 } else { 1e-15 }] {
+            let mut sigma = Vec::new();
+            let mut regions = Vec::new();
+            for t in 0..mesh.n_tets() {
+                let [x, y, _] = centroid(&mesh, t);
+                let layer = x.floor() as usize;
+                let center = nx / 2;
+                regions.push((y < 1.0 && layer == center).then_some(0));
+                sigma.push(if y < 1.0 && layer.abs_diff(center) == 1 {
+                    weak
+                } else {
+                    1.0
+                });
+            }
+            for _ in 0..2 {
+                terms.reverse();
+                let sys = assemble_conduction(&mesh, &sigma, &terms, ConductionOptions::default())
+                    .unwrap();
+                let result = sys.conductance_sensitivity(&mesh, &regions, 1);
+                if weak < 1e-14 {
+                    let error = result.unwrap_err();
+                    assert!(
+                        matches!(error, ElectrostaticError::NotConverged(_))
+                            && error
+                                .to_string()
+                                .contains("unresolved conductivity sensitivity"),
+                        "{error}"
+                    );
+                } else {
+                    let result = result.unwrap();
+                    // Unit cross section and center-layer length: the transfer
+                    // derivative is minus the squared current in the layered bar,
+                    // independent of current through the parallel branch.
+                    let branch_r = (nx - 2) as f64 + 2.0 / weak;
+                    let expected = -1.0 / (branch_r * branch_r);
+                    let transfer = result.dg_dsigma[0][0][1];
+                    assert!(rel(transfer, expected) < 1e-7, "{transfer} vs {expected}");
+                    if !parallel {
+                        let dr = -result.dg_dsigma[0][0][0] / result.matrix.g[0][0].powi(2);
+                        assert!(rel(dr, -1.0) < 1e-7, "dR/dσ = {dr}");
+                    }
+                }
+            }
+        }
+    }
+}

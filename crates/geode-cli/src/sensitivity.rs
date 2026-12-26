@@ -98,6 +98,9 @@ pub const FD_SCALE_FLOOR: f64 = 1e-2;
 /// component (e.g. a mutual inductance w.r.t. a region only one path's
 /// field fills) from being judged against central-difference round-off.
 pub fn rel_error(a: f64, b: f64, floor: f64) -> f64 {
+    if !a.is_finite() || !b.is_finite() {
+        return f64::NAN;
+    }
     let scale = a.abs().max(b.abs()).max(floor);
     if scale == 0.0 {
         0.0
@@ -220,10 +223,20 @@ fn finish(
             for (k, prm) in sens.parameters.iter().enumerate() {
                 let h = step * prm.value.abs();
                 let (p_plus, p_minus) = (prm.value + h, prm.value - h);
+                let width = p_plus - p_minus;
+                if !(p_minus < prm.value && prm.value < p_plus && width.is_finite()) {
+                    return Err(CliError::FdCheckFailed {
+                        detail: format!(
+                            "relative step {step:e} does not give distinct finite perturbations around {} for parameter `{}`",
+                            prm.value, prm.physical_group
+                        ),
+                        tolerance: tol,
+                    });
+                }
                 let plus = forward(k, p_plus)?;
                 let minus = forward(k, p_minus)?;
                 for c in 0..n_comp {
-                    let fd = (plus[c] - minus[c]) / (p_plus - p_minus);
+                    let fd = (plus[c] - minus[c]) / width;
                     let e = &mut entries[k * n_comp + c];
                     let floor = FD_SCALE_FLOOR * (e.value / prm.value).abs();
                     let rel = rel_error(e.gradient, fd, floor);
@@ -949,6 +962,8 @@ mod tests {
         assert!((rel_error(0.9, 1.0, 0.0) - 0.1).abs() < 1e-15);
         assert_eq!(rel_error(1.0, 0.0, 0.0), 1.0);
         assert!(rel_error(1.0, f64::NAN, 0.0).is_nan());
+        assert!(rel_error(0.0, f64::NAN, 0.0).is_nan());
+        assert!(rel_error(0.0, f64::INFINITY, 0.0).is_nan());
         // The floor only matters for components far below it.
         assert!((rel_error(1.0, 0.9, 1e-3) - 0.1).abs() < 1e-15);
         assert!((rel_error(1e-8, 2e-8, 1.0) - 1e-8).abs() < 1e-20);

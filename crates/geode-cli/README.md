@@ -1614,6 +1614,8 @@ consumed by that subcommand.
   perturbed matrix solves per parameter and reuses them for resistance,
   so only the conductance check counts these solves. A conducting component
   touching a single terminal contributes zero conductance and zero gradient.
+  If multiple unit drives lose a design element’s voltage drop to roundoff,
+  the solve reports the unresolved field even when FD checking is disabled.
 - **Capacitance observable.** The library's capacitance adjoint is P2,
   so the differentiated `C` is the P2 two-terminal capacitance, named
   `"c_farad_p2"` and reported as each entry's `value`; the report's own
