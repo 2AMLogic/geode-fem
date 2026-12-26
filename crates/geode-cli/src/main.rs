@@ -11,8 +11,8 @@
 //! geode capacitance <spec.json|spec.toml> [-o report.json] [--threads N] [--spice PATH [--spice-ret-pin]]
 //! geode conduction <spec.json|spec.toml> [-o report.json] [--threads N] [--outdir DIR]
 //! geode eqs <spec.json|spec.toml> [-o report.json] [--threads N]
-//! geode thermal <spec.json|spec.toml> [-o report.json] [--threads N]
-//! geode self-heating <spec.json|spec.toml> [-o report.json] [--threads N]
+//! geode thermal <spec.json|spec.toml> [-o report.json] [--threads N] [--outdir DIR]
+//! geode self-heating <spec.json|spec.toml> [-o report.json] [--threads N] [--outdir DIR]
 //! geode inductance <spec.json|spec.toml> [-o report.json] [--threads N]
 //!                   [--spice PATH [--spice-ret-pin] [--spice-positive-k]]
 //! geode optimize <spec.json|spec.toml> [-o report.json] [--outdir DIR] [--resume CHECKPOINT]
@@ -139,7 +139,7 @@ enum Command {
     /// temperatures (K), the generated power and the heat leaving through
     /// the fixed surfaces (W). Needs a spec with a `thermal` section and no
     /// `materials`, ports or frequencies.
-    Thermal(StaticArgs),
+    Thermal(HeatArgs),
     /// Electro-thermal Joule self-heating: a relaxed Picard iteration
     /// between the DC conduction solve and the steady heat solve with
     /// `sigma(T) = sigma_ref / (1 + alpha (T - T_ref))`. The report's
@@ -147,7 +147,7 @@ enum Command {
     /// status is 0 for all three. Needs a spec with a `self_heating` section
     /// and no `materials`, ports or frequencies.
     #[command(name = "self-heating")]
-    SelfHeating(StaticArgs),
+    SelfHeating(HeatArgs),
     /// Electro-quasi-static solve (`div(sigma grad phi + d/dt(eps grad phi))
     /// = 0`) between named terminals with optional floating conductors:
     /// either a transient under per-terminal waveforms (step / pulse /
@@ -224,6 +224,15 @@ struct StaticArgs {
     /// `GEODE_NUM_THREADS`). Default: the library defaults.
     #[arg(long, value_name = "N")]
     threads: Option<NonZeroUsize>,
+}
+
+#[derive(Args)]
+struct HeatArgs {
+    #[command(flatten)]
+    base: StaticArgs,
+    /// Write stress.vtu with displacement and stress when stress is evaluated.
+    #[arg(long, value_name = "DIR")]
+    outdir: Option<PathBuf>,
 }
 
 /// `geode conduction` arguments: the shared static-solve arguments plus
@@ -612,18 +621,18 @@ impl App for Cli {
                 let result = conduction::run(&a.spec, prov.clone(), outdir.as_deref(), window);
                 finish("conduction", prov, a.output.as_deref(), result)
             }
-            Command::Thermal(a) => {
+            Command::Thermal(HeatArgs { base: a, outdir }) => {
                 let threads = a.threads.map(NonZeroUsize::get);
                 let prov = Self::provenance(&a.spec, threads);
                 let _par = threads.map(apply_thread_cap);
-                let result = thermal::run(&a.spec, prov.clone());
+                let result = thermal::run(&a.spec, prov.clone(), outdir.as_deref());
                 finish("thermal", prov, a.output.as_deref(), result)
             }
-            Command::SelfHeating(a) => {
+            Command::SelfHeating(HeatArgs { base: a, outdir }) => {
                 let threads = a.threads.map(NonZeroUsize::get);
                 let prov = Self::provenance(&a.spec, threads);
                 let _par = threads.map(apply_thread_cap);
-                let result = thermal::run_self_heating(&a.spec, prov.clone());
+                let result = thermal::run_self_heating(&a.spec, prov.clone(), outdir.as_deref());
                 finish("self-heating", prov, a.output.as_deref(), result)
             }
             Command::Eqs(a) => {

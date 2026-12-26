@@ -130,6 +130,26 @@ impl OutDir {
         self.file_ref(name)
     }
 
+    /// Write SI displacement and Voigt stress in mesh order.
+    pub fn write_stress(
+        &self,
+        mesh: &TetMesh,
+        displacement: &[[f64; 3]],
+        stress: &[[f64; 6]],
+    ) -> Result<FileRef, CliError> {
+        let name = "stress.vtu";
+        let path = self.root.join(name);
+        geode_core::postproc::viz::write_vtu_fields(
+            &path,
+            mesh,
+            &[("displacement_m", displacement)],
+            &[],
+            &[("stress_pa", stress)],
+        )
+        .map_err(|err| CliError::Io { path, err })?;
+        self.file_ref(name)
+    }
+
     /// Serialize `value` as pretty JSON to `name`.
     pub fn write_json<T: Serialize>(&self, name: &str, value: &T) -> Result<FileRef, CliError> {
         let mut json = serde_json::to_string_pretty(value)?;

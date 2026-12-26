@@ -2186,6 +2186,36 @@
       ],
       "type": "object"
     },
+    "DisplacementSpec": {
+      "additionalProperties": false,
+      "description": "Prescribe displacement on a surface. Shared node components must agree.",
+      "properties": {
+        "components": {
+          "description": "Mask of fixed components in x, y, z order. At least one must be true.",
+          "items": {
+            "type": "boolean"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "surface": {
+          "description": "Surface physical group.",
+          "type": "string"
+        },
+        "value_m": {
+          "description": "Displacement in metres for each selected component, independent of mesh units.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "surface",
+        "components",
+        "value_m"
+      ],
+      "type": "object"
+    },
     "DrivenAccuracy": {
       "description": "Accuracy diagnostics of a driven report (issue #1265).",
       "properties": {
@@ -2807,6 +2837,38 @@
         "max_iters",
         "tol",
         "residual_tol"
+      ],
+      "type": "object"
+    },
+    "ElasticRegionSpec": {
+      "additionalProperties": false,
+      "description": "Temperature-independent isotropic material.",
+      "properties": {
+        "alpha_per_k": {
+          "description": "Linear thermal expansion coefficient in 1/K.",
+          "format": "double",
+          "type": "number"
+        },
+        "physical_group": {
+          "description": "Volume physical group.",
+          "type": "string"
+        },
+        "poisson_ratio": {
+          "description": "Dimensionless Poisson ratio, strictly between -1 and 0.5.",
+          "format": "double",
+          "type": "number"
+        },
+        "youngs_modulus_pa": {
+          "description": "Young's modulus in Pa, positive.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "physical_group",
+        "youngs_modulus_pa",
+        "poisson_ratio",
+        "alpha_per_k"
       ],
       "type": "object"
     },
@@ -7994,6 +8056,51 @@
       ],
       "type": "object"
     },
+    "RegionStress": {
+      "description": "Stress statistics over the tetrahedra of one volume group.",
+      "properties": {
+        "hydrostatic_range_pa": {
+          "description": "Minimum and maximum hydrostatic stress in Pa (tension positive).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "mean_stress_pa": {
+          "description": "Volume-weighted mean in Pa, ordered xx, yy, zz, yz, xz, xy.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 6,
+          "minItems": 6,
+          "type": "array"
+        },
+        "physical_group": {
+          "type": "string"
+        },
+        "von_mises_range_pa": {
+          "description": "Minimum and maximum von Mises stress in Pa.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      },
+      "required": [
+        "physical_group",
+        "mean_stress_pa",
+        "hydrostatic_range_pa",
+        "von_mises_range_pa"
+      ],
+      "type": "object"
+    },
     "RegionSummary": {
       "description": "One volume (3-D) or meridian surface (2-D axisymmetric) region.",
       "properties": {
@@ -8521,6 +8628,17 @@
           "description": "Always `\"ok\"` (failures produce an [`ErrorReport`]).",
           "type": "string"
         },
+        "stress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StressSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional thermoelastic stress analysis."
+        },
         "temperature_k": {
           "description": "Last nodal temperature (K), one entry per mesh node in the mesh\nfile's node order. Always present; on `runaway` / `not_converged`\nit is the last finite iterate (the initial temperature field if\nno iteration finished — check `has_thermal_solution`).",
           "items": {
@@ -8705,6 +8823,17 @@
             "$ref": "#/$defs/SelfHeatingRegionSpec"
           },
           "type": "array"
+        },
+        "stress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StressSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional thermoelastic stress analysis."
         },
         "terminals": {
           "description": "Voltage-driven terminal surfaces (`≥ 1`, distinct). A terminal may\nalso appear in `fixed_temperatures`.",
@@ -9588,6 +9717,100 @@
         }
       ]
     },
+    "StressSpec": {
+      "additionalProperties": false,
+      "description": "One-way, linear isotropic thermoelasticity on the temperature field.",
+      "properties": {
+        "constraints": {
+          "description": "Remove all translations and rotations of each body.",
+          "items": {
+            "$ref": "#/$defs/DisplacementSpec"
+          },
+          "type": "array"
+        },
+        "regions": {
+          "description": "Elastic constants for every heat region, each listed exactly once.",
+          "items": {
+            "$ref": "#/$defs/ElasticRegionSpec"
+          },
+          "type": "array"
+        },
+        "t_ref_k": {
+          "description": "Stress-free temperature in kelvin.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "t_ref_k",
+        "regions",
+        "constraints"
+      ],
+      "type": "object"
+    },
+    "StressSummary": {
+      "description": "Thermoelastic response or the reason the temperature field was unusable.",
+      "oneOf": [
+        {
+          "properties": {
+            "fields_file": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FileRef"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Present with `--outdir`."
+            },
+            "max_displacement_m": {
+              "description": "Largest nodal displacement magnitude in metres.",
+              "format": "double",
+              "type": "number"
+            },
+            "regions": {
+              "items": {
+                "$ref": "#/$defs/RegionStress"
+              },
+              "type": "array"
+            },
+            "status": {
+              "const": "evaluated",
+              "type": "string"
+            },
+            "warning": {
+              "description": "Interpretation of pointwise extrema.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "max_displacement_m",
+            "regions",
+            "warning"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "reason": {
+              "description": "Self-heating termination (runaway or not_converged).",
+              "type": "string"
+            },
+            "status": {
+              "const": "not_evaluated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "SweepSpec": {
       "additionalProperties": false,
       "description": "Frequency-sweep strategy of a driven / extract spec (additive in v1,\nissue #708).",
@@ -9729,6 +9952,17 @@
           "description": "Always `\"ok\"` (failures produce an [`ErrorReport`]).",
           "type": "string"
         },
+        "stress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StressSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional thermoelastic stress analysis."
+        },
         "temperature_k": {
           "description": "Nodal temperature (K), one entry per mesh node in the mesh file's\nnode order (`temperature_k[i]` is the node with 0-based index `i`,\ni.e. MSH node tag order as read).",
           "items": {
@@ -9825,6 +10059,17 @@
             "$ref": "#/$defs/ThermalRegionSpec"
           },
           "type": "array"
+        },
+        "stress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StressSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional thermoelastic stress analysis."
         }
       },
       "required": [

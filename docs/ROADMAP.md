@@ -34,8 +34,11 @@ Shipped in v0.10.0 (see `CHANGELOG.md` `[0.10.0]`):
 - **#837 periodic / Floquet: epic closed.** Since then the Floquet cell, its delta-gap feed, port sensitivities and an active-reflection golden run at p=2 (#1628, #1682–#1684).
 - **#1252 wide-scan element:** Phases 1–3 and Design A's parameterization, baseline, adjoint min-max run and CMA-ES comparison (#1535, #1536, #1578–#1580). Recorded in `benchmarks/tcda_design/`: the baseline worst case is −3.50 dB and the design reads −6.27 dB at p=1, passing the −4.50 dB kill floor; re-solved at p=2 the same outline reads −3.86 dB and misses the floor by 0.64 dB (`results_p2.toml`, #1581). The epic's −10 dB target was not reached at either order.
 - **#1251 open-PDK IC flow:** Phase 1a, volumetric σ and `∂/∂σ` (#1254), and the Phase 1b children: the gds2palace-format stackup reader, `scripts/gds2geode-layout.py` and the IHP 400 pH inductor run through `geode mesh --stackup` and `geode check` at 186,002 DOFs (#1288, `scripts/ihp-inductor/README.md`).
-- **Static, quasi-static and thermal solvers:** `geode conduction`, `geode eqs` (#1478, #1494), `geode thermal` and `geode self-heating` (#1804); axisymmetric (r, z) capacitance, conduction and EQS with periodic pulse-train convergence (#1974–#1978); the ball/box-averaged peak-field observable with its estimator and goal-oriented loop (#1480, #1481, #1767). Electromigration lifetime, Blech margin and Korhonen stress (#1558) are reported by `geode self-heating` per line (#2055). Thermo-elastic stress (#1557) is library only.
+- **Static, quasi-static and thermal solvers:** `geode conduction`, `geode eqs` (#1478, #1494), `geode thermal` and `geode self-heating` (#1804); axisymmetric (r, z) capacitance, conduction and EQS with periodic pulse-train convergence (#1974–#1978); the ball/box-averaged peak-field observable with its estimator and goal-oriented loop (#1480, #1481, #1767). Electromigration lifetime, Blech margin and Korhonen stress (#1558) are reported by `geode self-heating` per line (#2055).
 - **Papers:** the GEODE-vs-Palace comparison section (#1488) and the `docs/research/2026-11-14-palace-floquet-crosscheck.md` note (#1629), whose verdict is that Palace at the vendored pin can model the Design A cell.
+
+Since v0.10.0, `geode thermal` and `geode self-heating` can report one-way
+thermo-elastic stress and export displacement and stress to VTU (#1557, #2054).
 
 ## Now
 
@@ -67,7 +70,6 @@ Direction recorded in an epic, not yet filed or sequenced.
 - **#841 opt-in ROM gradient, P5b and P7.** P5b (CLI coverage) follows its library phases one sub-item at a time; P7 is a showcase design through `geode optimize`, verified by an independent re-mesh and by Palace.
 - **#1251 Phases 3–7:** probe-pad de-embedding, the freeform transformer parameterization, the `geode optimize` run with DRC constraints, calibration gradients, `geode calibrate` and `geode driven --corners`.
 - **#1252 Phase 7, the paper.** Its Phase 4 kill criterion decides the framing: a design result, or a method and measurement note.
-- **CLI exposure of thermo-elastic stress.** Library only today (`docs/research/self-heating-thermoelastic-electromigration.md`).
 - **Unplanned, no issue yet** (file one when a design needs it): wave-port field export; runtime GPU backend dispatch; hybrid ports in the adaptive sweep (the port mode is non-affine in ω, so research first).
 
 ## Blocked and waiting

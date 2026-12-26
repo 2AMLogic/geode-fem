@@ -1283,8 +1283,8 @@ cycle and the delivered energies are per cycle. Without the block a
 ## Steady heat and Joule self-heating (`geode thermal`, `geode self-heating`, issue #1804)
 
 ```text
-geode thermal      <spec.json|spec.toml> [-o report.json] [--threads N]
-geode self-heating <spec.json|spec.toml> [-o report.json] [--threads N]
+geode thermal      <spec.json|spec.toml> [-o report.json] [--threads N] [--outdir DIR]
+geode self-heating <spec.json|spec.toml> [-o report.json] [--threads N] [--outdir DIR]
 ```
 
 Both wrap `geode_core::assembly::thermal` (P1 tets, direct sparse LU). Each
@@ -1446,6 +1446,53 @@ object is `{"status": "not_evaluated", "reason": "not_converged" |
 Input errors (invalid spec, unresolved group, unlisted region, a singular or
 unconverged linear solve) exit non-zero with the usual `kind = "error"`
 report.
+
+### Thermo-elastic stress (issue #2054)
+
+Add `stress` inside either `thermal` or `self_heating` for a one-way,
+linear elastic solve using the nodal temperature field. For example, take
+the thermal bar above, set `source_w_m3` to zero and keep both ends at
+300 K. Name the faces at y = 0 and z = 0 `front` and `base`. Insert this
+member alongside `fixed_temperatures` in `thermal`.
+
+```json
+"stress": {
+  "t_ref_k": 220.0,
+  "regions": [
+    {"physical_group": "bar", "youngs_modulus_pa": 169e9,
+     "poisson_ratio": 0.3, "alpha_per_k": 2.6e-6}
+  ],
+  "constraints": [
+    {"surface": "left",  "components": [true, false, false], "value_m": 0.0},
+    {"surface": "right", "components": [true, false, false], "value_m": 0.0},
+    {"surface": "front", "components": [false, true, false], "value_m": 0.0},
+    {"surface": "base",  "components": [false, false, true], "value_m": 0.0}
+  ]
+}
+```
+
+Run `geode thermal bar.json --outdir results`. The bar expands freely in
+y and z. Restraining both ends in x gives σxx = −E α ΔT = −35.152 MPa
+for the uniform 80 K rise above the stress-free temperature `t_ref_k`.
+Compression is negative. The first entry of
+`stress.regions[0].mean_stress_pa` should be −35152000.
+
+List every heat region exactly once with positive Young's modulus (Pa),
+Poisson ratio strictly between −1 and 0.5 and linear expansion coefficient
+(1/K). Each true entry of the x, y, z mask prescribes `value_m` in metres
+regardless of mesh units. Prescriptions on shared node components must
+agree. Restrain all rigid translations and rotations, including possible
+rotations about a shared node or edge.
+
+The report gives `max_displacement_m` and each region's volume-averaged
+stress in xx, yy, zz, yz, xz, xy order, plus minimum and maximum hydrostatic
+and von Mises stresses (Pa). Pointwise peaks at re-entrant corners and
+material edges depend on mesh refinement. With `--outdir`, `stress.vtu`
+contains nodal `displacement_m` and per-tet `stress_pa` in the same order,
+with mesh coordinates in metres. A self-heating run that fails to converge
+returns only `stress.status = "not_evaluated"` and `stress.reason` equal
+to `not_converged` or `runaway`. It writes no stress file. Omitting the
+section leaves the report unchanged.
 
 Golden test: `tests/thermal_golden.rs` (uniformly heated bar against
 `T0 + q x(L−x)/(2k)` and the energy balance; converged, iteration-limit and

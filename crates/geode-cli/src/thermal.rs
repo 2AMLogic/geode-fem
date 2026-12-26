@@ -11,20 +11,24 @@ use std::path::Path;
 use std::time::Instant;
 
 use geode_core::assembly::conduction::ConductionTerminal;
+use geode_core::assembly::electrostatic::tet_p1_local;
 use geode_core::assembly::thermal::{
     PicardOptions, PicardStatus, ThermalDirichlet, ThermalOptions, solve_self_heating,
     solve_thermal,
 };
+use geode_core::assembly::thermoelastic::solve_thermoelastic;
 use geode_core::mesh::TetMesh;
 
 use crate::check::{conductor_summaries, mesh_summary};
 use crate::electromigration;
 use crate::error::CliError;
+use crate::export::OutDir;
+use crate::problem::stress::StressTarget;
 use crate::problem::{self, FixedTemperature, HeatRegion, Problem};
 use crate::report::{
     ElectromigrationSummary, FixedTemperatureSummary, HeatRegionSummary, HeatSolverStats,
-    Provenance, SelfHeatingReport, SelfHeatingSettingsSummary, ThermalReport,
-    ThermalSettingsSummary,
+    Provenance, RegionStress, SelfHeatingReport, SelfHeatingSettingsSummary, StressSummary,
+    ThermalReport, ThermalSettingsSummary,
 };
 use crate::spec::Analysis;
 
@@ -84,7 +88,11 @@ fn n_pinned(fixed: &[FixedTemperature]) -> usize {
 }
 
 /// `geode thermal`: load, solve and report.
-pub fn run(spec_path: &Path, provenance: Provenance) -> Result<ThermalReport, CliError> {
+pub fn run(
+    spec_path: &Path,
+    provenance: Provenance,
+    outdir: Option<&Path>,
+) -> Result<ThermalReport, CliError> {
     let p = problem::load(spec_path, Some(Analysis::Thermal))?;
     let target = p
         .thermal
@@ -114,6 +122,11 @@ pub fn run(spec_path: &Path, provenance: Provenance) -> Result<ThermalReport, Cl
         .copied()
         .fold(f64::NEG_INFINITY, f64::max);
     Ok(ThermalReport {
+        stress: target
+            .stress
+            .as_ref()
+            .map(|s| evaluate_stress(s, &mesh, &target.regions, &sol.temperature, outdir))
+            .transpose()?,
         provenance,
         kind: "thermal",
         status: "ok",
@@ -144,6 +157,7 @@ pub fn run(spec_path: &Path, provenance: Provenance) -> Result<ThermalReport, Cl
 pub fn run_self_heating(
     spec_path: &Path,
     provenance: Provenance,
+    outdir: Option<&Path>,
 ) -> Result<SelfHeatingReport, CliError> {
     let p = problem::load(spec_path, Some(Analysis::SelfHeating))?;
     let target = p
@@ -243,7 +257,21 @@ pub fn run_self_heating(
             },
         })
     };
+    let stress = match &target.stress {
+        None => None,
+        Some(s) if matches!(res.status, PicardStatus::Converged) => Some(evaluate_stress(
+            s,
+            &mesh,
+            &target.regions,
+            &res.temperature,
+            outdir,
+        )?),
+        Some(_) => Some(StressSummary::NotEvaluated {
+            reason: termination,
+        }),
+    };
     Ok(SelfHeatingReport {
+        stress,
         provenance,
         kind: "self_heating",
         status: "ok",
@@ -279,5 +307,70 @@ pub fn run_self_heating(
             max_rel_residual: res.thermal.as_ref().map(|t| t.residual),
             wall_time_s,
         },
+    })
+}
+
+fn evaluate_stress(
+    target: &StressTarget,
+    mesh: &TetMesh,
+    regions: &[HeatRegion],
+    temperature: &[f64],
+    outdir: Option<&Path>,
+) -> Result<StressSummary, CliError> {
+    let sol = solve_thermoelastic(
+        mesh,
+        &target.materials,
+        temperature,
+        target.t_ref_k,
+        &target.constraints,
+    )?;
+    let mut stats: Vec<_> = regions
+        .iter()
+        .map(|r| RegionStress {
+            physical_group: r.name.clone(),
+            mean_stress_pa: [0.; 6],
+            hydrostatic_range_pa: [f64::INFINITY, f64::NEG_INFINITY],
+            von_mises_range_pa: [f64::INFINITY, f64::NEG_INFINITY],
+        })
+        .collect();
+    let mut volumes = vec![0.; regions.len()];
+    for (i, tet) in mesh.tets.iter().enumerate() {
+        let region = target.region_index[i];
+        let r = &mut stats[region];
+        let (_, _, vol) = tet_p1_local(&tet.map(|n| mesh.nodes[n as usize]));
+        volumes[region] += vol;
+        for (sum, value) in r.mean_stress_pa.iter_mut().zip(sol.stress[i]) {
+            *sum += vol * value;
+        }
+        let [xx, yy, zz, yz, xz, xy] = sol.stress[i];
+        let vm = (0.5 * ((xx - yy).powi(2) + (yy - zz).powi(2) + (zz - xx).powi(2))
+            + 3. * (yz * yz + xz * xz + xy * xy))
+            .sqrt();
+        for (range, v) in [
+            (&mut r.hydrostatic_range_pa, sol.hydrostatic_stress[i]),
+            (&mut r.von_mises_range_pa, vm),
+        ] {
+            range[0] = range[0].min(v);
+            range[1] = range[1].max(v);
+        }
+    }
+    for (r, vol) in stats.iter_mut().zip(volumes) {
+        for v in &mut r.mean_stress_pa {
+            *v /= vol;
+        }
+    }
+    let max_displacement_m = sol
+        .displacement
+        .iter()
+        .map(|[x, y, z]| x.hypot(*y).hypot(*z))
+        .fold(0., f64::max);
+    let fields_file = OutDir::create_opt(outdir)?
+        .map(|dir| dir.write_stress(mesh, &sol.displacement, &sol.stress))
+        .transpose()?;
+    Ok(StressSummary::Evaluated {
+        max_displacement_m,
+        regions: stats,
+        warning: "Pointwise maxima at re-entrant corners or material edges depend on the mesh.",
+        fields_file,
     })
 }

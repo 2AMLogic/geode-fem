@@ -367,6 +367,14 @@ pub(super) fn resolve_thermal(
         .collect();
     let q_w_m3 = idx.iter().map(|&i| t.regions[i].source_w_m3).collect();
     Ok(ThermalTarget {
+        stress: stress::resolve(
+            t.stress.as_ref(),
+            &regions,
+            &idx,
+            tags,
+            &tagged.mesh,
+            surface,
+        )?,
         fixed: resolve_fixed(&t.fixed_temperatures, &tags.heat_fixed, surface)?,
         regions,
         k_w_m_k,
@@ -417,6 +425,14 @@ pub(super) fn resolve_self_heating(
         }
     }
     Ok(SelfHeatingTarget {
+        stress: stress::resolve(
+            h.stress.as_ref(),
+            &regions,
+            &idx,
+            tags,
+            &tagged.mesh,
+            surface,
+        )?,
         voltages_v: h.terminals.iter().map(|t| t.voltage_v).collect(),
         terminals,
         fixed: resolve_fixed(&h.fixed_temperatures, &tags.heat_fixed, surface)?,
