@@ -10,7 +10,7 @@ In Claude Code, invoke an installed skill via `/anvil:<skill>` (e.g. `/anvil:pap
 <!-- END ANVIL -->
 
 <!-- BEGIN REPO-SKILLS -->
-This repository has [Repo Skills](https://github.com/2AMLogic/repo) v0.31.2 installed —
+This repository has [Repo Skills](https://github.com/2AMLogic/repo) v0.31.7 installed —
 general repository hygiene and environment commands invoked as `/repo:<command>`. Run
 `/repo:help` for the command list, or see `.claude/skills/repo/SKILL.md` for the full
 guide. Hygiene commands apply safe, reversible fixes by default and report each

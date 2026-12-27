@@ -46,7 +46,7 @@ artifacts and revision-bound bank provenance.
 <!-- END SQUAD -->
 
 <!-- BEGIN REPO-SKILLS -->
-This repository has [Repo Skills](https://github.com/2AMLogic/repo) v0.31.2 installed —
+This repository has [Repo Skills](https://github.com/2AMLogic/repo) v0.31.7 installed —
 general repository hygiene and environment workflows invoked as `/repo-<command>` in
 Antigravity CLI (`agy`) or `$repo-<command>` in Codex CLI. Run `/repo-help` (`$repo-help`
 in Codex) for the command list, or see `.agents/skills/repo/SKILL.md` for the full guide.
