@@ -9,8 +9,21 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 - [2026-10](work_log/WORK_LOG_2026-10.md)
 
+### 2026-12-26
+
+- **PR #2077**: feat(cli): report thermoelastic stress for thermal and self-heating solves
+- **Issue #2054** (closed): geode thermal / self-heating: report thermo-elastic stress from an optional stress section
+- **PR #2063**: refactor(core): remove four uncalled geode-core methods
+- **Issue #2059** (closed): Remove four uncalled geode-core methods (HcurlSpace DOF counts, error_bracket, TransientScheme::newmark)
+- **PR #2075**: feat(core): add opt-in lumped-port ROM gradients with adjoint snapshots
+- **Issue #2057** (closed): [#841 P4] Opt-in reduced-order S-parameter gradient with adjoint snapshots and an error indicator (library)
+
 ### 2026-12-25
 
+- **PR #2074**: refactor(gmsh): share check_quality and run_gmsh across fixture generators
+- **Issue #2072** (closed): Share check_quality and run_gmsh across the reference/gmsh fixture generators
+- **PR #2071**: fix(geode-cli): say fits_direct_lu is a DOF limit and memory is not checked
+- **Issue #2069** (closed): geode check: fits_direct_lu is true for a p=2 solve that runs out of memory above 51 GB
 - **PR #2070**: bench: run the geode cookbook at element_order 1 and 2 (#2067)
 - **Issue #2067** (closed): Run the example corpus at p=2 before deciding the default element order (#1891)
 - **PR #2066**: Remove two uncalled Python helpers and an unused serde dependency
