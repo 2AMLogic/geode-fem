@@ -45,7 +45,6 @@ Run
 from __future__ import annotations
 
 import json
-import math
 import os
 import sys
 from pathlib import Path
@@ -61,64 +60,15 @@ FIXTURE_DIR = REPO_ROOT / "reference" / "fixtures" / "nedelec_local"
 _REPO_ROOT_STR = str(Path(__file__).resolve().parents[2])
 if _REPO_ROOT_STR not in sys.path:
     sys.path.insert(0, _REPO_ROOT_STR)
-from reference.fixture_utils import git_commit  # noqa: E402
+from reference.fixture_utils import (  # noqa: E402
+    anisotropic_tet,
+    git_commit,
+    inverted_tet,
+    ref_tet,
+    regular_tet,
+    sliver_tet,
+)
 from reference.numpy.nedelec_local_matrices import batched_nedelec_local_matrices  # noqa: E402
-
-
-def _ref_tet():
-    """Canonical reference tet — the affine map identity."""
-    return np.array(
-        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-        dtype=np.float64,
-    )
-
-
-def _regular_tet():
-    """Regular tetrahedron, unit edge length, centered at origin."""
-    raw = np.array(
-        [
-            [1.0, 1.0, 1.0],
-            [-1.0, -1.0, 1.0],
-            [-1.0, 1.0, -1.0],
-            [1.0, -1.0, -1.0],
-        ],
-        dtype=np.float64,
-    )
-    raw /= 2.0 * math.sqrt(2.0)
-    return raw
-
-
-def _anisotropic_tet():
-    """Reference tet stretched anisotropically (1, 0.5, 0.25)."""
-    base = _ref_tet()
-    scale = np.array([1.0, 0.5, 0.25], dtype=np.float64)
-    return base * scale
-
-
-def _sliver_tet():
-    """Near-degenerate sliver tet — v3 barely lifted out of the xy plane."""
-    return np.array(
-        [
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.3, 0.3, 1.0e-6],
-        ],
-        dtype=np.float64,
-    )
-
-
-def _inverted_tet():
-    """Reference tet with vertices 2 and 3 swapped — negative signed volume."""
-    return np.array(
-        [
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [0.0, 1.0, 0.0],
-        ],
-        dtype=np.float64,
-    )
 
 
 # Each tuple: (case_slug, builder_fn, description, per-field tolerance_abs).
@@ -137,7 +87,7 @@ def _inverted_tet():
 CASES = [
     (
         "canonical_reference_tet",
-        _ref_tet,
+        ref_tet,
         "Nédélec edge-element local matrices for the canonical reference tet "
         "[(0,0,0),(1,0,0),(0,1,0),(0,0,1)] — the affine identity. On this tet "
         "the per-edge entry K[0,0] = 4/3 exactly and M[0,0] = 1/12 exactly; "
@@ -148,7 +98,7 @@ CASES = [
     ),
     (
         "regular_tet",
-        _regular_tet,
+        regular_tet,
         "Nédélec edge-element local matrices for a regular tetrahedron "
         "(unit edge length, centered at origin). Same geometry as the P1 "
         "regular_tet fixture; included so the two reference sets can be "
@@ -157,7 +107,7 @@ CASES = [
     ),
     (
         "anisotropic_well_shaped",
-        _anisotropic_tet,
+        anisotropic_tet,
         "Nédélec edge-element local matrices for the reference tet scaled "
         "by (1, 0.5, 0.25) per axis — anisotropic but well-shaped. K "
         "entries scale up as the smaller axis shrinks.",
@@ -165,7 +115,7 @@ CASES = [
     ),
     (
         "near_degenerate_sliver",
-        _sliver_tet,
+        sliver_tet,
         "Nédélec edge-element local matrices for a near-coplanar sliver tet "
         "(v3.z = 1e-6) — small but strictly positive volume. Stress case "
         "for numerical stability of the closed-form K/M; K entries reach "
@@ -179,7 +129,7 @@ CASES = [
     ),
     (
         "inverted_tet",
-        _inverted_tet,
+        inverted_tet,
         "Nédélec edge-element local matrices for the reference tet with "
         "vertices 2 and 3 swapped — same |V| as canonical_reference_tet "
         "but negative signed volume. K and M are computed from V = |det|/6 "

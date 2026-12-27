@@ -5,11 +5,17 @@ namespace package; each script puts the repo root on ``sys.path`` first) by
 the ``gen_*`` fixture generators under ``reference/{numpy,jax,tf_java}``, the
 NumPy reference eigensolvers, and
 ``reference/driver/eigensolve_from_sidecar.py``.
+
+Also holds the five canonical tetrahedra shared by the P1 and Nédélec
+per-case local-matrix fixture generators
+(``reference/numpy/gen_{p1,nedelec}_local_per_case.py``), so the two
+fixture sets stay on identical geometry by construction.
 """
 
 from __future__ import annotations
 
 import inspect
+import math
 import subprocess
 from pathlib import Path
 
@@ -34,6 +40,62 @@ def interleave_c128(z: np.ndarray) -> list[float]:
     ``reference/SCHEMA.md`` "Complex encoding (c128)"."""
     z = np.ascontiguousarray(z, dtype=np.complex128).reshape(-1)
     return z.view(np.float64).tolist()
+
+
+def ref_tet():
+    """Canonical reference tet — the affine map identity."""
+    return np.array(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        dtype=np.float64,
+    )
+
+
+def regular_tet():
+    """Regular tetrahedron, unit edge length, centered at origin."""
+    raw = np.array(
+        [
+            [1.0, 1.0, 1.0],
+            [-1.0, -1.0, 1.0],
+            [-1.0, 1.0, -1.0],
+            [1.0, -1.0, -1.0],
+        ],
+        dtype=np.float64,
+    )
+    raw /= 2.0 * math.sqrt(2.0)
+    return raw
+
+
+def anisotropic_tet():
+    """Reference tet stretched anisotropically (1, 0.5, 0.25)."""
+    base = ref_tet()
+    scale = np.array([1.0, 0.5, 0.25], dtype=np.float64)
+    return base * scale
+
+
+def sliver_tet():
+    """Near-degenerate sliver tet — v3 barely lifted out of the xy plane."""
+    return np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.3, 0.3, 1.0e-6],
+        ],
+        dtype=np.float64,
+    )
+
+
+def inverted_tet():
+    """Reference tet with vertices 2 and 3 swapped — negative signed volume."""
+    return np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0],
+        ],
+        dtype=np.float64,
+    )
 
 
 def _deterministic_arpack_kwargs(n, solver, complex_pencil=False):
