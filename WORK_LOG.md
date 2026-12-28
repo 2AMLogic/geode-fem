@@ -9,6 +9,22 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 - [2026-10](work_log/WORK_LOG_2026-10.md)
 
+### 2026-12-28
+
+- **Issue #2056** (closed): geode conduction: gradient of the conductance matrix with respect to region conductivity
+- **PR #2076**: feat(conduction): differentiate conductance and resistance by region conductivity
+- **PR #2087**: chore(deps): bump jsonschema from 0.64.1 to 0.66.1
+- **PR #2086**: chore(deps): bump serde from 1.0.229 to 1.0.230 in the cargo-minor-patch group across 1 directory
+- **Issue #2084** (closed): Reuse one morphed problem for both geode optimize best-design artifacts
+- **PR #2085**: refactor(cli): reuse the one morphed problem for both best-design artifacts
+
+### 2026-12-27
+
+- **Issue #2080** (closed): Share identical tetrahedron inputs for P1 and Nédélec fixture generation
+- **PR #2082**: refactor(reference): share tet builders between P1 and Nédélec fixture generators
+- **Issue #2079** (closed): Bump jackson-databind and leave vendored code out of code scanning
+- **PR #2081**: chore(deps): bump jackson-databind to 2.18.11 in reference/tf_java/sphere_pec
+
 ### 2026-12-26
 
 - **PR #2077**: feat(cli): report thermoelastic stress for thermal and self-heating solves
