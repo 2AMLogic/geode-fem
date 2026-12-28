@@ -943,9 +943,12 @@ fn msh_text(t: &TaggedTetMesh) -> String {
 /// to the spec), the materials set, and each variable's `initial` / bounds
 /// re-based onto the new mesh (a `translate` parameter is `0` at its own
 /// mesh, so its bounds shift by the motion).
-fn best_spec_json(ev: &Evaluator<'_>, phys: &[f64], rest: &[PathBuf]) -> Result<String, CliError> {
-    let params = ev.params(phys);
-    let q = ev.morph(&params, false)?;
+fn best_spec_json(
+    ev: &Evaluator<'_>,
+    q: &Problem,
+    phys: &[f64],
+    rest: &[PathBuf],
+) -> Result<String, CliError> {
     let sens = ev.base.sensitivity.as_ref().expect("resolved");
     let mut spec = ev.base.spec.clone();
     spec.mesh.path = PathBuf::from(BEST_MESH_FILE);
@@ -1008,7 +1011,7 @@ fn write_best(
     write_atomic(&dir.join(BEST_MESH_FILE), msh_text(&q.tagged).as_bytes())?;
     write_atomic(
         &dir.join(BEST_SPEC_FILE),
-        best_spec_json(ev, phys, rest)?.as_bytes(),
+        best_spec_json(ev, &q, phys, rest)?.as_bytes(),
     )
 }
 
