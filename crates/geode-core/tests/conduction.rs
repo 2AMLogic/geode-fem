@@ -1025,3 +1025,151 @@ fn check_bridge(cells: usize) {
     let expected = 6.0 * w / (15.0 + 4.0 * w).powi(2);
     assert!(rel(result.dg_dsigma[1][0][2], expected) < 1e-9);
 }
+
+/// Disjoint `length`×1×1 bars along x, one per `(left, right)` terminal pair.
+fn bars<const N: usize>(
+    cells: usize,
+    length: f64,
+    ends: &[(usize, usize)],
+    mut terms: [ConductionTerminal; N],
+) -> (TetMesh, [ConductionTerminal; N]) {
+    use geode_core::testing::mesh::box_mesh;
+    let mut mesh = TetMesh {
+        nodes: Vec::new(),
+        tets: Vec::new(),
+        physical_groups: Default::default(),
+    };
+    for (bar, &(left, right)) in ends.iter().enumerate() {
+        let part = box_mesh([cells, 1, 1], [length, 1.0, 1.0]);
+        let offset = mesh.nodes.len() as u32;
+        for (node, &[x, y, z]) in part.nodes.iter().enumerate() {
+            mesh.nodes.push([x, y + 2.0 * bar as f64, z]);
+            if x == 0.0 || x == length {
+                let terminal = if x == 0.0 { left } else { right };
+                terms[terminal].nodes.push(offset + node as u32);
+            }
+        }
+        mesh.tets
+            .extend(part.tets.iter().map(|t| t.map(|v| v + offset)));
+    }
+    (mesh, terms)
+}
+
+#[test]
+fn a_strong_branch_does_not_certify_a_lost_field_in_another() {
+    // Bars 0 and 1 join a and b in parallel; bar 2 joins b and c. The
+    // design is bar 0's first cell plus bar 2, which has no field under a.
+    for r_b in [None, Some(1e-3)] {
+        for weak in [1e-16, 1e-32, 1e-33] {
+            let (mesh, mut terms) = bars(
+                2,
+                2.0,
+                &[(0, 1), (0, 1), (1, 2)],
+                [
+                    term("a", Vec::new(), Some(2.0)),
+                    term("b", Vec::new(), r_b),
+                    term("c", Vec::new(), None),
+                ],
+            );
+            let mut sigma = vec![1.0; mesh.n_tets()];
+            sigma[6..12].fill(weak);
+            let labels: Vec<_> = (0..mesh.n_tets())
+                .map(|t| (t < 6 || t >= 24).then_some(0))
+                .collect();
+            for _ in 0..2 {
+                terms.reverse();
+                let a = terms.iter().position(|t| t.name == "a").unwrap();
+                let sys = assemble_conduction(&mesh, &sigma, &terms, ConductionOptions::default())
+                    .unwrap();
+                match sys.conductance_sensitivity(&mesh, &labels, 1) {
+                    Ok(result) => {
+                        assert!(weak > 1e-20, "weak={weak} must be unresolved");
+                        if r_b.is_none() {
+                            let parallel = 1.0 / (1.0 / (1.0 + 1.0 / weak) + 0.5);
+                            let drop = parallel / (parallel + 2.0) / (1.0 + 1.0 / weak);
+                            let actual = result.dg_dsigma[0][a][a];
+                            assert!(rel(actual, drop * drop) < 1e-7, "{actual}");
+                        }
+                    }
+                    Err(ElectrostaticError::NotConverged(msg)) => {
+                        assert!(weak < 1e-20, "{msg}");
+                        assert!(msg.contains("unresolved conduct"), "{msg}");
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_bias_on_an_isolated_conductor_does_not_stall_refinement() {
+    let (mesh, terms) = bars(
+        10,
+        1.0,
+        &[(0, 1), (2, 3)],
+        ["a", "b", "c", "d"].map(|name| term(name, Vec::new(), None)),
+    );
+    let sigma = 5.8e7;
+    let sys = assemble_conduction(
+        &mesh,
+        &vec![sigma; mesh.n_tets()],
+        &terms,
+        ConductionOptions::default(),
+    )
+    .unwrap();
+    let delta = 2.0_f64.powi(-44);
+    let current = sigma * delta;
+    for bias in [0.0, -48.0, 48.0] {
+        for (v, i) in [
+            ([1.0 + delta, 1.0, bias, bias], current),
+            ([1.0, 1.0 + delta, bias, bias], -current),
+        ] {
+            let solution = sys.solve(&mesh, &v).unwrap();
+            assert!(rel(solution.terminal_current[0], i) < 1e-10);
+            assert!(rel(solution.terminal_current[1], -i) < 1e-10);
+            assert_eq!(&solution.terminal_current[2..], &[0.0, 0.0]);
+            assert!(rel(solution.power_volume, current * delta) < 1e-10);
+        }
+    }
+}
+
+#[test]
+fn a_separate_strip_does_not_certify_a_lost_blind_arm_field() {
+    use geode_core::testing::mesh::{box_mesh, box_mesh_with};
+    // A 50-row blind arm on a uniform conductor from a to b, plus a
+    // separate strip from b to c. Design: the arm's tip and the strip.
+    let mut mesh = box_mesh_with([3, 50, 1], [3.0, 50.0, 1.0], [0.0; 3], |x, y, _| {
+        y == 0 || x == 1
+    });
+    let mut terms = [
+        term("a", nodes_where(&mesh, |p| p[0] == 0.0), None),
+        term("b", nodes_where(&mesh, |p| p[0] == 3.0), None),
+        term("c", Vec::new(), None),
+    ];
+    let main = mesh.n_tets();
+    let mut labels: Vec<_> = (0..main)
+        .map(|t| (centroid(&mesh, t)[1] > 49.0).then_some(0))
+        .collect();
+    let strip = box_mesh([1, 1, 1], [1.0, 1.0, 1.0]);
+    let offset = mesh.nodes.len() as u32;
+    for (node, &[x, y, z]) in strip.nodes.iter().enumerate() {
+        mesh.nodes.push([x, y, z + 3.0]);
+        terms[if x == 0.0 { 1 } else { 2 }]
+            .nodes
+            .push(offset + node as u32);
+    }
+    mesh.tets
+        .extend(strip.tets.iter().map(|t| t.map(|v| v + offset)));
+    labels.resize(mesh.n_tets(), Some(0));
+    let sigma = vec![1.0; mesh.n_tets()];
+    let sys = assemble_conduction(&mesh, &sigma, &terms, ConductionOptions::default()).unwrap();
+    let error = sys
+        .conductance_sensitivity(&mesh, &labels, 1)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("unresolved conductivity sensitivity"),
+        "{error}"
+    );
+}
