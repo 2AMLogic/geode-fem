@@ -1074,7 +1074,7 @@ fn a_strong_branch_does_not_certify_a_lost_field_in_another() {
             let mut sigma = vec![1.0; mesh.n_tets()];
             sigma[6..12].fill(weak);
             let labels: Vec<_> = (0..mesh.n_tets())
-                .map(|t| (t < 6 || t >= 24).then_some(0))
+                .map(|t| (!(6..24).contains(&t)).then_some(0))
                 .collect();
             for _ in 0..2 {
                 terms.reverse();
