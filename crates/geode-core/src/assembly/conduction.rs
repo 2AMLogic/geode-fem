@@ -95,6 +95,8 @@ pub struct ConductionOptions {
     pub max_refine: usize,
     /// Relative residual limit. Current and power balance use the same
     /// tolerance with a roundoff floor, including for matrix unit drives.
+    /// For power the absolute roundoff allowance scales with the work
+    /// terms before cancellation.
     pub residual_tol: f64,
 }
 
@@ -249,6 +251,7 @@ pub struct ConductionSolution {
     /// Net supplied power (W), summed from work relative to a contact in each block.
     pub power_terminals: f64,
     /// `|P_volume + P_resistors − Σ V_i I_i| / max(|Σ V_i I_i|, tiny)`.
+    /// The reported mismatch includes roundoff from cancelling work terms.
     pub power_rel_mismatch: f64,
     /// Relative residual of the applied drive, or the largest unit-drive
     /// residual when the solution accompanies a conductance matrix.
@@ -1060,6 +1063,7 @@ impl<M> ConductionSystem<M> {
         currents: &[Dd],
         dissipated: Dd,
         supplied: Dd,
+        work_roundoff: f64,
     ) -> Result<(), ElectrostaticError> {
         // Normalize before summing so that an independent load cannot hide
         // a current defect in a weak branch.
@@ -1074,13 +1078,22 @@ impl<M> ConductionSystem<M> {
                 .hi
                 .abs()
         };
-        let power_rel_mismatch = relative_power_mismatch(dissipated, supplied);
         let tol = self.balance_tolerance();
+        // The independent reactions are recovered from binary64 fields and
+        // geometry. A small net work can be a difference of much larger
+        // terms even within a single connected block. Allow rounding at
+        // that absolute work scale, while keeping the residual tolerance
+        // relative to the net power and the current check independent.
+        let power_error = (dissipated - supplied).hi.abs();
+        let power_scale = supplied.hi.abs().max(f64::MIN_POSITIVE);
+        let power_rel_mismatch = power_error / power_scale;
+        let power_limit = tol * power_scale + work_roundoff;
         if currents.iter().any(|i| !i.hi.is_finite())
             || !imbalance.is_finite()
             || imbalance > tol
             || !power_rel_mismatch.is_finite()
-            || power_rel_mismatch > tol
+            || !power_limit.is_finite()
+            || power_error > power_limit
         {
             return Err(ElectrostaticError::NotConverged(format!(
                 "unresolved conduction in electrical block {block}: \
@@ -1113,9 +1126,15 @@ impl<M> ConductionSystem<M> {
             }
         }
         for &(contact, element, weight) in &self.reactions {
-            let j = field[element].map(|e| self.sigma[element] * e);
+            // Preserve the low parts of the reaction products through the
+            // terminal-work contraction, which can amplify their rounding.
+            let reaction = weight
+                .iter()
+                .zip(field[element])
+                .map(|(&w, e)| Dd::product(self.sigma[element], e) * Dd::from(w))
+                .sum::<Dd>();
             let current = &mut local_currents[self.element_block[element].unwrap()][contact];
-            *current = *current + Dd::from(dot3(weight, j));
+            *current = *current + reaction;
         }
 
         let mut balance = TerminalBalance {
@@ -1146,24 +1165,27 @@ impl<M> ConductionSystem<M> {
                 .zip(local.iter())
                 .max_by(|(_, a), (_, b)| a.hi.abs().total_cmp(&b.hi.abs()))
                 .map_or(Dd::default(), |(&k, _)| voltages[k]);
-            let supplied = contacts
-                .iter()
-                .zip(local.iter())
-                .map(|(&k, &current)| {
-                    let drop = voltages[k] - reference;
-                    if drop.hi.is_finite() {
-                        drop * current
-                    } else {
-                        // Opposite finite biases can have an unrepresentable span.
-                        voltages[k] * current - reference * current
-                    }
-                })
-                .sum::<Dd>();
+            let mut supplied = Dd::default();
+            let mut work_roundoff = 0.0;
+            for (&k, &current) in contacts.iter().zip(local.iter()) {
+                let drop = voltages[k] - reference;
+                let work = if drop.hi.is_finite() {
+                    drop * current
+                } else {
+                    // Opposite finite biases can have an unrepresentable span.
+                    voltages[k] * current - reference * current
+                };
+                supplied = supplied + work;
+                // Scale each term before summing to keep the error bound
+                // finite even if the sum of absolute work would overflow.
+                work_roundoff += (64.0 * f64::EPSILON) * work.hi.abs();
+            }
             self.check_balance(
                 block,
                 local,
                 local_volume_power[block] + resistor_power,
                 supplied,
+                work_roundoff,
             )?;
             balance.power_resistors = balance.power_resistors + resistor_power;
             balance.power_terminals = balance.power_terminals + supplied;
@@ -1777,6 +1799,51 @@ mod tests {
     use super::*;
     use crate::testing::mesh::box_mesh;
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn power_roundoff_allowance_preserves_balance_checks() {
+        let mesh = box_mesh([1, 1, 1], [1.0, 1.0, 1.0]);
+        let terminals = [0.0, 1.0].map(|x| ConductionTerminal {
+            name: x.to_string(),
+            nodes: mesh
+                .nodes
+                .iter()
+                .enumerate()
+                .filter_map(|(n, p)| (p[0] == x).then_some(n as u32))
+                .collect(),
+            r_ext: None,
+        });
+        let sys = assemble_conduction(
+            &mesh,
+            &vec![1.0; mesh.n_tets()],
+            &terminals,
+            ConductionOptions::default(),
+        )
+        .unwrap();
+        let balanced = [1.0, -1.0].map(Dd::from);
+        let supplied = Dd::from(1.0);
+        let dissipated = Dd::from(1.0 + 3e-10);
+        // This mismatch exceeds the ordinary relative tolerance but is
+        // within the rounding budget of a cancelling work sum.
+        assert!(
+            sys.check_balance(0, &balanced, dissipated, supplied, 0.0)
+                .is_err()
+        );
+        assert!(
+            sys.check_balance(0, &balanced, dissipated, supplied, 4e-10)
+                .is_ok()
+        );
+        assert!(
+            sys.check_balance(0, &balanced, Dd::from(1.0 + 1e-6), supplied, 4e-10)
+                .is_err()
+        );
+        // The power allowance cannot relax the independent current check.
+        let imbalanced = [1.0, -1.0 + 3e-10].map(Dd::from);
+        assert!(
+            sys.check_balance(0, &imbalanced, dissipated, supplied, 4e-10)
+                .is_err()
+        );
+    }
 
     #[test]
     fn forward_solver_respects_zero_refinement_budget() {

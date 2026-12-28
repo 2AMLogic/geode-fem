@@ -65,7 +65,9 @@ use geode_core::adjoint::{capacitance_adjoint_gradient_p2, inductance_adjoint_se
 use geode_core::assembly::conduction::{
     ConductionOptions, ConductionTerminal, assemble_conduction,
 };
-use geode_core::assembly::electrostatic::{Electrode, assemble_electrostatic_p2};
+use geode_core::assembly::electrostatic::{
+    Electrode, ElectrostaticError, assemble_electrostatic_p2,
+};
 use geode_core::assembly::magnetostatic3d::{
     CurrentTerminal, assemble_magnetostatic3d, extract_inductance,
 };
@@ -344,14 +346,33 @@ pub fn conduction(
         .expect("resolved conduction")
         .sigma_s_m;
     let n = terminals.len();
+    // The core certifies the regional integral in mesh units. Apply the
+    // same representability requirement after converting to SI, before
+    // either report can treat a rounded-away derivative as a genuine zero.
+    let mut grad = Vec::with_capacity(dg.len());
+    for (k, matrix) in dg.iter().enumerate() {
+        let mut row = Vec::with_capacity(n * n);
+        for (c, &value) in matrix.iter().flatten().enumerate() {
+            let scaled = value * scale;
+            if value != 0.0 && scaled.abs() < f64::MIN_POSITIVE {
+                return Err(ElectrostaticError::NotConverged(format!(
+                    "unresolved conductivity sensitivity in region `{}`, drives ({}, {}): energy underflow in SI",
+                    sens.parameters[k].physical_group, c / n, c % n
+                )).into());
+            }
+            row.push(scaled);
+        }
+        grad.push(row);
+    }
+    let resistance_gradients = resistance.map(|r| Gradients {
+        components: vec![(vec![], r)],
+        grad: grad.iter().map(|d| vec![-(d[0] * r) * r]).collect(),
+    });
     let gradients = Gradients {
         components: (0..n * n)
             .map(|c| (vec![c / n, c % n], g[c / n][c % n]))
             .collect(),
-        grad: dg
-            .iter()
-            .map(|d| d.iter().flatten().map(|x| x * scale).collect())
-            .collect(),
+        grad,
     };
     let mut perturbed_r = std::collections::HashMap::new();
     let forward = |k: usize, value: f64| -> Result<Vec<f64>, CliError> {
@@ -376,15 +397,8 @@ pub fn conduction(
         forward,
         t0,
     )?;
-    let Some(r) = resistance else {
+    let Some(gradients) = resistance_gradients else {
         return Ok((conductance, None));
-    };
-    let gradients = Gradients {
-        components: vec![(vec![], r)],
-        grad: dg
-            .iter()
-            .map(|d| vec![-(d[0][0] * scale * r) * r])
-            .collect(),
     };
     let mut report = finish(
         sens,

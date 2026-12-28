@@ -1669,16 +1669,18 @@ consumed by that subcommand.
   unit-drive fields. Where field accuracy requires refinement, the solver
   evaluates residuals beyond double precision and uses the existing LU
   factors for corrections. Each electrical block must conserve current and
-  power, evaluated using voltage differences within the block. The summed
+  power, evaluated using voltage differences within the block. The power
+  check accounts for roundoff in cancelling terminal work terms. The summed
   boundary currents for each drive must agree with its conductance column.
   Requesting gradients adds no back-solves. Near-zero entries (for example,
   a balanced bridge) carry only an absolute error. The run fails with
   `solve_failed` when the refinement
   does not converge, when a coupled potential has only roundoff-scale
   terminal anchoring or unit drives fail to sum to 1 V within √ε (about
-  1.5 × 10⁻⁸ V), or when a region's energy underflows. If the field over
-  a design region is too small to distinguish from potential roundoff and
-  the remaining local residual under every unit drive, the solver reports
+  1.5 × 10⁻⁸ V), or when a region's energy underflows in mesh or SI
+  units. If the field over a design region is too small to distinguish
+  from potential roundoff and the remaining local residual under every
+  unit drive, the solver reports
   an unresolved sensitivity. Components known from connectivity to be
   equipotential retain their exact zero derivative. These checks run with
   FD disabled.

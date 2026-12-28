@@ -494,15 +494,85 @@ fn underflowing_energy_cannot_certify_zero_resistance_derivative() {
     let mut s = split_bar();
     s["materials"][0]["conductivity_s_m"] = json!(1e-162);
     s["materials"][1]["conductivity_s_m"] = json!(1.0);
-    s["sensitivity"] = json!({
-        "parameters": [{"physical_group": "layer1", "kind": "sigma"}],
-        "fd_check": {}
+    // Rescale the shipped mesh by a power of two without changing its
+    // physical size. The energy is normal in mesh units at the large scale,
+    // but remains unrepresentable in SI.
+    let original = Path::new(s["mesh"]["path"].as_str().unwrap());
+    let tagged = geode_core::mesh::read_tagged_tet_mesh(&std::fs::read(original).unwrap()).unwrap();
+    let factor = 2.0_f64.powi(54);
+    let nodes: Vec<_> = tagged
+        .mesh
+        .nodes
+        .iter()
+        .map(|p| p.map(|x| x * factor))
+        .collect();
+    let tets = [1, 2].map(|tag| {
+        tagged
+            .tets_with_tag(tag)
+            .iter()
+            .map(|&i| tagged.mesh.tets[i as usize])
+            .collect::<Vec<_>>()
     });
-    for terminals in [["a", "b"], ["b", "a"]] {
-        s["conduction"]["terminals"] = json!(terminals);
-        let (code, msg) = cli_support::run_err_in(&dir, "conduction", "underflow", s.clone());
-        assert_eq!(code, "solve_failed", "{msg}");
-        assert!(msg.contains("energy underflow"), "{msg}");
+    let surfaces = [11, 12, 13].map(|tag| tagged.triangles_with_tag(tag));
+    let scaled_path = dir.join("scaled.msh");
+    std::fs::write(
+        &scaled_path,
+        msh::write_msh_volumes(
+            &nodes,
+            &[(1, "layer1", &tets[0]), (2, "layer2", &tets[1])],
+            &[
+                (11, "a", &surfaces[0]),
+                (12, "b", &surfaces[1]),
+                (13, "plate", &surfaces[2]),
+            ],
+        ),
+    )
+    .unwrap();
+    for scaled in [false, true] {
+        if scaled {
+            s["mesh"]["path"] = json!(scaled_path);
+            s["mesh"]["length_unit_m"] = json!(UNIT_M / factor);
+        }
+        for fd in [false, true] {
+            s["sensitivity"] = json!({
+                "parameters": [{"physical_group": "layer1", "kind": "sigma"}]
+            });
+            if fd {
+                s["sensitivity"]["fd_check"] = json!({});
+            }
+            for terminals in [["a", "b"], ["b", "a"]] {
+                s["conduction"]["terminals"] = json!(terminals);
+                s["materials"][0]["conductivity_s_m"] = json!(1e-162);
+                let (code, msg) =
+                    cli_support::run_err_in(&dir, "conduction", "underflow", s.clone());
+                assert_eq!(code, "solve_failed", "{msg}");
+                assert!(msg.contains("energy underflow"), "{msg}");
+                if scaled {
+                    assert!(msg.contains("in SI"), "{msg}");
+                }
+
+                // A representable high-contrast derivative must remain
+                // accurate in both sets of units.
+                s["materials"][0]["conductivity_s_m"] = json!(1e-140);
+                let report = run(&dir, "conduction", "representable", &s).unwrap();
+                let resistance = 50.0 * (1.0 + 1e140);
+                assert!(rel(report["resistance_ohm"].as_f64().unwrap(), resistance) < 1e-10);
+                let dr = report["resistance_sensitivities"]["entries"][0]["gradient"]
+                    .as_f64()
+                    .unwrap();
+                assert!(rel(dr, -50.0) < 1e-10, "{dr:e}");
+                let dg = 50.0 / (resistance * resistance);
+                for (entry, expected) in report["sensitivities"]["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .zip([dg, -dg, -dg, dg])
+                {
+                    let actual = entry["gradient"].as_f64().unwrap();
+                    assert!(rel(actual, expected) < 1e-10, "{actual:e} vs {expected:e}");
+                }
+            }
+        }
     }
 }
 

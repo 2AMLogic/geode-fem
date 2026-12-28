@@ -415,6 +415,94 @@ fn self_heating_power_is_invariant_under_an_independent_bar_bias() {
 }
 
 #[test]
+fn self_heating_power_balance_with_weakly_coupled_biased_rails() {
+    use geode_core::testing::mesh::box_mesh;
+
+    let dir = Scratch::new("geode-", "self-heating-coupled-rails");
+    let mesh = box_mesh([12, 3, 1], [3.0, 3.0, 1.0]);
+    let names = ["lower", "coupling", "upper"];
+    let contact_names = ["a", "b", "c", "d"];
+    let mut bands: [Vec<_>; 3] = std::array::from_fn(|_| Vec::new());
+    for &tet in &mesh.tets {
+        bands[mesh.nodes[tet[0] as usize][1] as usize].push(tet);
+    }
+    let volumes = std::array::from_fn::<_, 3, _>(|i| (i as i32 + 1, names[i], bands[i].as_slice()));
+    let faces = mesh.boundary_faces();
+    let contacts = [(0.0, 0.0), (3.0, 0.0), (0.0, 2.0), (3.0, 2.0)].map(|(x, y)| {
+        faces
+            .iter()
+            .copied()
+            .filter(|face| {
+                face.iter().all(|&n| {
+                    let p = mesh.nodes[n as usize];
+                    p[0] == x && p[1] >= y && p[1] <= y + 1.0
+                })
+            })
+            .collect::<Vec<_>>()
+    });
+    let surfaces = std::array::from_fn::<_, 4, _>(|i| {
+        (11 + i as i32, contact_names[i], contacts[i].as_slice())
+    });
+    let path = dir.join("coupled.msh");
+    std::fs::write(
+        &path,
+        msh::write_msh_volumes(&mesh.nodes, &volumes, &surfaces),
+    )
+    .unwrap();
+
+    let delta = 2.0_f64.powi(-19);
+    let regions: Vec<_> = names
+        .into_iter()
+        .zip([5.8e7, 1e-10, 4.64e7])
+        .map(|(name, sigma)| {
+            json!({"physical_group": name, "sigma_ref_s_m": sigma, "alpha_per_k": 0.0,
+               "t_ref_k": T0, "conductivity_w_m_k": 40.0})
+        })
+        .collect();
+    let fixed: Vec<_> = contact_names
+        .iter()
+        .map(|surface| json!({"surface": surface, "temperature_k": T0}))
+        .collect();
+    // Independent 80-digit P1 reference: assemble the tetrahedral stiffness,
+    // eliminate the pinned nodes and solve by pivoted Gaussian elimination.
+    let reference = 3.382956332706451e-7;
+    let reference_currents = [
+        0.07375081379488333,
+        -0.07375081380928333,
+        0.029500325528033333,
+        -0.029500325513633333,
+    ];
+    let voltages = [2.0 * delta, 0.0, 48.0 + delta, 48.0];
+    for factor in [1.0, 3.0] {
+        for order in [[0, 1, 2, 3], [3, 2, 1, 0]] {
+            let terminals = order
+                .map(|i| json!({"surface": contact_names[i], "voltage_v": factor * voltages[i]}));
+            let s = spec(
+                &path,
+                "self_heating",
+                json!({
+                    "regions": regions, "terminals": terminals, "fixed_temperatures": fixed,
+                    "initial_temperature_k": T0
+                }),
+            );
+            let report = run(&dir, "self-heating", "coupled-rails", &s).unwrap();
+            assert_eq!(report["termination"], "converged");
+            let expected = reference * factor * factor;
+            assert!((f(&report["source_power_w"]) / expected - 1.0).abs() < 1e-10);
+            for (current, i) in report["terminal_current_a"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(order)
+            {
+                let expected = factor * reference_currents[i];
+                assert!((f(current) / expected - 1.0).abs() < 1e-10);
+            }
+        }
+    }
+}
+
+#[test]
 fn self_heating_power_uses_local_voltage_differences_between_ideal_taps() {
     let dir = Scratch::new("geode-", "self-heating-ideal-taps");
     let delta = 2.0_f64.powi(-24);
