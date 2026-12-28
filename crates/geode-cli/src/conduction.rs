@@ -82,17 +82,35 @@ pub fn run(
 
     let t0 = Instant::now();
     let opts = ConductionOptions::default();
-    let (gm, sol) = if let Some(tri) = &p.tagged_tri {
+    let (gm, sol, gradients) = if let Some(tri) = &p.tagged_tri {
         if window.is_some() || out.is_some() {
             return Err(CliError::InvalidSpec(
                 "--window-edge-m and --outdir require a 3-D conduction mesh".into(),
             ));
         }
-        assemble_conduction_axisymmetric(&tri.mesh, &target.sigma_s_m, &terminals, opts)?
-            .conductance_matrix_with_first_solution(&tri.mesh)?
+        let (gm, sol) =
+            assemble_conduction_axisymmetric(&tri.mesh, &target.sigma_s_m, &terminals, opts)?
+                .conductance_matrix_with_first_solution(&tri.mesh)?;
+        (gm, sol, None)
     } else {
-        assemble_conduction(mesh, &target.sigma_s_m, &terminals, opts)?
-            .conductance_matrix_with_first_solution(mesh)?
+        let sys = assemble_conduction(mesh, &target.sigma_s_m, &terminals, opts)?;
+        if let Some(sens) = &p.sensitivity {
+            // Label only the requested regions, in parameter order.
+            let mut labels = vec![None; sens.n_regions];
+            for (k, prm) in sens.parameters.iter().enumerate() {
+                labels[prm.region] = Some(k);
+            }
+            let regions: Vec<_> = sens.region_of_tet.iter().map(|&r| labels[r]).collect();
+            let result = if terminals.len() == 2 {
+                sys.conductance_sensitivity_for_resistance(mesh, &regions, sens.parameters.len())?
+            } else {
+                sys.conductance_sensitivity(mesh, &regions, sens.parameters.len())?
+            };
+            (result.matrix, result.first, Some((sens, result.dg_dsigma)))
+        } else {
+            let (gm, sol) = sys.conductance_matrix_with_first_solution(mesh)?;
+            (gm, sol, None)
+        }
     };
     let wall_time_s = t0.elapsed().as_secs_f64();
 
@@ -100,6 +118,22 @@ pub fn run(
     v[0] = 1.0;
 
     let g_siemens = scaled_matrix(&gm.g, scale, "conductance")?;
+    // Report a resistance only when a conducting path links the two
+    // terminals. With no path the transfer conductance is zero while the
+    // diagonal can hold a roundoff-level positive residue whose
+    // reciprocal is a meaningless finite "resistance".
+    let resistance_ohm = (terminals.len() == 2
+        && g_siemens[0][0] > 0.0
+        && -0.5 * (g_siemens[0][1] + g_siemens[1][0]) > 1e-9 * g_siemens[0][0])
+        .then(|| g_siemens[0][0].recip())
+        .filter(|r| r.is_finite());
+    let (sensitivities, resistance_sensitivities) = if let Some((sens, dg)) = gradients {
+        let (g, r) =
+            crate::sensitivity::conduction(&p, sens, &terminals, &g_siemens, resistance_ohm, &dg)?;
+        (Some(g), r)
+    } else {
+        (None, None)
+    };
     let terminal_current_a: Vec<f64> = sol.terminal_current.iter().map(|i| i * scale).collect();
     let n_nodes = p.n_mesh_nodes();
     let n_pinned: usize = target
@@ -219,15 +253,9 @@ pub fn run(
         regions: region_summaries(&p),
         conduction: settings,
         terminals: gm.names.clone(),
-        // Report a resistance only when a conducting path links the two
-        // terminals. With no path the transfer conductance is zero while the
-        // diagonal can hold a roundoff-level positive residue whose
-        // reciprocal is a meaningless finite "resistance".
-        resistance_ohm: (terminals.len() == 2
-            && g_siemens[0][0] > 0.0
-            && -0.5 * (g_siemens[0][1] + g_siemens[1][0]) > 1e-9 * g_siemens[0][0])
-            .then(|| g_siemens[0][0].recip())
-            .filter(|r| r.is_finite()),
+        resistance_ohm,
+        sensitivities,
+        resistance_sensitivities,
         g_siemens,
         max_rel_asymmetry: gm.max_rel_asymmetry(),
         max_rel_row_sum: gm.max_rel_row_sum(),

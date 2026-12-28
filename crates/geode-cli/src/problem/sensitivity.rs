@@ -42,9 +42,11 @@ pub(super) fn validate_sensitivity(spec: &ProblemSpec, analysis: Analysis) -> Re
     }
     match analysis {
         Analysis::Conduction => {
-            return Err(invalid(
-                "`sensitivity` is not supported for a `conduction` spec in schema v1",
-            ));
+            if spec.mesh.geometry == MeshGeometry::Axisymmetric {
+                return Err(invalid(
+                    "conduction `sensitivity` requires a 3-D tetrahedral mesh, axisymmetric meshes are unsupported",
+                ));
+            }
         }
         Analysis::Eqs => {
             return Err(invalid(
@@ -146,6 +148,7 @@ pub(super) fn validate_sensitivity(spec: &ProblemSpec, analysis: Analysis) -> Re
     for (i, prm) in sens.parameters.iter().enumerate() {
         use SensitivityParameterKind as K;
         let allowed: &[SensitivityParameterKind] = match analysis {
+            Analysis::Conduction => &[K::Sigma],
             Analysis::Inductance => &[K::NuR, K::MuR],
             Analysis::Driven => &[
                 K::EpsR,
@@ -164,15 +167,14 @@ pub(super) fn validate_sensitivity(spec: &ProblemSpec, analysis: Analysis) -> Re
         let label = parameter_label(prm);
         if !allowed.contains(&prm.kind) {
             let names: Vec<&str> = allowed.iter().map(|k| k.name()).collect();
-            let why = if analysis != Analysis::Driven
-                && !matches!(prm.kind, K::EpsR | K::NuR | K::MuR)
-            {
-                " (`eps_r_imag`, `tan_delta`, `sigma`, `shape` and the `wall_*` kinds are driven-spec \
-                 parameters of the N-port S-matrix adjoint, Epic #841 Phase 5a; this analysis's \
-                 adjoint has no loss, shape or wall gradient in the CLI yet)"
-            } else {
-                ""
-            };
+            let why =
+                if analysis != Analysis::Driven && !matches!(prm.kind, K::EpsR | K::NuR | K::MuR) {
+                    " (`eps_r_imag`, `tan_delta`, `shape` and the `wall_*` kinds are driven-spec \
+                 parameters of the N-port S-matrix adjoint, Epic #841 Phase 5a; \
+                 `sigma` is available for driven and 3-D conduction specs)"
+                } else {
+                    ""
+                };
             return Err(invalid(format!(
                 "sensitivity.parameters[{i}] ({label}): kind `{}` is not a parameter of the {} \
                  observable; supported kinds: `{}`{why}",
@@ -579,6 +581,11 @@ pub(super) fn resolve_sensitivity(
                 ))
             })?;
             let r = &regions[region];
+            if analysis == Analysis::Conduction && r.sigma_s_m == 0.0 {
+                return Err(invalid(format!(
+                    "sensitivity parameter `{group}` is insulating: conduction needs a positive `conductivity_s_m` in each design region (unlisted groups have zero conductivity)"
+                )));
+            }
             if let Some(diag) = r.eps_r_diag {
                 // An anisotropic group: `eps_r` is its three diagonal
                 // components, each ∂/∂Re ε_aa at Re ε_aa (issue #1259).

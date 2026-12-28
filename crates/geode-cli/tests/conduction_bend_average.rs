@@ -451,17 +451,27 @@ fn uniform_bar_window_si_values_ratios_and_coverage() {
     assert!(rel(q["value"].as_f64().unwrap(), joule_si) < 1e-9);
     assert!(rel(q["reference_ratio"].as_f64().unwrap(), joule_si / 1.0e12) < 1e-9);
 
-    // Partial coverage, conductor-intersection normalization: every
-    // window straddles the insulator (the 0.25 mm slab is thinner than
-    // the 0.5 mm window, so the conducting y-fraction is exactly 0.5
-    // while x/z clipping costs up to 0.75²), giving a conducting fraction
-    // in [0.328, 0.5]. A mesh-coverage convention — counting insulator
-    // overlap as covered — would report ≥ 0.5625 for every window: the
-    // assert below separates the two conventions whichever window wins
-    // the round-off tie.
+    // All windows have the same physical mean in this uniform field.
+    // Whichever one wins at roundoff, its exact coverage is the overlap
+    // of its cube with the conducting slab, including clipping in x and z.
+    let slab_m = [(0.0_f64, 4e-3_f64), (0.25e-3, 0.5e-3), (0.0, 2e-3)];
+    let edge = wp["window_edge_m"].as_f64().unwrap();
     for p in wp["peaks"].as_array().unwrap() {
+        let center = p["location_m"].as_array().unwrap();
+        let expected: f64 = slab_m
+            .iter()
+            .zip(center)
+            .map(|(&(lo, hi), x)| {
+                let x = x.as_f64().unwrap();
+                let overlap = (x + edge / 2.0).min(hi) - (x - edge / 2.0).max(lo);
+                overlap.max(0.0) / edge
+            })
+            .product();
         let cov = p["conducting_volume_fraction"].as_f64().unwrap();
-        assert!(cov > 0.3 && cov < 0.53, "coverage {cov}: {p}");
+        assert!(
+            rel(cov, expected) < 1e-10,
+            "coverage {cov} vs {expected}: {p}"
+        );
     }
     // The winning windows sit on the conductor (J averages exact only if
     // the overlap is purely conducting material).

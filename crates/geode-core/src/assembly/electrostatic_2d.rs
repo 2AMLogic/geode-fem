@@ -130,7 +130,7 @@ pub fn tri_coords_2d(mesh: &TriMesh, tri: &[u32; 3]) -> [[f64; 2]; 3] {
 }
 
 /// Check every triangle references existing nodes.
-fn check_connectivity(mesh: &TriMesh) -> Result<(), ElectrostaticError> {
+pub(super) fn check_connectivity(mesh: &TriMesh) -> Result<(), ElectrostaticError> {
     let n = mesh.n_nodes();
     for tri in &mesh.tris {
         check_nodes("triangle", tri, n)?;
