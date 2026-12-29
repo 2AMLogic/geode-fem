@@ -1,0 +1,9 @@
+$ /var/tmp/geode-many-modes/bin/pre-icem_initial_torque --level 3 --coupling harmonic:3:6:381 --currents 2 --angles 0 --out /var/tmp/eda-job-rs-20261206T101513Z-5b484c21-s00/src/benchmarks/motor_reference/forward_harmonic/many_modes/out/pre/record-h381.json
+mesh /var/tmp/geode-many-modes/pre/crates/geode-core/../../benchmarks/motor_reference/geometry/meshes/icem_initial_sector_L3.msh, scale 1, I_peak 9.677657374 A, phi0 0.000000000 deg
+ICEM initial design, L3: 139300 nodes, 275800 triangles (151932 reoriented on read), N = 960 coupling steps (16 per degree), r_c = 0.044500 m, rotor/stator edge pairs 153/135, law table, rel_tol 1e-8, J areas from mesh, Hc = 1.061033e6 A/m, setup 0.27 s
+  coupling: harmonic, tied ends, 64 orders (128 sin/cos modes): [3, 9, 15, 21, 27, 33, 39, 45, 51, 57, 63, 69, 75, 81, 87, 93, 99, 105, 111, 117, 123, 129, 135, 141, 147, 153, 159, 165, 171, 177, 183, 189, 195, 201, 207, 213, 219, 225, 231, 237, 243, 249, 255, 261, 267, 273, 279, 285, 291, 297, 303, 309, 315, 321, 327, 333, 339, 345, 351, 357, 363, 369, 375, 381]
+  current level 1 (I_peak = 9.677657374 A)
+    deg | T_arkkio (N m) | T_inner     | T_outer     | T_maxwell(44.25) | T_coupling  | its | status | |R|          | Bmax iron | wall (s)
+      0 |    1.556913992 |  1.55689594 |  1.55693204 |      1.558174036 |  1.55691380 |  12 | tolerance | 2.084e-5 |    3.1423 | 111.729
+  total solve wall time 111.81 s
+  wrote /var/tmp/eda-job-rs-20261206T101513Z-5b484c21-s00/src/benchmarks/motor_reference/forward_harmonic/many_modes/out/pre/record-h381.json

@@ -38,8 +38,6 @@
 //!     --test sphere_pml_anisotropic_eigenmode -- --ignored
 //! ```
 
-use burn::tensor::backend::BackendTypes;
-
 use geode_core::analytic::mie::{MiePolarisation, merged_roots};
 use geode_core::assembly::nedelec::{
     assemble_global_nedelec_with_anisotropic_epsilon, assemble_global_nedelec_with_complex_epsilon,
@@ -50,13 +48,9 @@ use geode_core::assembly::p1::upload_mesh;
 use geode_core::eigen::complex::{ComplexEigenSolver, FaerComplexEigensolver};
 use geode_core::eigen::dense::{apply_dirichlet_bc, burn_matrix_to_faer};
 use geode_core::mesh::{R_BUFFER, R_SPHERE, read_sphere_fixture};
-use geode_core::testing::TestBackend;
+use geode_core::testing::{TestBackend, test_device as device};
 
 type B = TestBackend;
-
-fn device() -> <B as BackendTypes>::Device {
-    <B as BackendTypes>::Device::default()
-}
 
 #[test]
 fn anisotropic_pml_tensor_sigma_zero_is_isotropic() {
@@ -133,15 +127,7 @@ fn anisotropic_pml_sigma_zero_matches_scalar() {
 
     let edges = f.mesh.edges();
     let n_edges = edges.len();
-    let tet_edges = f.mesh.tet_edges();
-    let tet_idx: Vec<[u32; 6]> = tet_edges
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].0))
-        .collect();
-    let tet_sign: Vec<[i8; 6]> = tet_edges
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].1))
-        .collect();
+    let (tet_idx, tet_sign) = f.mesh.tet_edge_tables();
 
     let (nodes_t, tets_t) = upload_mesh::<B>(&f.mesh, &device());
 
@@ -219,15 +205,7 @@ fn anisotropic_pml_beats_scalar_on_tm11() {
 
     let edges = f.mesh.edges();
     let n_edges = edges.len();
-    let tet_edges = f.mesh.tet_edges();
-    let tet_idx: Vec<[u32; 6]> = tet_edges
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].0))
-        .collect();
-    let tet_sign: Vec<[i8; 6]> = tet_edges
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].1))
-        .collect();
+    let (tet_idx, tet_sign) = f.mesh.tet_edge_tables();
     eprintln!(
         "anisotropic PML test: {} nodes, {} tets, {n_edges} edges",
         f.mesh.n_nodes(),

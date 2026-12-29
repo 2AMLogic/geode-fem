@@ -18,9 +18,14 @@ pub struct Scratch(tempfile::TempDir);
 impl Scratch {
     /// A new directory named `<prefix><name>-<random>` under `$TMPDIR`.
     pub fn new(prefix: &str, name: &str) -> Self {
+        Self::new_in(prefix, name, tempfile::env::temp_dir())
+    }
+
+    /// Place the directory under `parent`, e.g. on an executable filesystem for stubs.
+    pub fn new_in(prefix: &str, name: &str, parent: impl AsRef<Path>) -> Self {
         let dir = tempfile::Builder::new()
             .prefix(&format!("{prefix}{name}-"))
-            .tempdir()
+            .tempdir_in(parent)
             .expect("create scratch dir");
         Self(dir)
     }

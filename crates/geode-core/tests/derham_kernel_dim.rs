@@ -78,7 +78,6 @@
 //! of scope for this issue (Epic #57 Phase 3.A is JUST the kernel-
 //! dimension check).
 
-use burn::tensor::backend::BackendTypes;
 use faer::Mat;
 
 use geode_core::assembly::nedelec::{
@@ -93,7 +92,7 @@ use geode_core::eigen::dense::{
     EigenSolver, FaerDenseEigensolver, apply_dirichlet_bc, burn_matrix_to_faer, cube_interior_mask,
 };
 use geode_core::mesh::{R_BUFFER, TetMesh, cube_tet_mesh, read_sphere_fixture};
-use geode_core::testing::TestBackend;
+use geode_core::testing::{TestBackend, test_device as device};
 
 type B = TestBackend;
 
@@ -134,10 +133,6 @@ const KERNEL_THRESHOLD_REL: f64 = 1e-3;
 /// Extra eigenvalues to request beyond the predicted kernel size, so
 /// the kernel/physical spectral gap is visible in the printout.
 const KERNEL_BUFFER: usize = 20;
-
-fn device() -> <B as BackendTypes>::Device {
-    <B as BackendTypes>::Device::default()
-}
 
 // `restrict_gradient_dense` was lifted into `geode_core::assembly::nedelec`
 // for reuse from the sphere PEC eigenmode test, the geode-validation
@@ -225,16 +220,8 @@ fn cube_pec_kernel_dim_matches_d0_rank() {
     let mesh = cube_tet_mesh(N_CUBE, 1.0);
     let (nodes_t, tets_t) = upload_mesh::<B>(&mesh, &device());
 
-    let tet_edges_v = mesh.tet_edges();
+    let (tet_idx, tet_sign) = mesh.tet_edge_tables();
     let n_edges = mesh.edges().len();
-    let tet_idx: Vec<[u32; 6]> = tet_edges_v
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].0))
-        .collect();
-    let tet_sign: Vec<[i8; 6]> = tet_edges_v
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].1))
-        .collect();
     let sys = assemble_global_nedelec(nodes_t, tets_t, &tet_idx, &tet_sign, n_edges);
     let k_full = burn_matrix_to_faer(sys.k);
     let m_full = burn_matrix_to_faer(sys.m);
@@ -376,16 +363,8 @@ fn sphere_pml_kernel_dim_matches_d0_rank() {
     let radii = tet_centroid_radii(&f.mesh);
     let eps_complex = build_complex_epsilon_r_pml(&f.tet_physical_tags, &radii, n_index, sigma_0);
 
-    let tet_edges_v = f.mesh.tet_edges();
+    let (tet_idx, tet_sign) = f.mesh.tet_edge_tables();
     let n_edges = f.mesh.edges().len();
-    let tet_idx: Vec<[u32; 6]> = tet_edges_v
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].0))
-        .collect();
-    let tet_sign: Vec<[i8; 6]> = tet_edges_v
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].1))
-        .collect();
 
     let (nodes_t, tets_t) = upload_mesh::<B>(&f.mesh, &device());
     let sys = assemble_global_nedelec_with_complex_epsilon(

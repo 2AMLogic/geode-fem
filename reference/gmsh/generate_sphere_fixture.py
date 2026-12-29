@@ -40,8 +40,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-# Shared MSH parsing + tet-quality helpers (same directory).
-from generate_spiral_fixture import parse_msh, quality_report
+# Shared MSH parsing + tet-quality helpers and gates (same directory).
+from generate_spiral_fixture import check_quality, parse_msh, quality_report
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 GEO_SCRIPT = SCRIPT_DIR.parent.parent / "mesh_scripts" / "sphere.geo"
@@ -100,36 +100,6 @@ def run_gmsh(lc_sphere: float, lc_buffer: float, output: Path) -> str:
     return gmsh_version
 
 
-def check_quality(report: dict) -> list:
-    failures = []
-    if report["inverted_tets"]:
-        failures.append(f"{report['inverted_tets']} inverted tets (signed volume <= 0)")
-    if report["min_dihedral_deg"] < MIN_DIHEDRAL_DEG:
-        failures.append(
-            f"min dihedral angle {report['min_dihedral_deg']:.2f} deg "
-            f"< gate {MIN_DIHEDRAL_DEG} deg"
-        )
-    if report["n_edges"] > MAX_EDGES:
-        failures.append(f"{report['n_edges']} edges exceeds budget {MAX_EDGES}")
-    for dim, tag, name in EXPECTED_GROUPS:
-        if report["group_names"].get((dim, tag)) != name:
-            failures.append(f"missing physical group (dim={dim}, tag={tag}) {name!r}")
-            continue
-        counts = report["tet_phys_counts"] if dim == 3 else report["tri_phys_counts"]
-        if counts.get(tag, 0) == 0:
-            failures.append(
-                f"physical group {name!r} (dim={dim}, tag={tag}) has no elements"
-            )
-    n_tagged = sum(report["tet_phys_counts"].values()) - report[
-        "tet_phys_counts"
-    ].get(0, 0)
-    if n_tagged != report["n_tets"]:
-        failures.append(
-            f"only {n_tagged} of {report['n_tets']} tets carry a 3D physical tag"
-        )
-    return failures
-
-
 def main(argv: list) -> int:
     parser = argparse.ArgumentParser(
         description="Generate + validate a sphere-in-vacuum mesh fixture."
@@ -172,7 +142,12 @@ def main(argv: list) -> int:
         kind = "tets" if dim == 3 else "tris"
         print(f"  ({dim},{tag:>2}) {name:<18} {counts.get(tag, 0):>7} {kind}")
 
-    failures = check_quality(report)
+    failures = check_quality(
+        report,
+        max_edges=MAX_EDGES,
+        min_dihedral_deg=MIN_DIHEDRAL_DEG,
+        expected_groups=EXPECTED_GROUPS,
+    )
     if failures:
         print("\nQUALITY GATES FAILED:")
         for f in failures:

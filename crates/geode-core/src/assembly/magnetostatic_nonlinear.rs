@@ -151,6 +151,7 @@ use faer::sparse::{SparseColMat, Triplet};
 use crate::analytic::slotless_pm::MU_0;
 use crate::analytic::waveguide::{TRI_QUAD_DEG4, TriMesh, tri_bary_grads};
 use crate::assembly::magnetostatic::assemble_magnetization_rhs;
+use crate::sparse_ops::norm2;
 
 /// Free-space reluctivity `1/μ₀` in m/H.
 pub const NU_0: f64 = 1.0 / MU_0;
@@ -919,7 +920,22 @@ pub struct NonlinearMagnetostaticSolution {
     pub sign_of_global: Vec<f64>,
     /// Number of reduced unknowns (the order of `tangent`).
     pub n_free: usize,
+    /// The sparse LU the last Newton update was computed with, i.e. of the
+    /// tangent at the iterate *before* the final update (`None` when the
+    /// solve converged at iteration 0, for a frozen-ν tangent, and for
+    /// constrained solves). Near convergence it differs from
+    /// [`tangent`](Self::tangent) by the size of the last update, so it is
+    /// an effective preconditioner for the adjoint solve
+    /// ([`solve_tangent_transpose`](Self::solve_tangent_transpose)).
+    pub(crate) previous_lu: Option<Arc<TangentLu>>,
 }
+
+/// Sparse LU factorization of a reduced tangent.
+pub(crate) type TangentLu = faer::sparse::linalg::solvers::Lu<usize, f64>;
+
+/// Maximum refinement steps of the adjoint solve before it falls back to a
+/// fresh factorization.
+const ADJOINT_MAX_REFINEMENTS: usize = 5;
 
 impl NonlinearMagnetostaticSolution {
     /// The prolongation `P` (`n_nodes × n_free`, one `±1` per free node)
@@ -962,6 +978,20 @@ impl NonlinearMagnetostaticSolution {
         &self,
         rhs: &[f64],
     ) -> Result<Vec<f64>, NonlinearMagnetostaticError> {
+        self.solve_tangent_transpose_timed(rhs).map(|(x, _, _)| x)
+    }
+
+    /// [`Self::solve_tangent_transpose`] that also returns the wall time (s)
+    /// of the sparse LU factorization and of the back-substitution, in that
+    /// order. Used to split the shape-adjoint cost.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::solve_tangent_transpose`].
+    pub fn solve_tangent_transpose_timed(
+        &self,
+        rhs: &[f64],
+    ) -> Result<(Vec<f64>, f64, f64), NonlinearMagnetostaticError> {
         if rhs.len() != self.n_free {
             return Err(NonlinearMagnetostaticError::ShapeMismatch(format!(
                 "adjoint rhs length {} != free-node count {}",
@@ -969,22 +999,74 @@ impl NonlinearMagnetostaticSolution {
                 self.n_free
             )));
         }
+        let t0 = std::time::Instant::now();
+        if let Some(prev) = &self.previous_lu
+            && let Some(x) = self.refine_transpose(prev, rhs)
+        {
+            return Ok((x, 0.0, t0.elapsed().as_secs_f64()));
+        }
         let lu = self
             .tangent
             .as_ref()
             .sp_lu()
             .map_err(|e| NonlinearMagnetostaticError::Factorization(format!("{e:?}")))?;
+        let factor_s = t0.elapsed().as_secs_f64();
+        let t1 = std::time::Instant::now();
         let mut x: Mat<f64> = Mat::from_fn(self.n_free, 1, |i, _| rhs[i]);
         lu.solve_transpose_in_place(x.as_mut());
-        Ok((0..self.n_free).map(|i| x[(i, 0)]).collect())
+        let out = (0..self.n_free).map(|i| x[(i, 0)]).collect();
+        Ok((out, factor_s, t1.elapsed().as_secs_f64()))
     }
 
-    /// Successive residual ratios `‖R_{k+1}‖/‖R_k‖`.
-    pub fn residual_ratios(&self) -> Vec<f64> {
-        self.residual_norms
-            .windows(2)
-            .map(|w| w[1] / w[0])
-            .collect()
+    /// Solve `Kᵀ x = rhs` by iterative refinement preconditioned with the
+    /// retained factorization `M ≈ K` (the previous Newton tangent):
+    /// `x ← x + M⁻ᵀ (rhs − Kᵀ x)`. Returns `None` (the caller refactors) if
+    /// the residual does not reach the round-off level of a direct solve,
+    /// `‖r‖₂ ≤ 16 ε ‖|K|ᵀ|x|‖₂`, within [`ADJOINT_MAX_REFINEMENTS`] steps or
+    /// stops contracting by at least a factor 2.
+    fn refine_transpose(&self, lu: &TangentLu, rhs: &[f64]) -> Option<Vec<f64>> {
+        let n = self.n_free;
+        let k = self.tangent.as_ref();
+        let (cp, ri, vals) = (k.col_ptr(), k.row_idx(), k.val());
+        let precondition = |v: &[f64]| -> Vec<f64> {
+            let mut m: Mat<f64> = Mat::from_fn(n, 1, |i, _| v[i]);
+            lu.solve_transpose_in_place(m.as_mut());
+            (0..n).map(|i| m[(i, 0)]).collect()
+        };
+        // (Kᵀ x)_j = Σ_i K_ij x_i, and the same with |K_ij||x_i|.
+        let residual = |x: &[f64]| -> (Vec<f64>, f64) {
+            let mut r = rhs.to_vec();
+            let mut scale = vec![0.0_f64; n];
+            for j in 0..n {
+                for p in cp[j]..cp[j + 1] {
+                    let t = vals[p] * x[ri[p]];
+                    r[j] -= t;
+                    scale[j] += t.abs();
+                }
+            }
+            (r, norm2(&scale))
+        };
+        let mut x = precondition(rhs);
+        let mut prev = f64::INFINITY;
+        for _ in 0..=ADJOINT_MAX_REFINEMENTS {
+            let (r, scale) = residual(&x);
+            let rn = norm2(&r);
+            if !rn.is_finite() {
+                return None;
+            }
+            if rn <= 16.0 * f64::EPSILON * scale {
+                return Some(x);
+            }
+            if rn > 0.5 * prev {
+                return None;
+            }
+            prev = rn;
+            let dx = precondition(&r);
+            for (xi, di) in x.iter_mut().zip(&dx) {
+                *xi += di;
+            }
+        }
+        None
     }
 }
 
@@ -1385,11 +1467,6 @@ impl NonlinearMagnetostaticSystem {
         self.dofs = resolve_dofs(&self.dirichlet_mask, &self.user_dirichlet_values, &all)?;
         self.links = all;
         Ok(self)
-    }
-
-    /// The node links added with [`with_node_links`](Self::with_node_links).
-    pub fn node_links(&self) -> &[NodeLink] {
-        &self.links
     }
 
     /// Number of reduced unknowns (free nodes, or free linked classes).
@@ -1874,6 +1951,16 @@ impl NonlinearMagnetostaticSystem {
         config: &NewtonConfig,
         initial: Option<&[f64]>,
     ) -> Result<NonlinearMagnetostaticSolution, NonlinearMagnetostaticError> {
+        self.run_newton(config, initial, None)
+            .map(|(solution, _)| solution)
+    }
+
+    fn run_newton(
+        &self,
+        config: &NewtonConfig,
+        initial: Option<&[f64]>,
+        constraints: Option<&ReducedConstraints>,
+    ) -> Result<(NonlinearMagnetostaticSolution, Vec<f64>), NonlinearMagnetostaticError> {
         let mut a_free = match initial {
             Some(a0) => {
                 if a0.len() != self.n_nodes {
@@ -1887,9 +1974,28 @@ impl NonlinearMagnetostaticSystem {
             }
             None => vec![0.0; self.dofs.n_free],
         };
+        if let Some(rc) = constraints {
+            // Project onto Cᵀ a + d = 0.
+            let mut viol: Vec<f64> = rc
+                .ct(&a_free)
+                .iter()
+                .zip(&rc.d)
+                .map(|(x, d)| x + d)
+                .collect();
+            dense_cholesky_solve(&rc.gram, rc.m(), &mut viol);
+            let neg: Vec<f64> = viol.iter().map(|x| -x).collect();
+            rc.add_c(&mut a_free, &neg);
+        }
+        let residual_norm = |r: &[f64]| match constraints {
+            Some(rc) => {
+                let (multipliers, projected) = rc.project(r);
+                (multipliers, norm2(&projected))
+            }
+            None => (Vec::new(), norm2(r)),
+        };
         let mut a = self.lift(&a_free);
         let (mut r, mut k) = self.residual_and_tangent(&a, config.tangent)?;
-        let mut rn = norm2(&r);
+        let (mut multipliers, mut rn) = residual_norm(&r);
         if !rn.is_finite() {
             return Err(NonlinearMagnetostaticError::NonFinite(
                 "initial residual".into(),
@@ -1901,6 +2007,7 @@ impl NonlinearMagnetostaticSystem {
         let mut step_norms = Vec::new();
         let mut step_lengths = Vec::new();
         let mut floor = f64::NAN;
+        let mut last_lu: Option<Arc<TangentLu>> = None;
 
         for it in 0..=config.max_iterations {
             let status = if rn <= tol {
@@ -1919,34 +2026,46 @@ impl NonlinearMagnetostaticSystem {
                         self.residual_and_tangent(&a, TangentKind::Consistent)?.1
                     }
                 };
-                return Ok(NonlinearMagnetostaticSolution {
-                    a_z: a,
-                    residual_norms,
-                    step_norms,
-                    step_lengths,
-                    iterations: it,
-                    tolerance: tol,
-                    status,
-                    reference_residual: reference,
-                    floor_estimate: floor,
-                    tangent,
-                    free_of_global: self.dofs.free_of_global.clone(),
-                    sign_of_global: self.dofs.sign_of_global.clone(),
-                    n_free: self.dofs.n_free,
-                });
+                return Ok((
+                    NonlinearMagnetostaticSolution {
+                        a_z: a,
+                        residual_norms,
+                        step_norms,
+                        step_lengths,
+                        iterations: it,
+                        tolerance: tol,
+                        status,
+                        reference_residual: reference,
+                        floor_estimate: floor,
+                        tangent,
+                        free_of_global: self.dofs.free_of_global.clone(),
+                        sign_of_global: self.dofs.sign_of_global.clone(),
+                        n_free: self.dofs.n_free,
+                        previous_lu: last_lu,
+                    },
+                    multipliers,
+                ));
             }
             if it == config.max_iterations {
                 break;
             }
 
-            // δ = −K⁻¹ R.
             let lu = k
                 .as_ref()
                 .sp_lu()
                 .map_err(|e| NonlinearMagnetostaticError::Factorization(format!("{e:?}")))?;
-            let mut rhs: Mat<f64> = Mat::from_fn(self.dofs.n_free, 1, |i, _| -r[i]);
-            lu.solve_in_place(rhs.as_mut());
-            let delta: Vec<f64> = (0..self.dofs.n_free).map(|i| rhs[(i, 0)]).collect();
+            let delta = if let Some(rc) = constraints {
+                rc.newton_step(&lu, &r, it)?
+            } else {
+                let mut rhs: Mat<f64> = Mat::from_fn(self.dofs.n_free, 1, |i, _| -r[i]);
+                lu.solve_in_place(rhs.as_mut());
+                // Kept for the adjoint: the last one factored is the tangent
+                // before the final update.
+                if config.tangent == TangentKind::Consistent {
+                    last_lu = Some(Arc::new(lu));
+                }
+                (0..self.dofs.n_free).map(|i| rhs[(i, 0)]).collect()
+            };
             let slope: f64 = r.iter().zip(&delta).map(|(ri, di)| ri * di).sum();
             // Energy and its round-off level: once the predicted decrease
             // `|α Rᵀδ|` is below the noise in Π, the energy test is
@@ -1971,7 +2090,7 @@ impl NonlinearMagnetostaticSystem {
                     .collect();
                 let trial = self.lift(&trial_free);
                 let r_trial = self.residual(&trial);
-                let rn_trial = norm2(&r_trial);
+                let (_, rn_trial) = residual_norm(&r_trial);
                 let residual_ok = rn_trial.is_finite() && rn_trial <= (1.0 - 1e-4 * alpha) * rn;
                 let ok = match config.line_search {
                     LineSearch::None => {
@@ -2010,7 +2129,7 @@ impl NonlinearMagnetostaticSystem {
             a_free = trial_free;
             a = trial;
             (r, k) = self.residual_and_tangent(&a, config.tangent)?;
-            rn = norm2(&r);
+            (multipliers, rn) = residual_norm(&r);
             if !rn.is_finite() {
                 return Err(NonlinearMagnetostaticError::NonFinite(format!(
                     "residual after Newton update {it}"
@@ -2162,10 +2281,31 @@ fn dense_cholesky_solve(l: &[f64], m: usize, b: &mut [f64]) {
     }
 }
 
+/// Sparse columns: per column, `(row index, value)` entries sorted by index.
+type SparseCols = Vec<Vec<(usize, f64)>>;
+
+/// Dot product of two sparse columns sorted by index.
+fn sparse_dot(a: &[(usize, f64)], b: &[(usize, f64)]) -> f64 {
+    let (mut p, mut q, mut s) = (0, 0, 0.0);
+    while p < a.len() && q < b.len() {
+        match a[p].0.cmp(&b[q].0) {
+            std::cmp::Ordering::Less => p += 1,
+            std::cmp::Ordering::Greater => q += 1,
+            std::cmp::Ordering::Equal => {
+                s += a[p].1 * b[q].1;
+                p += 1;
+                q += 1;
+            }
+        }
+    }
+    s
+}
+
 /// The reduced constraint data used by the constrained Newton iteration.
 struct ReducedConstraints {
-    /// `C = Pᵀ G`, `n_free × m`.
-    c: Mat<f64>,
+    /// `C = Pᵀ G` as sparse columns (`n_free × m`): per column, the
+    /// `(free index, value)` entries sorted by index, duplicates merged.
+    cols: SparseCols,
     /// `d = Gᵀ A_D`, so the constraint is `Cᵀ a + d = 0`.
     d: Vec<f64>,
     /// Cholesky factor of `Cᵀ C`.
@@ -2180,21 +2320,65 @@ impl ReducedConstraints {
     /// `Cᵀ v`.
     fn ct(&self, v: &[f64]) -> Vec<f64> {
         (0..self.m())
-            .map(|j| {
-                let col = self.c.col(j);
-                v.iter().enumerate().map(|(i, x)| x * col[i]).sum()
-            })
+            .map(|j| self.cols[j].iter().map(|&(i, w)| v[i] * w).sum())
             .collect()
     }
 
     /// `v += C y`.
     fn add_c(&self, v: &mut [f64], y: &[f64]) {
         for (j, &yj) in y.iter().enumerate() {
-            let col = self.c.col(j);
-            for (i, x) in v.iter_mut().enumerate() {
-                *x += col[i] * yj;
+            for &(i, w) in &self.cols[j] {
+                v[i] += w * yj;
             }
         }
+    }
+
+    /// Solve the constrained Newton step by eliminating the multipliers.
+    /// `[z | Y] = K⁻¹ [−R | C]`, `S = Cᵀ Y`, `λ = S⁻¹ Cᵀ z`, `δ = z − Y λ`.
+    fn newton_step(
+        &self,
+        lu: &TangentLu,
+        r: &[f64],
+        it: usize,
+    ) -> Result<Vec<f64>, NonlinearMagnetostaticError> {
+        let n = r.len();
+        let m = self.m();
+        let mut rhs: Mat<f64> = Mat::from_fn(n, m + 1, |i, j| if j == 0 { -r[i] } else { 0.0 });
+        for (j, col) in self.cols.iter().enumerate() {
+            for &(i, w) in col {
+                rhs[(i, j + 1)] = w;
+            }
+        }
+        lu.solve_in_place(rhs.as_mut());
+        let z: Vec<f64> = (0..n).map(|i| rhs[(i, 0)]).collect();
+        let mut s = vec![0.0; m * m];
+        for i in 0..m {
+            for j in 0..m {
+                s[i * m + j] = self.cols[i].iter().map(|&(q, w)| w * rhs[(q, j + 1)]).sum();
+            }
+        }
+        // Symmetrise round-off before the Cholesky.
+        for i in 0..m {
+            for j in 0..i {
+                let v = 0.5 * (s[i * m + j] + s[j * m + i]);
+                s[i * m + j] = v;
+                s[j * m + i] = v;
+            }
+        }
+        if dense_cholesky(&mut s, m).is_none() {
+            return Err(NonlinearMagnetostaticError::InvalidConstraint(format!(
+                "Schur complement Cᵀ K⁻¹ C is singular at Newton iteration {it}"
+            )));
+        }
+        let mut lam_step = self.ct(&z);
+        dense_cholesky_solve(&s, m, &mut lam_step);
+        let mut delta = z;
+        for (j, &l) in lam_step.iter().enumerate() {
+            for (i, d) in delta.iter_mut().enumerate() {
+                *d -= rhs[(i, j + 1)] * l;
+            }
+        }
+        Ok(delta)
     }
 
     /// Least-squares multipliers `λ = −(Cᵀ C)⁻¹ Cᵀ r` and the projected
@@ -2230,29 +2414,65 @@ impl NonlinearMagnetostaticSystem {
                 g.n_nodes, self.n_nodes
             )));
         }
-        let mut c = Mat::<f64>::zeros(self.dofs.n_free, g.n_constraints());
-        for (j, col) in g.columns.iter().enumerate() {
-            for &(node, w) in col {
-                if let Some(fi) = self.dofs.free_of_global[node] {
-                    c[(fi, j)] += self.dofs.sign_of_global[node] * w;
-                }
+        let (cols, d) = self.reduced_constraint_columns(g)?;
+        let mut c = Mat::<f64>::zeros(self.dofs.n_free, cols.len());
+        for (j, col) in cols.iter().enumerate() {
+            for &(fi, w) in col {
+                c[(fi, j)] = w;
             }
         }
-        let d = g.apply_transpose(&self.lift(&vec![0.0; self.dofs.n_free]));
         Ok((c, d))
+    }
+
+    /// Sparse-column form of [`reduced_constraints`](Self::reduced_constraints):
+    /// per constraint, the `(free index, value)` entries of `C = Pᵀ G`
+    /// sorted by index with duplicate nodes merged.
+    fn reduced_constraint_columns(
+        &self,
+        g: &LinearConstraints,
+    ) -> Result<(SparseCols, Vec<f64>), NonlinearMagnetostaticError> {
+        if g.n_nodes != self.n_nodes {
+            return Err(NonlinearMagnetostaticError::ShapeMismatch(format!(
+                "constraints for {} nodes, system has {}",
+                g.n_nodes, self.n_nodes
+            )));
+        }
+        let cols = g
+            .columns
+            .iter()
+            .map(|col| {
+                let mut e: Vec<(usize, f64)> = col
+                    .iter()
+                    .filter_map(|&(node, w)| {
+                        self.dofs.free_of_global[node]
+                            .map(|fi| (fi, self.dofs.sign_of_global[node] * w))
+                    })
+                    .collect();
+                e.sort_by_key(|&(i, _)| i);
+                let mut merged: Vec<(usize, f64)> = Vec::with_capacity(e.len());
+                for (i, w) in e {
+                    match merged.last_mut() {
+                        Some(last) if last.0 == i => last.1 += w,
+                        _ => merged.push((i, w)),
+                    }
+                }
+                merged
+            })
+            .collect();
+        let d = g.apply_transpose(&self.lift(&vec![0.0; self.dofs.n_free]));
+        Ok((cols, d))
     }
 
     fn reduce_constraints_factored(
         &self,
         g: &LinearConstraints,
     ) -> Result<ReducedConstraints, NonlinearMagnetostaticError> {
-        let (c, d) = self.reduced_constraints(g)?;
+        let (cols, d) = self.reduced_constraint_columns(g)?;
         let m = d.len();
         let mut gram = vec![0.0; m * m];
         for i in 0..m {
             for j in 0..=i {
-                let (ci, cj) = (c.col(i), c.col(j));
-                let s: f64 = (0..c.nrows()).map(|k| ci[k] * cj[k]).sum();
+                let s = sparse_dot(&cols[i], &cols[j]);
                 gram[i * m + j] = s;
                 gram[j * m + i] = s;
             }
@@ -2264,7 +2484,7 @@ impl NonlinearMagnetostaticSystem {
                  data, or two columns coincide"
             )));
         }
-        Ok(ReducedConstraints { c, d, gram })
+        Ok(ReducedConstraints { cols, d, gram })
     }
 
     /// Solve `R(A) = 0` subject to the linear constraints `Gᵀ A = 0` by
@@ -2316,209 +2536,15 @@ impl NonlinearMagnetostaticSystem {
             });
         }
         let rc = self.reduce_constraints_factored(constraints)?;
-        let m = rc.m();
-        let n = self.dofs.n_free;
-        let mut a_free = match initial {
-            Some(a0) => {
-                if a0.len() != self.n_nodes {
-                    return Err(NonlinearMagnetostaticError::ShapeMismatch(format!(
-                        "initial guess length {} != node count {}",
-                        a0.len(),
-                        self.n_nodes
-                    )));
-                }
-                self.restrict(a0)
-            }
-            None => vec![0.0; n],
-        };
-        // Project onto Cᵀ a + d = 0.
-        let mut viol: Vec<f64> = rc
-            .ct(&a_free)
+        let (solution, multipliers) = self.run_newton(config, initial, Some(&rc))?;
+        let constraint_violation = constraints
+            .apply_transpose(&solution.a_z)
             .iter()
-            .zip(&rc.d)
-            .map(|(x, d)| x + d)
-            .collect();
-        dense_cholesky_solve(&rc.gram, m, &mut viol);
-        let neg: Vec<f64> = viol.iter().map(|x| -x).collect();
-        rc.add_c(&mut a_free, &neg);
-
-        let mut a = self.lift(&a_free);
-        let (mut r, mut k) = self.residual_and_tangent(&a, config.tangent)?;
-        let (mut lam, rp) = rc.project(&r);
-        let mut rn = norm2(&rp);
-        if !rn.is_finite() {
-            return Err(NonlinearMagnetostaticError::NonFinite(
-                "initial residual".into(),
-            ));
-        }
-        let reference = self.reference_residual()?;
-        let tol = config.abs_tol.max(config.rel_tol * reference);
-        let mut residual_norms = vec![rn];
-        let mut step_norms = Vec::new();
-        let mut step_lengths = Vec::new();
-        let mut floor = f64::NAN;
-
-        for it in 0..=config.max_iterations {
-            let status = if rn <= tol {
-                Some(ConvergenceStatus::Tolerance)
-            } else {
-                floor = self.roundoff_floor(&a);
-                (rn <= config.floor_factor * floor).then_some(ConvergenceStatus::RoundoffFloor)
-            };
-            if let Some(status) = status {
-                if floor.is_nan() {
-                    floor = self.roundoff_floor(&a);
-                }
-                let tangent = match config.tangent {
-                    TangentKind::Consistent => k,
-                    TangentKind::FrozenNu => {
-                        self.residual_and_tangent(&a, TangentKind::Consistent)?.1
-                    }
-                };
-                let constraint_violation = constraints
-                    .apply_transpose(&a)
-                    .iter()
-                    .fold(0.0_f64, |acc, x| acc.max(x.abs()));
-                return Ok(ConstrainedSolution {
-                    solution: NonlinearMagnetostaticSolution {
-                        a_z: a,
-                        residual_norms,
-                        step_norms,
-                        step_lengths,
-                        iterations: it,
-                        tolerance: tol,
-                        status,
-                        reference_residual: reference,
-                        floor_estimate: floor,
-                        tangent,
-                        free_of_global: self.dofs.free_of_global.clone(),
-                        sign_of_global: self.dofs.sign_of_global.clone(),
-                        n_free: n,
-                    },
-                    multipliers: lam,
-                    constraint_violation,
-                });
-            }
-            if it == config.max_iterations {
-                break;
-            }
-
-            // [z | Y] = K⁻¹ [−R | C]; S = Cᵀ Y; λ = S⁻¹ Cᵀ z; δ = z − Y λ.
-            let lu = k
-                .as_ref()
-                .sp_lu()
-                .map_err(|e| NonlinearMagnetostaticError::Factorization(format!("{e:?}")))?;
-            let mut rhs: Mat<f64> =
-                Mat::from_fn(
-                    n,
-                    m + 1,
-                    |i, j| if j == 0 { -r[i] } else { rc.c[(i, j - 1)] },
-                );
-            lu.solve_in_place(rhs.as_mut());
-            let z: Vec<f64> = (0..n).map(|i| rhs[(i, 0)]).collect();
-            let mut s = vec![0.0; m * m];
-            for i in 0..m {
-                let ci = rc.c.col(i);
-                for j in 0..m {
-                    s[i * m + j] = (0..n).map(|q| ci[q] * rhs[(q, j + 1)]).sum();
-                }
-            }
-            // Symmetrise round-off before the Cholesky.
-            for i in 0..m {
-                for j in 0..i {
-                    let v = 0.5 * (s[i * m + j] + s[j * m + i]);
-                    s[i * m + j] = v;
-                    s[j * m + i] = v;
-                }
-            }
-            if dense_cholesky(&mut s, m).is_none() {
-                return Err(NonlinearMagnetostaticError::InvalidConstraint(format!(
-                    "Schur complement Cᵀ K⁻¹ C is singular at Newton iteration {it}"
-                )));
-            }
-            let mut lam_step = rc.ct(&z);
-            dense_cholesky_solve(&s, m, &mut lam_step);
-            let mut delta = z;
-            for (j, &l) in lam_step.iter().enumerate() {
-                for (i, d) in delta.iter_mut().enumerate() {
-                    *d -= rhs[(i, j + 1)] * l;
-                }
-            }
-            let slope: f64 = r.iter().zip(&delta).map(|(ri, di)| ri * di).sum();
-            let (e0, e_noise) = if config.line_search == LineSearch::Energy {
-                let (stored, work) = self.energy_parts(&a);
-                (
-                    stored - work,
-                    1e3 * f64::EPSILON * (stored.abs() + work.abs()),
-                )
-            } else {
-                (0.0, 0.0)
-            };
-
-            let mut alpha = 1.0_f64;
-            let mut accepted = None;
-            for _ in 0..=config.max_backtracks {
-                let trial_free: Vec<f64> = a_free
-                    .iter()
-                    .zip(&delta)
-                    .map(|(x, d)| x + alpha * d)
-                    .collect();
-                let trial = self.lift(&trial_free);
-                let (_, rp_trial) = rc.project(&self.residual(&trial));
-                let rn_trial = norm2(&rp_trial);
-                let residual_ok = rn_trial.is_finite() && rn_trial <= (1.0 - 1e-4 * alpha) * rn;
-                let ok = match config.line_search {
-                    LineSearch::None => {
-                        if !rn_trial.is_finite() {
-                            return Err(NonlinearMagnetostaticError::NonFinite(format!(
-                                "residual after Newton update {it}"
-                            )));
-                        }
-                        true
-                    }
-                    LineSearch::ResidualNorm => residual_ok,
-                    LineSearch::Energy => {
-                        let energy_ok = -alpha * slope > e_noise && {
-                            let e = self.energy(&trial);
-                            e.is_finite() && e <= e0 + 1e-4 * alpha * slope && rn_trial.is_finite()
-                        };
-                        energy_ok || residual_ok
-                    }
-                };
-                if ok {
-                    accepted = Some((trial_free, trial));
-                    break;
-                }
-                alpha *= 0.5;
-            }
-            let Some((trial_free, trial)) = accepted else {
-                return Err(NonlinearMagnetostaticError::LineSearchFailed {
-                    iteration: it,
-                    residual_norms,
-                    tolerance: tol,
-                    floor_estimate: floor,
-                });
-            };
-            step_norms.push(alpha * norm2(&delta));
-            step_lengths.push(alpha);
-            a_free = trial_free;
-            a = trial;
-            (r, k) = self.residual_and_tangent(&a, config.tangent)?;
-            let (lam_new, rp) = rc.project(&r);
-            lam = lam_new;
-            rn = norm2(&rp);
-            if !rn.is_finite() {
-                return Err(NonlinearMagnetostaticError::NonFinite(format!(
-                    "residual after Newton update {it}"
-                )));
-            }
-            residual_norms.push(rn);
-        }
-
-        Err(NonlinearMagnetostaticError::NotConverged {
-            iterations: config.max_iterations,
-            residual_norms,
-            tolerance: tol,
+            .fold(0.0_f64, |acc, x| acc.max(x.abs()));
+        Ok(ConstrainedSolution {
+            solution,
+            multipliers,
+            constraint_violation,
         })
     }
 }
@@ -2550,11 +2576,6 @@ pub fn load_vector_from_fn(mesh: &TriMesh, f: impl Fn(f64, f64) -> f64) -> Vec<f
     load
 }
 
-#[inline]
-fn norm2(v: &[f64]) -> f64 {
-    v.iter().map(|x| x * x).sum::<f64>().sqrt()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2578,5 +2599,120 @@ mod tests {
                 .fold(f64::INFINITY, f64::min);
             assert!((exact - sampled).abs() < 1e-6, "{exact} vs {sampled}");
         }
+    }
+
+    /// Issue #1326: when iterative refinement against the retained
+    /// factorization gives up (`refine_transpose` -> `None`), the adjoint
+    /// solve must discard the half-refined iterate and fall back to a fresh
+    /// LU of the tangent. Only `tangent`, `previous_lu` and `n_free` are read
+    /// by the code under test, so the solution is built around a small
+    /// synthetic non-symmetric tangent and a deliberately poor `previous_lu`.
+    #[test]
+    fn adjoint_refinement_failure_falls_back_to_fresh_lu() {
+        use faer::linalg::solvers::Solve;
+
+        let n = 40;
+        let tridiag = |diag_scale: f64| {
+            let mut t = Vec::new();
+            for i in 0..n {
+                t.push(Triplet::new(i, i, 2.5 * diag_scale));
+                if i > 0 {
+                    t.push(Triplet::new(i, i - 1, -0.7));
+                }
+                if i + 1 < n {
+                    t.push(Triplet::new(i, i + 1, -1.3));
+                }
+            }
+            SparseColMat::<usize, f64>::try_new_from_triplets(n, n, &t).unwrap()
+        };
+        let tangent = tridiag(1.0);
+        // A strongly perturbed copy of the tangent: a poor preconditioner.
+        let poor_lu: Arc<TangentLu> = Arc::new(tridiag(0.3).as_ref().sp_lu().unwrap());
+        let good_lu: Arc<TangentLu> = Arc::new(tangent.as_ref().sp_lu().unwrap());
+        let solution = |lu: Arc<TangentLu>| NonlinearMagnetostaticSolution {
+            a_z: vec![0.0; n],
+            residual_norms: vec![0.0],
+            step_norms: vec![],
+            step_lengths: vec![],
+            iterations: 1,
+            tolerance: 0.0,
+            status: ConvergenceStatus::Tolerance,
+            reference_residual: 0.0,
+            floor_estimate: 0.0,
+            tangent: tangent.clone(),
+            free_of_global: (0..n).map(Some).collect(),
+            sign_of_global: vec![1.0; n],
+            n_free: n,
+            previous_lu: Some(lu),
+        };
+        let rhs: Vec<f64> = (0..n).map(|i| ((i as f64) * 0.37).sin() + 0.1).collect();
+        let fresh = {
+            let lu = tangent.as_ref().sp_lu().unwrap();
+            let mut x: Mat<f64> = Mat::from_fn(n, 1, |i, _| rhs[i]);
+            lu.solve_transpose_in_place(x.as_mut());
+            (0..n).map(|i| x[(i, 0)]).collect::<Vec<f64>>()
+        };
+        let rel_diff = |got: &[f64]| {
+            let d: Vec<f64> = got.iter().zip(&fresh).map(|(a, b)| a - b).collect();
+            norm2(&d) / norm2(&fresh)
+        };
+
+        // Control: a good retained factorization refines successfully.
+        let good = solution(good_lu);
+        let x = good
+            .refine_transpose(good.previous_lu.as_ref().unwrap(), &rhs)
+            .expect("exact preconditioner must converge");
+        assert!(rel_diff(&x) < 1e-10);
+
+        // Stagnation branch: reproduce the first two refinement steps by hand
+        // and check the residual fails to halve (`rn > 0.5 * prev`) before the
+        // residual reaches round-off, so that branch is what returns `None`.
+        let bad = solution(poor_lu);
+        let lu = bad.previous_lu.as_ref().unwrap();
+        let precondition = |v: &[f64]| {
+            let mut m: Mat<f64> = Mat::from_fn(n, 1, |i, _| v[i]);
+            lu.solve_transpose_in_place(m.as_mut());
+            (0..n).map(|i| m[(i, 0)]).collect::<Vec<f64>>()
+        };
+        let residual = |x: &[f64]| {
+            let mut r = rhs.clone();
+            let k = tangent.as_ref();
+            for (j, rj) in r.iter_mut().enumerate() {
+                for p in k.col_ptr()[j]..k.col_ptr()[j + 1] {
+                    *rj -= k.val()[p] * x[k.row_idx()[p]];
+                }
+            }
+            r
+        };
+        let x0 = precondition(&rhs);
+        let r0 = residual(&x0);
+        let x1: Vec<f64> = x0
+            .iter()
+            .zip(precondition(&r0))
+            .map(|(a, d)| a + d)
+            .collect();
+        let r1 = residual(&x1);
+        assert!(norm2(&r0) > 1e-8, "setup: first residual already tiny");
+        assert!(
+            norm2(&r1) > 0.5 * norm2(&r0),
+            "setup: perturbation does not stagnate ({} vs {})",
+            norm2(&r1),
+            norm2(&r0)
+        );
+        assert!(
+            bad.refine_transpose(lu, &rhs).is_none(),
+            "stagnating refinement must return None"
+        );
+
+        // The public solve must then agree with a fresh LU, not the
+        // half-refined iterate.
+        let got = bad.solve_tangent_transpose(&rhs).unwrap();
+        let err = rel_diff(&got);
+        assert!(err < 1e-10, "fallback differs from fresh LU: {err:e}");
+
+        // Non-finite residual branch.
+        let mut nan_rhs = rhs.clone();
+        nan_rhs[3] = f64::NAN;
+        assert!(bad.refine_transpose(lu, &nan_rhs).is_none());
     }
 }

@@ -37,6 +37,7 @@ AIDER_MANIFEST="$DEFAULTS_DIR/runtimes/aider.json"
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
 
 
+# Local assert_contains kept: takes (needle, haystack, msg); shared helper is (haystack, needle, msg).
 assert_contains() {
     local needle="$1" haystack="$2" msg="$3"
     TESTS_RUN=$((TESTS_RUN + 1))
@@ -51,6 +52,7 @@ assert_contains() {
     fi
 }
 
+# Local assert_not_contains kept: takes (needle, haystack, msg); shared helper is (haystack, needle, msg).
 assert_not_contains() {
     local needle="$1" haystack="$2" msg="$3"
     TESTS_RUN=$((TESTS_RUN + 1))
@@ -295,6 +297,44 @@ assert_contains \
     "# LOOM_TERMINAL_RESULT v=1 provider=aider account=unknown category=RECOVERABLE exit_code=5" \
     "$mock_stderr" \
     "an unmatched non-zero exit falls through to RECOVERABLE (generic-transient fallthrough, no bespoke pattern table)"
+
+# The parent must forward a verbose child's output while it is still running.
+# The child checks the consumer's file before exiting, so replay at exit fails.
+cat > "$MOCK_BIN/verbose-cli" <<'MOCK'
+#!/usr/bin/env bash
+printf 'first diagnostic\n' >&2
+cat "$MOCK_PAYLOAD"
+printf 'last diagnostic' >&2
+for ((i=0; i<50; i++)); do
+    [[ -s "$MOCK_SINK" ]] && exit 23
+    sleep 0.05
+done
+exit 99
+MOCK
+chmod +x "$MOCK_BIN/verbose-cli"
+dd if=/dev/zero bs=1048576 count=3 2>/dev/null | tr '\000' x > "$TMPROOT/payload"
+{ printf 'first diagnostic\n'; cat "$TMPROOT/payload"; printf 'last diagnostic'; } > "$TMPROOT/expected"
+verbose_rc=0
+run_mock LOOM_GENERIC_CLI_BIN=verbose-cli MOCK_PAYLOAD="$TMPROOT/payload" MOCK_SINK="$TMPROOT/combined" \
+    -- -p hi > "$TMPROOT/combined" 2> "$TMPROOT/launcher.err" || verbose_rc=$?
+assert_eq "23" "$verbose_rc" "the consumer receives output before the verbose CLI exits"
+if cmp -s "$TMPROOT/expected" "$TMPROOT/combined"; then
+    pass "multi-MiB stdout and stderr arrive in order, including the unterminated final diagnostic"
+else
+    fail "the combined stream differs from the CLI's output"
+fi
+assert_contains "# LOOM_TERMINAL_RESULT v=1 provider=aider account=unknown category=RECOVERABLE exit_code=23" \
+    "$(cat "$TMPROOT/launcher.err")" "the verbose CLI keeps its terminal classification"
+
+# A successful CLI whose output cannot be delivered must not report success.
+# Open the relay's stdout read-only so writes fail on hosts without /dev/full.
+undeliverable_rc=0
+run_mock MOCK_RC=0 MOCK_MESSAGE="reply" -- -p hi 1</dev/null 2> "$TMPROOT/undeliverable.err" || undeliverable_rc=$?
+assert_eq "1" "$undeliverable_rc" "an exit-0 CLI whose output cannot be delivered fails the launch"
+assert_contains "CLI exited 0 but its output could not be delivered" "$(cat "$TMPROOT/undeliverable.err")" \
+    "the launcher attributes the failure to output delivery"
+assert_contains "category=RECOVERABLE exit_code=1" "$(cat "$TMPROOT/undeliverable.err")" \
+    "the delivery failure is not classified SUCCESS"
 
 # ============================================================
 # Section 6: LOOM_RUNTIME=aider resolves through spawn-worker.sh with NO

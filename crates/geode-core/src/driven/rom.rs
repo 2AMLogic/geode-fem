@@ -133,6 +133,13 @@
 //! would project, but the matching volume `M(ω)` inside the guide does
 //! not.
 //!
+//! # Lumped-port S gradients
+//!
+//! [`DrivenRom::build_with_adjoints`] includes conjugate snapshots without
+//! extra full-order solves. [`DrivenRom::prepare_gradient`] projects one
+//! volume region for repeated evaluations. See [`gradient`] for the
+//! transpose identity and the limits of the residual indicator.
+//!
 //! # Out of scope and follow-on hooks
 //!
 //! - Matched UPML **re-assembled per ω** (the physical open-boundary
@@ -150,8 +157,12 @@
 //! tests rebuild their UPML materials per ω and are therefore *not*
 //! PROM-compatible fixtures; see issue #603.)
 
+pub mod gradient;
+
 use burn::tensor::backend::Backend;
 use faer::c64;
+
+use crate::dense_ops::dense_solve;
 
 use crate::driven::extraction::PortCircuit;
 use crate::driven::ports::mixed::{
@@ -164,6 +175,7 @@ use crate::driven::solve::{
     SurfaceImpedanceModel,
 };
 use crate::mesh::TetMesh;
+use crate::sparse_ops::norm2_c as vec_norm;
 
 /// Errors from the PROM fast-sweep path.
 #[derive(Debug, thiserror::Error)]
@@ -353,6 +365,8 @@ struct ModalData<'a> {
 /// sampling), then [`DrivenRom::evaluate`] at any in-band frequency.
 pub struct DrivenRom<'a> {
     op: &'a DrivenOperator,
+    /// Split each snapshot into real and imaginary columns for gradients.
+    with_adjoints: bool,
     /// Interior dimension `n`.
     n: usize,
     /// Full edge count (for scattering the reconstruction).
@@ -443,6 +457,17 @@ impl<'a> DrivenRom<'a> {
         drive: RomDrive,
         on_snapshot: &mut dyn FnMut(f64),
     ) -> Result<Self, RomError> {
+        Self::build_lumped(op, omegas, settings, drive, false, on_snapshot)
+    }
+
+    fn build_lumped(
+        op: &'a DrivenOperator,
+        omegas: &[f64],
+        settings: &RomSettings,
+        drive: RomDrive,
+        with_adjoints: bool,
+        on_snapshot: &mut dyn FnMut(f64),
+    ) -> Result<Self, RomError> {
         validate_request(omegas, settings)?;
         let drives: Vec<Drive> = match drive {
             RomDrive::Baked => vec![Drive::Baked],
@@ -462,6 +487,7 @@ impl<'a> DrivenRom<'a> {
             }
         };
         let mut rom = Self::new_base(op, drives, None);
+        rom.with_adjoints = with_adjoints;
         rom.run_greedy(omegas, settings, on_snapshot)?;
         Ok(rom)
     }
@@ -695,6 +721,7 @@ impl<'a> DrivenRom<'a> {
         let n_drives = drives.len();
         Self {
             op,
+            with_adjoints: false,
             n,
             n_edges,
             interior_to_full,
@@ -1095,7 +1122,14 @@ impl<'a> DrivenRom<'a> {
                 .iter()
                 .map(|&j| sol.e_edges[j])
                 .collect();
-            grew |= self.add_column(w);
+            if self.with_adjoints {
+                // span{x, conj(x)} = span{Re x, Im x}. Real columns
+                // preserve transpose symmetry through orthogonalization.
+                grew |= self.add_column(w.iter().map(|z| c64::new(z.re, 0.0)).collect());
+                grew |= self.add_column(w.iter().map(|z| c64::new(z.im, 0.0)).collect());
+            } else {
+                grew |= self.add_column(w);
+            }
         }
         Ok(grew)
     }
@@ -1234,6 +1268,25 @@ impl<'a> DrivenRom<'a> {
         if k == 0 {
             return Some(vec![Vec::new(); self.drives.len()]);
         }
+        let a = self.reduced_matrix(omega, coeffs, ys);
+        self.b_hat_r
+            .iter()
+            .zip(&self.drives)
+            .map(|(b_r, &drive)| {
+                let b: Vec<c64> = match drive {
+                    Drive::Baked | Drive::Lumped(_) => b_r.iter().map(|&x| x * omega).collect(),
+                    Drive::Wave(_) => {
+                        let cd = self.drive_coefficient(drive, omega, ys);
+                        b_r.iter().map(|&x| x * cd).collect()
+                    }
+                };
+                dense_solve(&a, &b, k)
+            })
+            .collect()
+    }
+
+    fn reduced_matrix(&self, omega: f64, coeffs: &[c64], ys: &[c64]) -> Vec<c64> {
+        let k = self.basis.len();
         let omega2 = omega * omega;
         let i_omega = c64::new(0.0, omega);
         // Modal families: + j·y_q · conj(u_q) u_qᵀ.
@@ -1264,20 +1317,7 @@ impl<'a> DrivenRom<'a> {
                 a[r * k + c] = v;
             }
         }
-        self.b_hat_r
-            .iter()
-            .zip(&self.drives)
-            .map(|(b_r, &drive)| {
-                let b: Vec<c64> = match drive {
-                    Drive::Baked | Drive::Lumped(_) => b_r.iter().map(|&x| x * omega).collect(),
-                    Drive::Wave(_) => {
-                        let cd = self.drive_coefficient(drive, omega, ys);
-                        b_r.iter().map(|&x| x * cd).collect()
-                    }
-                };
-                solve_dense_lu(a.clone(), b, k)
-            })
-            .collect()
+        a
     }
 
     /// `η(ω) = max_d ‖A(ω)Vx_{r,d} − c_d b̂_d‖ / (|c_d|·‖b̂_d‖)` via the
@@ -1384,7 +1424,7 @@ fn triplet_list_matvec(triplets: &[(usize, usize, f64)], x: &[c64], n: usize) ->
 /// X·v_j`, the **normalized** new basis column `w`, and its product
 /// `xw = X·w`:
 /// new column entries `v_iᴴ·xw`, new row entries `wᴴ·xv_j`, corner `wᴴ·xw`.
-fn grow_reduced(
+pub(crate) fn grow_reduced(
     reduced: &mut Vec<Vec<c64>>,
     basis: &[Vec<c64>],
     xv: &[Vec<c64>],
@@ -1402,21 +1442,13 @@ fn grow_reduced(
 }
 
 /// Hermitian inner product `Σᵢ conj(aᵢ)·bᵢ`.
-fn dot_h(a: &[c64], b: &[c64]) -> c64 {
+pub(crate) fn dot_h(a: &[c64], b: &[c64]) -> c64 {
     debug_assert_eq!(a.len(), b.len());
     let mut acc = c64::new(0.0, 0.0);
     for (&ai, &bi) in a.iter().zip(b.iter()) {
         acc += ai.conj() * bi;
     }
     acc
-}
-
-/// Euclidean norm of a complex vector.
-fn vec_norm(v: &[c64]) -> f64 {
-    v.iter()
-        .map(|z| z.re * z.re + z.im * z.im)
-        .sum::<f64>()
-        .sqrt()
 }
 
 /// `y = A·x` from a complex triplet stream (duplicates sum, as in the
@@ -1436,58 +1468,6 @@ fn triplet_matvec_r(rows: &[usize], cols: &[usize], vals: &[f64], x: &[c64], n: 
         y[r] += x[c] * v;
     }
     y
-}
-
-/// Dense complex LU with partial pivoting: solve the row-major `n×n`
-/// system `A x = b` in place. `None` on a zero / non-finite pivot.
-fn solve_dense_lu(mut a: Vec<c64>, mut b: Vec<c64>, n: usize) -> Option<Vec<c64>> {
-    debug_assert_eq!(a.len(), n * n);
-    debug_assert_eq!(b.len(), n);
-    for col in 0..n {
-        // Partial pivot on the largest modulus in the column.
-        let mut piv = col;
-        let mut pmax = a[col * n + col].norm();
-        for r in (col + 1)..n {
-            let m = a[r * n + col].norm();
-            if m > pmax {
-                pmax = m;
-                piv = r;
-            }
-        }
-        if pmax == 0.0 || !pmax.is_finite() {
-            return None;
-        }
-        if piv != col {
-            for c in 0..n {
-                a.swap(col * n + c, piv * n + c);
-            }
-            b.swap(col, piv);
-        }
-        let d = a[col * n + col];
-        for r in (col + 1)..n {
-            let f = a[r * n + col] / d;
-            if f == c64::new(0.0, 0.0) {
-                continue;
-            }
-            a[r * n + col] = c64::new(0.0, 0.0);
-            for c in (col + 1)..n {
-                let t = a[col * n + c] * f;
-                a[r * n + c] -= t;
-            }
-            let t = b[col] * f;
-            b[r] -= t;
-        }
-    }
-    // Back-substitution.
-    let mut x = vec![c64::new(0.0, 0.0); n];
-    for col in (0..n).rev() {
-        let mut acc = b[col];
-        for c in (col + 1)..n {
-            acc -= a[col * n + c] * x[c];
-        }
-        x[col] = acc / a[col * n + col];
-    }
-    Some(x)
 }
 
 /// Adaptive fast frequency sweep: the PROM analog of

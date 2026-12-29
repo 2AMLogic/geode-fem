@@ -73,7 +73,7 @@
 
 use burn::tensor::backend::Backend;
 use faer::c64;
-use faer::sparse::{SparseColMat, SparseColMatRef, Triplet};
+use faer::sparse::{SparseColMat, Triplet};
 
 use crate::assembly::hcurl_space::HcurlSpace;
 use crate::assembly::nedelec::{
@@ -93,6 +93,7 @@ use crate::eigen::lanczos::SparseShiftInvertLanczos;
 use crate::eigen::transmon::LondonSurface;
 use crate::elements::ElementOrder;
 use crate::mesh::{TaggedTetMesh, TetMesh, pec_interior_mask_from_triangles};
+use crate::sparse_ops::{norm2, spmv};
 
 /// Errors from the tagged-mesh lossless cavity eigensolve.
 #[derive(Debug, thiserror::Error)]
@@ -347,7 +348,7 @@ pub fn assemble_lossless_pencil_with_materials<B: Backend>(
     let invalid = |m: String| PecCavityError::InvalidInput(m);
     validate_materials(mesh.n_tets(), materials)?;
 
-    let tet_edges = mesh.tet_edges();
+    let (tet_idx, tet_sign) = mesh.tet_edge_tables();
     let n_edges = mesh.edges().len();
     if pec_interior_mask.len() != n_edges {
         return Err(invalid(format!(
@@ -355,14 +356,6 @@ pub fn assemble_lossless_pencil_with_materials<B: Backend>(
             pec_interior_mask.len()
         )));
     }
-    let tet_idx: Vec<[u32; 6]> = tet_edges
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].0))
-        .collect();
-    let tet_sign: Vec<[i8; 6]> = tet_edges
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].1))
-        .collect();
 
     let mut remap = vec![usize::MAX; n_edges];
     let mut n_interior = 0usize;
@@ -428,24 +421,6 @@ pub fn assemble_lossless_pencil_with_materials<B: Backend>(
             .map_err(|e| PecCavityError::Eigen(EigenError::FaerGevd(format!("{what}: {e:?}"))))
     };
     Ok((build(&k_tr, "cavity K")?, build(&m_tr, "cavity M")?))
-}
-
-/// `y = A x` for a column-major sparse `A`.
-fn spmv(a: SparseColMatRef<'_, usize, f64>, x: &[f64]) -> Vec<f64> {
-    let mut y = vec![0.0; a.nrows()];
-    for (j, &xj) in x.iter().enumerate() {
-        if xj == 0.0 {
-            continue;
-        }
-        for (i, v) in a.row_idx_of_col(j).zip(a.val_of_col(j)) {
-            y[i] += v * xj;
-        }
-    }
-    y
-}
-
-fn norm2(v: &[f64]) -> f64 {
-    v.iter().map(|x| x * x).sum::<f64>().sqrt()
 }
 
 /// Solve the lossless PEC-cavity eigenproblem on `mesh`.

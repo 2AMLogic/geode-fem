@@ -1,0 +1,904 @@
+# Work Log
+
+Chronological record of merged pull requests and closed issues, newest first.
+Maintained automatically by the Loom Guide role; entries are appended, never edited.
+
+## Entries
+
+## Archives
+
+- [2026-10](work_log/WORK_LOG_2026-10.md)
+
+### 2026-12-28
+
+- **Issue #2056** (closed): geode conduction: gradient of the conductance matrix with respect to region conductivity
+- **PR #2076**: feat(conduction): differentiate conductance and resistance by region conductivity
+- **PR #2087**: chore(deps): bump jsonschema from 0.64.1 to 0.66.1
+- **PR #2086**: chore(deps): bump serde from 1.0.229 to 1.0.230 in the cargo-minor-patch group across 1 directory
+- **Issue #2084** (closed): Reuse one morphed problem for both geode optimize best-design artifacts
+- **PR #2085**: refactor(cli): reuse the one morphed problem for both best-design artifacts
+
+### 2026-12-27
+
+- **Issue #2080** (closed): Share identical tetrahedron inputs for P1 and Nédélec fixture generation
+- **PR #2082**: refactor(reference): share tet builders between P1 and Nédélec fixture generators
+- **Issue #2079** (closed): Bump jackson-databind and leave vendored code out of code scanning
+- **PR #2081**: chore(deps): bump jackson-databind to 2.18.11 in reference/tf_java/sphere_pec
+
+### 2026-12-26
+
+- **PR #2077**: feat(cli): report thermoelastic stress for thermal and self-heating solves
+- **Issue #2054** (closed): geode thermal / self-heating: report thermo-elastic stress from an optional stress section
+- **PR #2063**: refactor(core): remove four uncalled geode-core methods
+- **Issue #2059** (closed): Remove four uncalled geode-core methods (HcurlSpace DOF counts, error_bracket, TransientScheme::newmark)
+- **PR #2075**: feat(core): add opt-in lumped-port ROM gradients with adjoint snapshots
+- **Issue #2057** (closed): [#841 P4] Opt-in reduced-order S-parameter gradient with adjoint snapshots and an error indicator (library)
+
+### 2026-12-25
+
+- **PR #2074**: refactor(gmsh): share check_quality and run_gmsh across fixture generators
+- **Issue #2072** (closed): Share check_quality and run_gmsh across the reference/gmsh fixture generators
+- **PR #2071**: fix(geode-cli): say fits_direct_lu is a DOF limit and memory is not checked
+- **Issue #2069** (closed): geode check: fits_direct_lu is true for a p=2 solve that runs out of memory above 51 GB
+- **PR #2070**: bench: run the geode cookbook at element_order 1 and 2 (#2067)
+- **Issue #2067** (closed): Run the example corpus at p=2 before deciding the default element order (#1891)
+- **PR #2066**: Remove two uncalled Python helpers and an unused serde dependency
+- **PR #2065**: refactor(reference): share one _deterministic_arpack_kwargs across the reference eigensolve modules
+- **PR #2061**: feat(cli): report electromigration lifetime and Blech margin per line in self-heating
+- **Issue #2064** (closed): Remove two uncalled Python helpers and an unused serde dependency in reference and viz code
+- **Issue #2060** (closed): Share one _deterministic_arpack_kwargs across the four reference eigensolve modules
+- **Issue #2055** (closed): geode self-heating: report electromigration lifetime and Blech margin per line
+- **PR #2058**: refactor(validation): share sphere_mie harness bodies via tests/common/sphere_mie_ref.rs
+- **Issue #2051** (closed): Consolidate the sphere-Mie reference test bodies copied across four backends into tests/common (~600 LOC)
+- **PR #2052**: docs(geode-cli): correct the PEC-only conductor statements in the layout section
+- **Issue #1255** (closed): [#1251 P1b] Layout schema v2 for IC stacks — holes, 45°, via nets, finite-σ shells, SG13G2 stackup import
+
+### 2026-12-24
+
+- **PR #2050**: Share the spiral generator's MSH parser and quality helpers in generate_patch_fixture.py
+- **PR #2047**: chore: bump version to 0.10.0
+- **Issue #2049** (closed): Share the spiral generator's MSH parser and quality helpers in generate_patch_fixture.py (~170 duplicated lines)
+- **PR #1648**: docs: cover every feature merged since v0.9.0 in CHANGELOG [Unreleased]
+- **Issue #1626** (closed): Bring CHANGELOG [Unreleased] up to date with features merged since v0.9.0
+
+### 2026-12-23
+
+- **PR #2000**: build(deps): bump jsonschema from 0.63.2 to 0.64.1
+- **Issue #1929** (closed): capability: Palace at the vendored pin on a fleet host, blocks the #1581 cross-check
+- **Issue #926** (closed): CUDA f32 matmul runs as TF32 on Ampere+: matrix-free driven COCG stagnates on A100 (audit remaining f32 matmul sites)
+- **Issue #1063** (closed): Transmon paper v8: operator decisions (title, anchor meaning, validation claim) + v7 review carry-overs
+
+### 2026-12-22
+
+- **PR #2042**: test: share ngspice batch runner across SPICE golden CLI tests
+- **Issue #2044** (closed): Align the ngspice scalar parse diagnostic with its documentation
+- **Issue #2041** (closed): Share the ngspice batch runner in the capacitance and inductance CLI tests
+- **PR #2039**: fix(ci): repoint dead geode-core path filters in two workflows
+- **PR #1996**: Bump Repo Skills 0.29.20 -> 0.29.29
+- **PR #2038**: test(cli): share uniform-bar writer and static report runner
+- **PR #2033**: test: move IHP inductor driver stub cases into the Python suite
+- **Issue #2037** (closed): Fix dead path filters in two CI workflows left by the geode-core module reorganisation
+- **Issue #2034** (closed): Share uniform-bar mesh and report runners in static CLI goldens
+- **Issue #2031** (closed): Consolidate IHP inductor driver test fixtures in the Python suite
+- **PR #2028**: feat: differentiate dispersive geometric wave-port fills
+- **PR #2035**: test: route sphere and UPML eigen suites through shared CLI helpers
+- **Issue #1259** (closed): [#841 P2a] Material physics gradients — tan δ, dispersive-model (DS/Debye/Drude) and anisotropic ε/μ parameters
+- **Issue #2030** (closed): Reuse shared CLI helpers in the sphere and UPML eigen tests
+- **PR #2029**: fix: give geometric wave ports the fill's conductivity
+- **PR #2027**: test: share geode launch and report helpers across material goldens
+- **PR #2022**: feat: add diagonal permeability columns to the S-matrix sensitivity
+- **PR #2023**: refactor: share scalar target construction between the CLI mesh loaders
+- **PR #2015**: feat: run wave-port specs at element_order 2 with a warn-only TM guard
+- **PR #2021**: refactor: share dielectric materials across mesh starter specs
+- **Issue #2024** (closed): Geometric wave ports ignore conductivity in the order-1 port medium
+- **Issue #2026** (closed): Share geode subprocess and report handling in material CLI goldens
+- **Issue #2020** (closed): Share scalar target construction across both CLI mesh geometries
+- **Issue #2007** (closed): CLI: run wave_ports specs at element_order = 2 (#836 Phase 5a, unblocked by Phase 3b)
+- **Issue #2019** (closed): Share dielectric material construction across geode mesh starter specs
+
+### 2026-12-21
+
+- **PR #2011**: refactor: reuse the assembled mesh for Design A volume reports
+- **PR #2018**: refactor: share scalar physical-group resolution across CLI loaders
+- **PR #2010**: feat(cli): eps_r_diag component gradients in driven sensitivities
+- **Issue #2005** (closed): Reuse the assembled mesh for Design A’s volume-ratio report
+- **Issue #2013** (closed): Share physical-group resolution between tetrahedral and axisymmetric CLI loaders
+- **PR #2014**: docs: reproduce the Design A re-solves in a fresh run directory
+- **PR #2012**: perf: validate generated mesh surfaces in one pass over tet faces
+- **PR #2002**: docs: refresh the roadmap to 2026-12-21
+- **PR #2004**: test(geode-cli): reuse shared CLI helpers in sensitivity test suites
+- **PR #2003**: test: share the matched Floquet cell fixture across the core suites
+- **PR #1999**: build(deps): bump the cargo-minor-patch group across 1 directory with 2 updates
+- **Issue #2008** (closed): Run Design A reproduction sweeps in a fresh output directory
+- **Issue #2009** (closed): Validate generated mesh surfaces in one pass over tetrahedron faces
+- **Issue #1998** (closed): Reuse shared CLI helpers in the sensitivity integration tests
+- **Issue #2001** (closed): Share matched Floquet cell fixtures across core integration tests
+- **Issue #763** (closed): benchmarks(transmon): '1-thread' CPU rows likely ran a multithreaded LU — re-run serial and fix the paper's core-seconds claim
+- **Issue #638** (closed): [#476] 17-qubit processor chip — DeviceLayout.jl mesh ingestion + multi-junction adapter coverage (deferred stretch)
+- **Issue #1288** (closed): layout v2: gds2palace XML stackup importer and scripts/gds2geode-layout.py (IHP 400 pH inductor)
+- **Issue #1372** (closed): Remove finished flex precision spike example and flex feature from geode-core (~460 LOC)
+
+### 2026-12-19
+
+- **Issue #1994** (closed): Remove redundant Floquet CLI sweep solution copies
+- **PR #1995**: refactor: move Floquet PROM sweep solutions instead of cloning
+- **Issue #1895** (closed): Harness v3 grid audit false alarm on the optimized outline: the per-column Ey check ignores the neighbouring column's sheet (blocks all stepping)
+- **Issue #1890** (closed): p=2 epic Phase 3b: hybrid ports at p=2 (Nédélec-2 transverse + P2-Lagrange E_z face pencil)
+- **Issue #1974** (closed): Electro-quasistatics: 2-D axisymmetric (r, z) leaky-dielectric transient and periodic pulse-train limit cycle
+- **Issue #1908** (closed): p=2 epic Phase 3b (child): hybrid wave ports in the driven path at p=2 — strip-line S-matrix golden and degenerate-cluster tracking (#817)
+
+### 2026-12-16
+
+- **PR #1990**: Bump Repo Skills 0.27.8 -> 0.29.20
+
+### 2026-12-14
+
+- **PR #1988**: build(deps): bump clap from 4.6.9 to 4.6.10 in the cargo-minor-patch group across 1 directory
+
+### 2026-12-13
+
+- **PR #1987**: feat: step the EQS transient to a periodic pulse-train limit cycle
+- **Issue #1978** (closed): Periodic EQS pulse-train convergence and interface drift
+- **PR #1984**: feat: add axisymmetric EQS transient on meridian triangle meshes
+- **Issue #1977** (closed): Axisymmetric EQS voltage-step transient for two leaky coaxial shells
+- **PR #1983**: feat: solve DC conduction on axisymmetric meridian meshes
+- **PR #1981**: feat: add axisymmetric meridian assembly for capacitance
+- **PR #1980**: test(ports): add circular and single-ridge rows to p=2 TM guard table
+- **Issue #1976** (closed): Axisymmetric DC conduction and coaxial resistance
+- **Issue #1975** (closed): Axisymmetric meridian assembly for electrostatic capacitance
+- **Issue #891** (closed): [#884 follow-up] p=2 TM guard: CLI surfacing of p2_resolution_warning (Phase 5a), non-rectangular rows/scope, note formatting
+
+### 2026-12-10
+
+- **PR #1923**: feat: add the p=2 lossy hybrid port-face pencil and its slab golden
+- **Issue #1905** (closed): p=2 epic Phase 3b (child): lossy hybrid face pencil (#819) at p=2 and the lossy-slab golden
+- **Issue #1416** (closed): Prune superseded papers version snapshots (~440 MB tracked)
+- **Issue #1032** (closed): TM guard: extend the acceptance tables to guides longer than the guard's reach (#955 option B)
+- **Issue #955** (closed): p=2 TM guard: compute the guide section's TM cutoff from the 3-D model to recover the coarse-mesh band
+
+### 2026-12-09
+
+- **Issue #1892** (closed): Verify adaptive meshing acceptance before closing epic #835
+- **Issue #835** (closed): Epic: adaptive meshing — a-posteriori error estimation + AMR loop (v0.9.0)
+
+### 2026-12-08
+
+- **PR #1970**: feat(site,docs): ship geode.2amlogic.com adjoint workbench and README honesty pass
+- **PR #1969**: test: µm repeat of the Z₀ loop golden, TM guard after face refinement
+- **PR #1968**: fix(core): Z₀ port marks on the mode field indicator reach the 1 % threshold
+- **PR #1967**: test: golden 5i for the port Z_PI estimate and edge-directed face refinement
+- **PR #1966**: fix(cli): reject non-zero port_grading_depth on non-driven specs
+- **Issue #1898** (closed): [#835 P5b] Port-face consistency: port-accuracy estimates drive refinement near ports (marking, loop hook, z0 goal, warnings)
+- **Issue #1964** (closed): adaptive_mesh.port_grading_depth is silently ignored off its documented scope, unlike adapt_frequencies
+- **PR #1962**: feat: hand hybrid wave ports and the z0 goal to the adaptive loop
+- **PR #1963**: feat(cli): adaptive_mesh port_grading_depth key and auto-refined port warnings
+
+### 2026-12-07
+
+- **PR #1960**: feat: report hybrid-port accuracy marks from the driven adaptive loop
+- **PR #1959**: feat: run hybrid wave ports at p=2 in the driven spec sweeps
+- **PR #1957**: refactor: share the p=2 port triangle DOF map between callers
+- **PR #1955**: feat: join a level's port-accuracy marks to the adaptive loop's volume marks
+- **PR #1958**: ci: optimize release test linking, geode-cli debug opt-level, and rust-cache
+- **Issue #1953** (closed): Share the quadratic port triangle DOF map between assembly and prolongation
+- **PR #1951**: Bump jsonschema from 0.61.2 to 0.63.1
+- **PR #1952**: bench: record the L3 many-mode harmonic-coupling benchmark vs dense C
+- **PR #1941**: refactor(tests,examples): share locate_triangle and transmon helpers
+- **PR #1950**: Bump the cargo-minor-patch group across 1 directory with 3 updates
+- **PR #1949**: refactor: share triplet emission between real and lossy port pencils
+- **PR #1920**: feat: add p=2 line impedances to the hybrid port-mode solver
+- **PR #1942**: test: share the full-wave rejection rows across static analyses
+- **PR #1946**: refactor(mesh): consolidate tag selectors and lumped-port geometry onto shared helpers
+- **PR #1947**: test: share the slab-loaded port fixture across hybrid port suites
+- **PR #1937**: feat: mark port faces from the localised line-impedance error
+- **PR #1939**: refactor: move dense d⁰ restriction and rank counter into derham
+- **PR #1936**: refactor(eigen): make SgsCoarseSolver a thin wrapper over CsrOp
+- **Issue #1187** (closed): Harmonic coupling: sparse constraint matrix for many modes / large meshes
+- **Issue #1954** (closed): many-modes driver.py: guard the recursive delete of --out
+- **Issue #1940** (closed): Consolidate verbatim helper copies: locate onto locate_triangle, assemble_real_pencil and vals_to_host onto transmon_util
+- **Issue #1948** (closed): Share real triplet assembly between lossless and lossy hybrid port pencils
+- **Issue #1906** (closed): p=2 epic Phase 3b (child): line impedances Z_PI/Z_PV/Z_VI at p=2 and microstrip Z_PI vs Hammerstad–Jensen
+- **Issue #1934** (closed): Dedupe the static-solve rejection test rows into one shared table (conduction, eqs, thermal, self-heating have none)
+- **Issue #1945** (closed): Consolidate the mesh-fixture tag selectors (4 copies) and lumped-port geometry recovery (3 copies) onto shared helpers
+- **Issue #1943** (closed): Share the slab-loaded fixture across hybrid port tests
+- **Issue #1933** (closed): Consolidate the duplicated CSR + symmetric Gauss–Seidel kernel: ams.rs SgsCoarseSolver duplicates amg.rs CsrOp
+- **Issue #1932** (closed): Consolidate analytic::waveguide's copies of restrict_gradient_dense and rank_via_svd onto the assembly::nedelec originals
+- **Issue #1922** (closed): Replace six hand-rolled scratch() helpers in geode-cli tests with shared Scratch
+- **Issue #1916** (closed): TM-guard tables are pinned to Gmsh 4.15.2-git: on the Gmsh 4.15.2 release the interim guards sit above the box's TM-like mode on three measurement rows and both tables' pins move
+- **Issue #1911** (closed): test flake: geode-core --ignored tiers job hits 45m timeout (cancelled, no failing test)
+- **Issue #1910** (closed): Dedupe postproc/sample.rs vector helpers onto vec3.rs
+- **Issue #1907** (closed): p=2 epic Phase 3b (child): h/2 estimator at p=2 — Richardson exponent from the observed rate clamped to [0.5, 4]
+- **Issue #1904** (closed): p=2 epic Phase 3b (child): hybrid pencil capability tests at p=2 — deflation, coverage certificate, zᵀBz = β², carried complex pairs (#804), degenerate clusters
+- **Issue #1897** (closed): [#835 P4] CLI half: adaptive_mesh goal {s_param: [i, j]} on the merged DWR goal marking
+- **Issue #1488** (closed): Honest GEODE-vs-Palace comparison (manuscript section)
+- **Issue #1935** (closed): Replace four private per-tet volume-ratio guards in the patch examples with geode_core::shape::min_tet_volume_ratio
+- **PR #1938**: refactor: use shared min_tet_volume_ratio guard in patch examples
+- **PR #1931**: docs: record the palace:cpu fleet-host image and launch command
+- **PR #1924**: test: re-pin the TM-guard tables to the Gmsh 4.15.2 release build
+
+### 2026-12-06
+
+- **Issue #1900** (closed): [#835] Palace-parity item 2: record the delivered adaptive-meshing scope (closed #475 row, or the epic criterion)
+- **PR #1927**: test: use shared Scratch in the last six geode-cli test files
+- **PR #1930**: feat(bench): p=2 forward re-solve mode and the Design A p=2 record
+- **PR #1921**: feat(ports): opt-in guide-section TM diagnostic for p=2 wave ports
+- **PR #1489**: docs(papers): add GEODE-vs-Palace measured-performance section (transmon-benchmark.26)
+- **PR #1925**: feat: grade port-face marks along the feed over tet face adjacency
+- **Issue #1896** (closed): [#835 P7] hp: per-element order driven by the p-surplus indicator
+- **PR #1919**: test: pin the p=2 hybrid port pencil solver capabilities
+- **PR #1913**: feat(cli): wire adaptive_mesh s_param goals to the DWR goal marking
+- **PR #1917**: feat: estimate quadratic port mode errors from nested solves
+- **PR #1909**: feat: mark the tets behind port faces from mode accuracy estimates
+- **PR #1914**: refactor: drop postproc/sample.rs vector copies for vec3 helpers
+- **PR #1893**: feat: read the public gds2palace stackup format and add the IHP inductor flow
+- **PR #1912**: chore: raise integration --ignored tiers job timeout 45 to 60
+- **PR #1902**: feat: p=2 hybrid port face pencil with matched P2-Lagrange E_z
+- **PR #1901**: fix: audit shared Ey sheet boundaries in the Meep harness
+- **PR #1899**: feat(meep): first live checks of harness v3 on the Spot batch fleet
+- **PR #1894**: docs(papers): build the v2 paper PDFs on the Spot batch fleet
+- **PR #1793**: docs(papers): prune superseded version snapshots, archive at papers-archive-2026-11
+- **Issue #1629** (closed): Research note: can Palace model the Design A Floquet cell for the #1581 cross-check?
+- **PR #1889**: docs: Palace can model the Design A Floquet cell (crosscheck note)
+- **Issue #1741** (closed): CI: m-z integration default-tier step (core-tests-b) has no in-script bound or log-retention step — a hang there burns the 45-min job bound and discards the log
+- **Issue #1266** (closed): [#835 P4] Goal-oriented DWR for S-parameters and eigenfrequency — GoalFunctional shared with the adjoint gradients
+
+### 2026-12-05
+
+- **PR #1886**: feat: per-triangle port-face error indicator from the h/2 solve
+- **Issue #1884** (closed): [#835 P5a] Per-triangle port-face error indicator from the existing h/2 mode solve (no extra solve)
+- **PR #1885**: feat: add dielectric_loss_power helper and closed-cavity balance test
+- **Issue #1883** (closed): Add driven::scattering::dielectric_loss_power with lossless-zero and closed-cavity power-balance tests
+- **PR #1881**: Bump Repo Skills 0.27.4 -> 0.27.8
+
+### 2026-12-04
+
+- **PR #1877**: Bump Repo Skills 0.27.3 -> 0.27.4
+
+### 2026-12-03
+
+- **PR #1874**: refactor: share p=1/p=2 dielectric classifier and raw-candidate setup
+- **Issue #1870** (closed): Deduplicate p=1 and p=2 dielectric waveguide mode classifiers (~150 LOC)
+- **PR #1873**: refactor: share hybrid port DOF numbering and sparse traversal
+- **PR #1869**: refactor(validation): dedupe compare/compare_complex behind generic compare_typed
+- **PR #1867**: Share the damped Newton loop across magnetostatic solvers
+- **Issue #1872** (closed): Share free-DOF numbering and sparse traversal in the hybrid port assemblers
+- **Issue #1868** (closed): Deduplicate compare and compare_complex in geode-validation/src/diff.rs (~125 LOC)
+- **Issue #1871** (closed): CI flake: runner shutdown interrupted the Linux geode-cli test job
+- **Issue #1865** (closed): Consolidate duplicated Newton-Raphson driver in magnetostatic_nonlinear.rs (~125 LOC)
+
+### 2026-12-02
+
+- **PR #1866**: perf: reuse the first conduction potential for operating-point fields
+- **Issue #1864** (closed): Reuse the first terminal potential in the DC conduction CLI
+- **PR #1861**: refactor(cli): split problem/mod.rs into validate and resolve modules
+- **PR #1860**: Bump Repo Skills 0.26.1 -> 0.27.3
+- **Issue #1621** (closed): Split geode-cli problem/mod.rs (4,064 lines): move the validate_* and resolve_* groups into sibling modules
+
+### 2026-11-29
+
+- **PR #1857**: refactor(analytic): share one 2-D p=2 Nédélec basis evaluator, DOF map and core-energy helper
+- **Issue #1853** (closed): Consolidate duplicated 2-D p=2 Nédélec basis, DOF map, and core-energy helpers across analytic/ (~250 LOC)
+- **PR #1856**: refactor(geode-core): share Nédélec/P1 cofactor and scatter helpers
+- **Issue #1854** (closed): Share tet_cofactor_rows_and_det and sign_outer_tensor across Burn elements/ and assembly/ (~320 LOC)
+- **PR #1852**: refactor: share hybrid-port sweep accumulator and ZOutcome builder
+- **PR #1851**: test(geode-cli): run spiral adaptive_mesh golden in CI at measured target
+- **PR #1850**: refactor(validation): share mie_roots helpers via tests/common
+- **PR #1849**: refactor(validation): hoist nedelec_local/p1_local helpers to common
+- **PR #1847**: feat(cli): write per-tet eta to adaptive eigen E_mode_*.vtu
+- **PR #1846**: refactor(validation): drop unread spectrum_abs from shared BackendTolerances
+- **Issue #1848** (closed): Consolidate duplicated sweep warning/report accumulator and ZOutcome builder across hybrid_state and hybrid_lossy (~150 LOC)
+- **Issue #1844** (closed): Drop unread BackendTolerances::spectrum_abs field in geode-validation tests/common/mod.rs
+- **Issue #1651** (closed): Consolidate duplicated Burn helpers between nedelec_local and p1_local numpy reference harnesses
+- **Issue #1649** (closed): Consolidate the duplicated mie_roots fixture helpers onto tests/common: the julia harness is a verbatim copy of the numpy one (~118 lines)
+- **Issue #1340** (closed): adaptive_mesh: support interior lumped-port sheets in geode-core::adapt (adapt_driven)
+- **Issue #1267** (closed): [#835 P6] CLI adaptive_mesh — spec block, per-iteration report, geode check bound, MSH 4.1 writer
+- **PR #1341**: feat: export per-tet eta in adaptive field VTU and add adaptive_mesh cookbook spec
+- **PR #1395**: test: share onnx/tfjava sphere-PEC harness body in common module
+- **Issue #1393** (closed): Consolidate duplicated onnx/tfjava sphere-PEC reference harnesses
+- **PR #1841**: refactor: deduplicate with_peak_rss across patch_conformal examples
+- **PR #1840**: docs(ci): remove obsolete Flex exclusion from example compile workflow
+- **PR #1839**: ci: bound m-z integration tests and retain the cargo log
+- **PR #1825**: test: share 5x5 Krylov fixture and merge Chebyshev kind comparison
+- **Issue #1842** (closed): CI: core-tests-b's 45-min job bound forces the m-z watchdog to 18m, ~27% over the modal step time
+- **Issue #1838** (closed): Consolidate triplicated with_peak_rss helper across patch_conformal examples
+- **Issue #1823** (closed): Share the 5×5 Krylov test fixture and consolidate Chebyshev comparison solves
+- **Issue #1794** (closed): ci-example-compile.yml: stale comment block about the removed flex_precision_spike example
+
+### 2026-11-28
+
+- **PR #1837**: chore: resync installed Loom surfaces
+- **PR #1835**: refactor: share Floquet volume contractions across element orders
+- **Issue #1834** (closed): Share order-generic volume_terms across p=1 and p=2 in driven::floquet_sensitivity (~120 LOC)
+
+### 2026-11-27
+
+- **Issue #1833** (closed): Resync installed Loom roles: Guide emits no #14204 WORK_PLAN check receipt, so every Guide docs PR is docs-only-fast-path ineligible
+- **Issue #1829** (closed): Extract the 30 driven shape-gradient unit tests into a child module
+- **PR #1831**: refactor: move inline driven shape-gradient tests to shape/tests.rs
+
+### 2026-11-26
+
+- **Issue #1826** (closed): Share the triangle integration loop for waveguide mode field energy
+- **PR #1827**: refactor: share the mode field-shape energy integration loop
+- **PR #1817**: chore(deps): Bump xxhash-rust from 0.8.15 to 0.8.21
+- **Issue #1807** (closed): Consolidate three duplicated Huygens surface walkers in driven::scattering (~145 LOC)
+- **PR #1812**: refactor(scattering): share one closed-surface face walker
+
+### 2026-11-25
+
+- **PR #1816**: test(cli): validate the geode optimize report against the report schema
+- **Issue #1814** (closed): Validate the optimize report against the committed report schema
+- **Issue #1391** (closed): Remove flex_precision_spike example and flex feature: spike #451/#374 closed
+- **PR #1392**: chore: remove closed flex_precision_spike example and flex feature
+- **Issue #1810** (closed): Share p=1 driven forward+adjoint solve pipeline between driven::adjoint and driven::shape (~250 LOC)
+- **PR #1813**: refactor(driven): share p=1 forward+adjoint solve across adjoint and shape
+- **Issue #1808** (closed): No test validates conduction / eqs / thermal / self_heating reports against the committed report schema
+- **PR #1811**: test(cli): validate conduction, eqs, thermal and self-heating reports against schema
+- **PR #1806**: feat(cli): add geode thermal and self-heating subcommands
+- **Issue #1804** (closed): Expose steady heat and Joule self-heating solves through the geode CLI
+
+### 2026-11-24
+
+- **PR #1802**: refactor(viz): reuse shared iter_points/resolve_out in s_params
+- **PR #1799**: refactor: consolidate the duplicated dense complex inverse into geode-core
+- **PR #1798**: refactor(core): delegate driven_material_adjoint_gradient to ports entry point
+- **Issue #1801** (closed): Remove duplicated _iter_points/_resolve_out from viz s_params.py
+- **Issue #1797** (closed): Delegate driven_material_adjoint_gradient to driven_material_adjoint_gradient_ports (~215 LOC)
+- **Issue #1791** (closed): Consolidate duplicated complex dense inverse: geode-cli invert duplicates geode-core invert_complex_dense
+- **PR #1796**: refactor(viz): share column_arrays helper across motor, mie, spiral plots
+- **Issue #1795** (closed): Simplify viz plots: collapse three _sweep_arrays loops into one column_arrays helper
+
+### 2026-11-23
+
+- **PR #1790**: chore(deps): Bump jsonschema from 0.60.2 to 0.61.0
+
+### 2026-11-20
+
+- **Issue #1481** (closed): Electrostatics: scalar P1 a-posteriori estimator, DWR for peak-field observable, adaptive loop (#1477 slice B)
+- **Issue #1785** (closed): Polish adapt::peak_field_loop: quadratic conductor-node transfer and an inaccurate n_marked doc
+- **PR #1788**: perf(adapt): share one nodal-support pass across conductor transfers; document n_marked's budget-stop value
+- **PR #1784**: feat: add goal-oriented peak-field adaptive loop with effectivity study
+- **Issue #1767** (closed): Drive scalar refinement by peak-field error and measure effectivity on two geometries
+
+### 2026-11-19
+
+- **Issue #1775** (closed): Make electrostatic P1 residual eta_t2 accumulation order-independent
+- **PR #1777**: fix: accumulate electrostatic P1 eta_t2 in sorted face order
+- **PR #1625**: docs: roadmap as of 2026-11-13
+- **Issue #1729** (closed): CI: integration a-m default-tier step overran its 30-min step bound (#1713) uncut; job cancelled at 65 min and log discarded again
+- **PR #1779**: feat: signed goal estimate of the box-averaged peak field via a refined P1 adjoint
+- **Issue #1766** (closed): Estimate box-averaged peak-field error with a refined P1 adjoint
+- **PR #1778**: fix: accumulate electrostatic P1 face shares over sorted faces for bitwise reproducible eta
+- **Issue #1772** (closed): electrostatic_p1: eta_t2 accumulates in HashMap iteration order, so eta is not bitwise reproducible (~1 ULP)
+- **PR #1773**: ci: retry apt installs on transient mirror failures via Acquire::Retries=3
+- **PR #1770**: feat: windowed peak averages of current and Joule density in geode conduction
+- **PR #1768**: feat: scalar P1 electrostatic residual estimator with signed cell/face terms
+- **Issue #1774** (closed): ci: docker/geode-cli/Dockerfile apt-get has no Acquire::Retries, same flake class as #1771
+- **Issue #1771** (closed): CI flake: apt dependency-install steps fail on Ubuntu mirror unreachability (arpack + geode-cli jobs, exit 100)
+- **Issue #1765** (closed): Compute cell and face residual indicators for scalar P1 electrostatics
+- **Issue #1496** (closed): conduction: windowed averages of current and Joule density with fixed physical window (split from #1495)
+- **PR #1764**: chore: refresh Squad block and skill so unattended roles do not stop
+- **PR #1763**: feat: box-averaged peak-field observable for corner fields
+- **Issue #1480** (closed): Electrostatics: ball/box-averaged peak-field observable with location and enhancement factor (#1477 slice A)
+- **PR #1368**: feat: add cell-average and point sampling of tet fields onto user grids
+- **Issue #1363** (closed): postproc: sample piecewise-constant E onto cells or points (point location, cell averages)
+- **PR #1387**: refactor(mixed_pencil): remove dead dense assembler, test sparse path
+- **Issue #1382** (closed): Remove dense mixed-pencil assembly (assemble_mixed_pencil, MixedOperators, restrict_mixed): test-only, production uses sparse path
+- **PR #1760**: ci: run zip-compat source-verification tests in a lightweight job
+- **Issue #1758** (closed): zip-compat: test_verify_sources.py is run by no CI workflow
+- **PR #1757**: fix: reject omitted_from_vendor entries that match no vendored crate
+- **PR #1755**: test: share TOML artifact helpers across patch_conformal tests
+- **Issue #1759** (closed): zip-compat: test_verify_sources.py is not run by CI or documented
+- **Issue #1754** (closed): Consolidate duplicated TOML test helpers across patch_conformal tests
+- **Issue #1753** (closed): zip-compat: omitted_from_vendor entries with no matching crate prefix are never checked
+
+### 2026-11-18
+
+- **PR #1752**: refactor: share git_commit/interleave_c128 across reference fixture generators
+- **PR #1751**: refactor: share one forward-mode Dual in a crate-root module
+- **PR #1749**: chore: drop 19 superseded tch Declarations YAMLs with a checked omission record
+- **Issue #1748** (closed): Consolidate duplicated _git_commit/_interleave_c128 helpers across reference fixture generators (~220 LOC)
+- **Issue #1567** (closed): Remove 19 superseded PyTorch Declarations YAMLs from vendored tch (75 MB tracked, read by nothing)
+- **Issue #1565** (closed): Consolidate duplicated forward-mode Dual number: shape.rs copy is a subset of driven/shape.rs
+- **Issue #1568** (closed): Shared blocks, material schema, structure file and two interchange formats: proposals touching geode-fem
+- **Issue #1733** (closed): Re-rule the #1620 remainder: Epigraph::with_active_margin has a live example caller
+- **PR #1743**: ci: add merge_group trigger and head-sha concurrency to relied-on workflows
+- **PR #1647**: test: share one Gauss-Legendre edge interpolant across four geode-core tests
+- **PR #1645**: refactor: make the ICEM design-gradient machinery generic over the design space
+- **PR #1630**: refactor: drop complex_slice_to_vec wrapper for direct .to_vec() calls
+- **PR #1376**: feat: add default-on tensor feature so geode-core builds without burn/bunsen
+- **Issue #1745** (closed): ci: CodeQL default-setup checks cannot report on a merge group — decide before queue activation
+- **Issue #1742** (closed): ci: qualify PR checks for GitHub merge queues
+- **Issue #1719** (closed): forge doctor-handback deterministically returns RACED on PR #1647 although loom:changes-requested was never re-applied
+- **Issue #1715** (closed): doctor-handback livelock: re-anchored ci-gate-only verdict blocks handback on a green head (PR #1666 wedged ~36h, 4 doctor passes)
+- **Issue #1634** (closed): Consolidate the duplicated ICEM design-gradient machinery: 280 of icem_cp_design.rs's 429 lines are icem_design.rs renamed
+- **Issue #1623** (closed): Consolidate four copies of the Gauss-Legendre edge interpolant and its hand-typed quadrature table in geode-core tests
+- **Issue #1546** (closed): Remove complex_slice_to_vec: trivial to_vec wrapper in geode-util
+- **Issue #1365** (closed): geode-core: electrostatics-only build without Burn/Bunsen (3 min cold build, MPL-2.0 colored via burn-tensor)
+
+### 2026-11-17
+
+- **PR #1740**: test: share spiral benchmark sweep/results helpers between test binaries
+- **PR #1730**: ci: enforce a-m integration step bound in-script with coreutils timeout
+- **PR #1727**: refactor: remove one-off fiber_smf28_solve_timing timing example
+- **Issue #1739** (closed): Consolidate duplicated sweep/committed_results helpers between spiral_inductor_benchmark and slcfet_3hp_benchmark tests (~130 lines)
+- **Issue #1644** (closed): Remove examples/fiber_smf28_solve_timing: one-off AFTER-timing harness for closed #327, no artifact and no caller
+- **PR #1736**: docs: correct low-DOF parametric leg to scalars-or-B-spline-fields (1-48 DOFs)
+- **Issue #1734** (closed): Docs: "a handful of shape scalars" overclaims parsimony for the 16/48-DOF parametric rows
+- **PR #1732**: docs: replace stale ceviche-2D leg with low-DOF parametric sweep in Meep docker README
+- **PR #1728**: refactor: remove eleven unreferenced pub functions from geode-core
+- **PR #1726**: Remove ceviche 2D FDFD scaffold from fdtd_density_baseline
+- **Issue #1731** (closed): Stale ceviche-2D reference in reference/meep/docker/README.md after #1591 removal
+- **Issue #1694** (closed): loom-daemon forge doctor-handback: RACED misfire after verdict re-anchor — changes-requested drop never lands (PR geode-fem#1625 stranded)
+- **Issue #1620** (closed): Remove 15 pub fns with no production caller in geode-core/-optimize/-util (~164 lines)
+- **Issue #1591** (closed): Remove ceviche_fdfd_baseline.py: 2D FDFD scaffold with a never-run TODO loop, superseded by the Meep baselines
+- **PR #1723**: chore: ship $schema in opencode.json so OpenCode stops dirtying the checkout
+- **PR #1722**: feat: lift the p=2 refusal from the Floquet-port sensitivities
+- **PR #1721**: ci: add 30-min step timeout to a-m default-tier test step
+- **Issue #1713** (closed): CI: integration a-m default-tier test step jumped 16min to >44min and now times out the 60-min job (2 consecutive runs)
+- **Issue #1703** (closed): CI: investigate the integration a-m build-step variance (17-23 min swing drives the job's 8-min spread)
+- **Issue #1660** (closed): Floquet at p=2: the remaining p=1-only pieces of #1628 (delta-gap feed, scan impedance/radiator, port sensitivities, array golden)
+- **Issue #1683** (closed): Floquet at p=2: port sensitivities and the p=2 shape-derivative dual (child 2/3 of #1660)
+
+### 2026-11-16
+
+- **Issue #1705** (closed): p=2 Floquet: a caller-supplied PEC mask eliminating a lone face (bubble) DOF is still unvalidated
+- **PR #1717**: feat(floquet): reject a PEC mask eliminating a lone face-DOF half at p=2
+- **Issue #1664** (closed): Share the ICEM sweep report helpers between the icem_cp_gradient and icem_design_gradient examples (~100 lines)
+- **PR #1666**: refactor(geode-core): share the ICEM gradient step-sweep report via example_io
+- **Issue #1712** (closed): ci(zip-compat): stop the recurring Dependabot bump of the version-shaped dtolnay/rust-toolchain pin
+- **PR #1714**: ci(zip-compat): use floating rust-toolchain@stable to stop Dependabot bump loop
+- **Issue #1607** (closed): Consolidate 7 duplicated box_mesh test meshers into one shared helper
+- **PR #1622**: refactor(tests): move the shared box tet mesher into geode_core::testing
+- **Issue #1701** (closed): Consolidate duplicated ok()/write_spec() CLI test helpers into tests/support/cli.rs
+- **PR #1708**: test(geode-cli): hoist the remaining ok/write_spec copies onto support/cli.rs
+- **PR #1707**: test(geode-core): tie mie_sphere FEM and analytic indices to a shared N_INSIDE const
+- **PR #1704**: fix: reject a lone-half p=2 Floquet PEC mask as InvalidSpec naming the edge
+- **Issue #1699** (closed): p=2 Floquet: a caller-supplied PEC mask that eliminates a lone Q DOF fails as SymbolicSingular, not a typed error
+- **Issue #1696** (closed): Promote mie_sphere.rs n_inside to a module const (helper/caller literal split)
+- **PR #1702**: ci: raise integration a-m job timeout 45 to 60 with measured-range comment
+- **PR #1698**: test(geode-cli): consolidate json_of/error_of/write_spec onto support/cli.rs
+- **PR #1697**: refactor: hoist duplicated tcda baseline P and Z_REF consts into the shared module
+- **PR #1695**: feat(geode-core): make the Floquet delta-gap feed and radiator cell order-generic
+- **PR #1693**: test: extract shared sphere PML eigensolve helper in mie_sphere tests
+- **PR #1691**: test: tighten the p=2 Floquet golden bound from a measurement; assert eliminated DOFs expand to zero
+- **PR #1690**: docs: fix tcda_design eval-server error contract and README budget arithmetic
+- **PR #1688**: test: run the PPW array H-plane scan golden at p=1 and p=2
+- **PR #1680**: ci: assert apt Gmsh is 4.12.x in both arpack geode-cli install steps
+- **PR #1675**: feat: run driven sensitivities under sweep.adaptive with full-order bypass gradients
+- **PR #1671**: refactor: share derham julia/numpy harness body via tests/common/derham_ref.rs
+- **PR #1663**: test: share the truncated-slab fixture via tests/common/slab_fixture.rs
+- **PR #1661**: test: point geode-core convergence tests at the shared fit_slope
+- **PR #1624**: refactor: move inline test modules of five large geode-core files into tests.rs children
+- **Issue #1700** (closed): CI: integration targets a-m job is approaching its 45-minute cap
+- **Issue #1689** (closed): Hoist duplicated tcda baseline P and Z_REF constants into the shared tcda_baseline common module
+- **Issue #1687** (closed): Consolidate triplicated FEM pipeline in mie_sphere.rs tests (~100 LOC)
+- **Issue #1685** (closed): Consolidate six duplicated tet barycentric-gradient helpers
+- **Issue #1684** (closed): Floquet at p=2: an array / active-reflection golden at p=2 (child 3/3 of #1660)
+- **Issue #1682** (closed): Floquet at p=2: the lumped delta-gap feed and the radiator cell element order (child 1/3 of #1660)
+- **Issue #1681** (closed): Harden the p=2 Floquet/periodic tests: defend the quoted golden accuracy and fix a vacuous assertion
+- **Issue #1677** (closed): benchmarks/tcda_design docs: eval-server error contract contradicts the code, and two README budget-arithmetic claims contradict their cited numbers
+- **Issue #1672** (closed): CI: fail fast when the apt Gmsh version drifts off the measured-green 4.12.x on the arpack geode-cli jobs
+- **Issue #1667** (closed): Consolidate derham julia/numpy reference harness bodies into a shared module
+- **Issue #1650** (closed): Consolidate the truncated-slab fixture copied between london_surface_impedance.rs and leontovich_surface_impedance.rs (~85 lines)
+- **Issue #1642** (closed): Consolidate json_of/error_of/write_spec in geode-cli tests: the helpers #1610 did not enumerate (~89 lines)
+- **Issue #1627** (closed): [#841 P4] Sensitivities with sweep.adaptive: full-order bypass at named frequencies
+- **Issue #1616** (closed): Point four differently named log-log slope fits in geode-core tests at the shared fit_slope
+- **Issue #1613** (closed): Move inline test modules out of five 3,000+-line geode-core source files into tests.rs child modules (5,655 lines)
+- **PR #1659**: refactor: share the p=1/p=2 dielectric raw-candidate post-assembly tail
+- **PR #1631**: test(geode-cli): move duplicated integration-test helpers onto support/
+- **Issue #1655** (closed): Consolidate the p=1/p=2 dielectric raw-candidate solvers: 70 identical lines differ only in the assembler call (~55 lines)
+- **Issue #1610** (closed): Dedupe byte-identical test helpers in geode-cli integration tests onto the shared support modules (~395 lines)
+
+### 2026-11-15
+
+- **PR #1679**: refactor: add TetMesh::tet_edge_tables, replace the inlined tet_edges idx/sign splits (~390 lines)
+- **PR #1678**: test: dedupe composed UPML+port FD gradient gate into shared helper
+- **PR #1674**: feat: MMA-vs-CMA-ES comparison at 52/100/200 params on the Design A element
+- **PR #1638**: refactor(tests): share the PML fiber-benchmark harness via common/fiber_pml_benchmark
+- **PR #1673**: refactor: consolidate the patch_diffopt driven-S11 model into tests/common
+- **PR #1669**: refactor: share cube-cavity jax/onnx baseline harness body in tests/common
+- **PR #1668**: refactor: share patch-antenna sweep helper, committed-TOML loader and constants across patch_antenna tests
+- **PR #1665**: refactor(reference): retire eigensolve shim wrappers, call eigensolve_from_sidecar.py directly
+- **PR #1658**: feat: assemble the Floquet cell on the order-generic H(curl) space (p=2)
+- **PR #1657**: ci: pin geode-cli arpack jobs to ubuntu-24.04 for the measured-green Gmsh 4.12.x
+- **PR #1643**: refactor: route five tet barycentric-gradient copies through one definition
+- **PR #1641**: refactor: route four transmon solves through reduced_transmon_system
+- **PR #1640**: refactor(geode-core): move hybrid port report model and state machine to sibling modules
+- **PR #1637**: refactor: drop extraction.rs's duplicate dense complex inverse for the shared one
+- **PR #1608**: refactor: split eigen/ams.rs into ams.rs, ams/tests.rs and eigen/amg.rs
+- **Issue #1676** (closed): benchmarks/tcda_design/README.md: two budget-arithmetic claims in the #1580 comparison contradict their own cited numbers
+- **Issue #1670** (closed): Consolidate the composed UPML+port FD gradient gate duplicated between shape.rs and mesh/patch.rs tests (~170 lines)
+- **Issue #1654** (closed): Add TetMesh::tet_edge_tables and replace ~57 inlined idx/sign splits of tet_edges() (~350 lines)
+- **Issue #1635** (closed): Consolidate the duplicated PML fiber-benchmark harness: high_contrast_fiber_benchmark.rs is a git-recorded copy of step_index_fiber_benchmark.rs (174 of 192 lines)
+- **Issue #1580** (closed): [#1537 P4c-3] Design A: adjoint vs CMA-ES at three parameter counts
+- **Issue #1656** (closed): Consolidate duplicated jax/onnx cube-cavity reference harnesses: cube_cavity_onnx_reference.rs mirrors the jax one (~120 lines)
+- **Issue #1653** (closed): Consolidate the driven-S11 shape-adjoint Model/build_model copied between patch_diffopt example and test
+- **Issue #1652** (closed): Share the patch_antenna sweep helper, committed-TOML loader and constants across patch_antenna tests (~140 lines)
+- **Issue #1646** (closed): Finish the eigensolve-shim deprecation: retire the three reference/driver wrappers and call eigensolve_from_sidecar.py directly
+- **Issue #1636** (closed): Split driven/ports/hybrid.rs (4,292 lines): move the report/warning data model and the mode-tracking state machine into sibling modules
+- **Issue #1633** (closed): Consolidate the duplicated dense complex inverse: extraction.rs invert_complex is byte-identical to ports::wave::invert_complex_dense
+- **Issue #1632** (closed): CI: geode-cli cookbook + mesh_static gmsh boolean failures red on main (BOPAlgo_AlertTooFewArguments)
+- **Issue #1628** (closed): Floquet cell at p=2: build FloquetCell on the order-generic H(curl) space
+- **Issue #1612** (closed): Consolidate six copies of the tet barycentric-gradient formula onto tet_barycentric_gradients
+- **Issue #1609** (closed): Consolidate 4 inlined copies of the transmon reduced-system preamble onto the existing reduced_transmon_system helper
+- **Issue #1595** (closed): Split eigen/ams.rs (4,218 lines): move inline tests to ams/tests.rs and the scalar AMG to eigen/amg.rs
+
+### 2026-11-14
+
+- **PR #1618**: ci: compile-gate geode-core example targets
+- **PR #1615**: feat(benchmarks): record the Design A min-max run and its kill-criterion verdict
+- **PR #1614**: ci: add jax-sphere-pec drift gate for the sphere-PEC JAX snapshot
+- **PR #1606**: refactor: keep one definition of eight helpers duplicated across geode-core
+- **PR #1605**: refactor: merge the two duplicated port shape-adjoint cores in driven/shape.rs
+- **PR #1603**: refactor(tests): share the box tet mesher and slope fit via common/box_fixtures
+- **Issue #1639** (closed): Consolidate duplicated MSH writer: optimize_loop/optimize_remesh carry a verbatim copy of support/msh.rs
+- **Issue #1617** (closed): CI never compiles the ~40 crates/geode-core/examples/ binaries
+- **Issue #1602** (closed): Add a CI drift gate for the sphere_pec JAX fixture (sibling of jax-sphere-pml.yml)
+- **Issue #1599** (closed): Consolidate six copies of the box_mesh tet mesher (and jitter/box_walls/fit_slope) in geode-core tests into a shared module
+- **Issue #1596** (closed): Consolidate duplicated port shape-adjoint cores in driven/shape.rs: matched_upml_ports_core is a ~330-line copy of driven_shape_gradient_ports_complex_core
+- **Issue #1588** (closed): Consolidate eight byte-identical helper functions duplicated across geode-core src modules
+- **Issue #1579** (closed): [#1537 P4c-2] Design A adjoint min-max run and kill-criterion verdict
+
+### 2026-11-13
+
+- **PR #1601**: feat: regenerate sphere_pec JAX fixture with real JAX, drop --stub writer
+- **Issue #1592** (closed): Regenerate sphere_pec JAX baseline: committed fixture is a stub copied from NumPy, and remove the --stub path
+- **PR #1600**: chore: drop unused onnxscript pin from ONNX reference requirements
+- **PR #1604**: refactor: delete four uncalled items and the docs that referenced them
+- **PR #1598**: refactor(geode-cli): hand resolve_* helpers resolved i32 tags
+- **Issue #1594** (closed): Remove unused onnxscript pin from reference/onnx/requirements.txt
+- **Issue #1586** (closed): Remove four uncalled leftovers: p2_region_mass_action, Fixture::load_json, two test helpers
+- **Issue #1593** (closed): Tighten the remaining resolve_* helpers to take &[i32] so GroupTags has no Option columns
+- **PR #1589**: feat(floquet): differentiate the lumped delta-gap scan impedance
+- **PR #1590**: refactor(cli): split load_parsed into named phase helpers
+- **PR #1587**: refactor(examples): share the five adaptive-loop transmon helpers
+- **PR #1584**: refactor: route conduction, eqs_transient and adapt sparse kernels through sparse_ops
+- **PR #1585**: refactor: share the one-port spiral sweep between the two spiral benchmarks
+- **PR #1575**: refactor: share scaled_matrix and conductor_summaries across static-matrix commands
+- **PR #1577**: refactor(tests): share tf/tstr TOML helpers from transmon_util
+- **PR #1576**: test: extract one rect_wave_port helper for the nine inline port builders
+- **PR #1560**: feat: add steady heat conduction solve and Picard Joule self-heating loop
+- **PR #1571**: fix: correct Korhonen citation author and add EmError::Negative for t_end
+- **PR #1539**: feat(shape): Floquet element parameterization and trace/gap constraints
+- **Issue #1578** (closed): [#1537 P4c-1] Lumped-feed Γ_active adjoint and Design A min-max driver
+- **Issue #1583** (closed): Split load_parsed: 863-line function in geode-cli problem/mod.rs into phase helpers
+- **Issue #1582** (closed): Share the adaptive-loop helpers duplicated between transmon_refined_optimize and transmon_c_sigma_bracket examples (~100 LOC)
+- **Issue #1573** (closed): Route sparse kernels re-declared in conduction, eqs_transient and adapt/driver through sparse_ops; drop the second complex spmv
+- **Issue #1572** (closed): Share the spiral sweep (Row, PointRow, run_sweep) between spiral_inductor and slcfet_3hp_spiral examples
+- **Issue #1566** (closed): Share the scale-and-finite-check and ConductorSummary helpers across geode-cli static-matrix commands
+- **Issue #1563** (closed): Finish #1552: share tf/tstr TOML helpers and drop transmon_eigenmode's local copies
+- **Issue #1570** (closed): Consolidate 9 copies of the rectangular wave-port test builder into tests/common
+- **Issue #1556** (closed): Heat conduction with Joule-heat source and self-heating loop
+- **Issue #1564** (closed): electromigration: verify the Korhonen 1993 author list and fix a misleading t_end error
+- **Issue #1535** (closed): [#1534 P4a] Wide-scan element parameterization and PCB manufacturability constraints
+- **Issue #1452** (closed): Remove unreferenced 37 MB omni.ja fixture from vendored zip test-support
+- **PR #1562**: feat: add vector-P1 thermo-elastic solver with stress and hydrostatic recovery
+- **PR #1554**: refactor: share repo_root, vacuum_eps and toml_num helpers across geode-core tests
+- **PR #1561**: feat: add Black, Blech and 1-D Korhonen electromigration models
+- **PR #1559**: docs: build plan for self-heating, thermo-elastic stress and electromigration models
+- **PR #1538**: feat(benchmarks): TCDA-like baseline cell, recorded |Γ_active| scan and min-max evaluator
+- **PR #1553**: refactor: share tget, tarr and zero_source across tests and examples
+- **PR #1550**: refactor: remove superseded cube-only p=2 shape-gradient wrappers
+- **PR #1548**: refactor: share write_json, curves_json and sha256_hex across examples and tests
+- **PR #1545**: refactor: split driven solve tests and surface-impedance types into sibling modules
+- **PR #1541**: fix(ci): restore green main (Command import, rustdoc pipes, needless_range_loop)
+- **Issue #1557** (closed): Linear thermo-elastic stress from the temperature field
+- **Issue #1551** (closed): Dedupe per-file test helpers repo(), vacuum(), num() into shared test module
+- **Issue #1558** (closed): Electromigration lifetime models (Black, Blech, Korhonen) as field consumers
+- **Issue #1555** (closed): Self-heating, thermo-elastic stress and electromigration lifetime on top of DC conduction: design note and split
+- **Issue #1536** (closed): [#1534 P4b] TCDA-like baseline element and scan-grid evaluator
+- **Issue #1552** (closed): Consolidate byte-identical test/example helpers (tget, tarr, zero_source) into shared modules
+- **Issue #1542** (closed): cargo doc -D warnings fails: unescaped | in rustdoc tables (port_modes.rs, icem_domain.rs)
+- **Issue #1549** (closed): Remove superseded cube-only driven_shape_gradient_p2 wrappers
+- **Issue #1547** (closed): Dedupe copy-pasted helpers across geode-core examples/tests (write_json, curves_json, sha256_hex)
+- **Issue #1544** (closed): Split driven/solve.rs: move inline tests and surface-impedance types out (6.3k lines)
+- **Issue #1540** (closed): main red: geode-cli floquet_slab_golden missing Command import, 2 rustdoc table warnings, 4 clippy needless_range_loop
+
+### 2026-11-12
+
+- **PR #1533**: refactor(tests): share geode/manifest_dir/f64_at helpers via support/cli.rs
+- **PR #1531**: feat: Floquet z_lo/z_hi port groups for periodic driven geode mesh
+- **PR #1532**: feat: epigraph min-max over Γ_active grid with Floquet adjoint gradient
+- **PR #1527**: test: pin measured dipole-array FEM/oracle mismatch envelope
+- **PR #1529**: fix(eqs): midpoint displacement work; reject t_end not a multiple of dt
+- **PR #1525**: feat: fixed-k_t reduced-order model for Floquet-port adaptive sweeps
+- **PR #1524**: refactor: share xorshift64* and 32-bit LCG helpers instead of hand-rolled copies
+- **PR #1499**: feat: add geode eqs subcommand for EQS transient and admittance
+- **PR #1522**: fix: update stale Phase 4b message in periodic mesh guard
+- **PR #1523**: refactor: use geode_util::rng::Lcg in remaining test LCG copies
+- **PR #1520**: feat: add delta-gap edge feed and dipole-array Floquet-sum oracle (AC2 not yet within 3%)
+- **PR #1516**: feat(cli): Floquet-port driven unit cell with incidence/scan, per-order rows and per-angle Touchstone
+- **PR #1517**: feat: add array-element active reflection and grating-lobe/blind-scan detection to Floquet cells
+- **PR #1509**: refactor(tests): share repo_root and RNG helpers via geode-util
+- **PR #1508**: chore(repo): untrack 422 ignored console logs not cited as evidence
+- **PR #1507**: Bump Repo Skills 0.25.10 -> 0.26.1
+- **PR #1504**: refactor(examples): share transmon example helpers via transmon_util
+- **PR #1503**: chore(benchmarks): untrack ignored motor_validation console logs
+- **Issue #1526** (closed): Dedupe geode-cli test helpers: 22× geode(), 11× manifest_dir(), 4× f64_at()
+- **Issue #1510** (closed): Verify epic #1252 deliverable before closing
+- **Issue #1530** (closed): [#837 P4b] geode mesh --periodic: generate driven cell with Floquet port groups
+- **Issue #1515** (closed): [#1252 P3] Min-max |Γ_active| design objective over (θ,φ,f) with adjoint reuse
+- **Issue #837** (closed): Epic: periodic / Floquet boundaries — unit-cell eigen + driven with Floquet ports (v0.9.0)
+- **Issue #1513** (closed): [#1252 P2] Infinite-array active reflection Γ_active(θ,φ,f) and its analytic oracles
+- **Issue #1528** (closed): eqs: closed lossless pulse reports nonzero net displacement work; non-multiple t_end silently rounded
+- **Issue #1514** (closed): [#837 P4b] CLI — Floquet ports, incidence/scan sweeps, per-order report and Touchstone
+- **Issue #1521** (closed): [#837 P4b] Floquet adaptive PROM at fixed k_t (core reduced-order API + CLI)
+- **Issue #1518** (closed): Consolidate hand-rolled xorshift/LCG copies into shared RNG helpers
+- **Issue #1494** (closed): CLI: spec-file problem type for the electro-quasi-static transient and admittance solve (#1478 is library-only)
+- **Issue #1519** (closed): Consolidate 8 inline LCG copies onto geode_util::rng::Lcg
+- **Issue #1511** (closed): Verify epic #837 deliverable before closing
+- **Issue #1512** (closed): Verify epic #836 deliverable before closing
+- **Issue #1253** (closed): Epic: GEODE-Bench — gradient-labelled unstructured-mesh EM dataset + gradient-supervised surrogates
+- **Issue #1505** (closed): Consolidate duplicated repo_root() and tiny RNG helpers onto geode-util
+- **Issue #1506** (closed): Untrack 541 ignored-but-tracked *.log files (follow-up to 0361da65)
+- **Issue #1502** (closed): Consolidate copy-pasted helpers across examples into shared transmon_util module
+- **Issue #1501** (closed): Untrack ignored motor_validation run logs (141 files, ~2 MB)
+
+### 2026-11-11
+
+- **PR #1500**: refactor(mesh): share hex/prism tet-split helpers between fixtures
+- **PR #1498**: feat(cli): export per-element J and Joule density from geode conduction
+- **Issue #1497** (closed): Deduplicate hex/prism tet-split helpers shared by electrostatic and magnetostatic fixtures
+- **Issue #1495** (closed): conduction: export per-element J and Joule density, and report a ball/box-averaged peak current density (pointwise corner maximum is mesh-dependent)
+
+### 2026-11-10
+
+- **PR #1492**: feat: add electro-quasi-static transient and admittance solver
+- **PR #1493**: feat: add geode conduction subcommand for DC terminal conductance matrices
+- **PR #1490**: docs: hide solve_transmon_eigenmodes_gauged from public rustdoc
+- **PR #1484**: feat(layout): round convex conductor corners via optional edge_radius
+- **PR #1491**: docs: mark Mesh/Element/Operator traits as reserved and unused
+- **PR #1487**: ci: raise geode-cli job timeout from 60 to 90 min
+- **PR #1486**: test: use shared Scratch helper in four geode-cli golden tests
+- **PR #1483**: feat(conduction): steady DC current conduction with conductance matrix, Joule power and r_ext terminals
+- **PR #1474**: refactor: share one test_device helper across tests and examples
+- **PR #1473**: feat: re-mesh ladder for geode optimize when the mesh-quality guard trips
+- **PR #1472**: test: tune a 2-pole iris waveguide filter with geode optimize
+- **PR #1311**: feat: add geode optimize, a gradient-based design loop over the sensitivity section
+- **Issue #475** (closed): Epic: AWS Palace feature parity — problem-type and infrastructure roadmap
+- **Issue #1478** (closed): Electro-quasi-static transient: charging of floating conductors through leaky dielectrics
+- **Issue #1479** (closed): DC conduction CLI problem type and report fields (split from #1476)
+- **Issue #1411** (closed): Remove solve_transmon_eigenmodes_gauged: test-only API pinning a superseded negative result
+- **Issue #1482** (closed): Layout-to-mesh: conductor edge-radius parameter (#1477 slice C)
+- **Issue #1469** (closed): Remove unused Mesh/Element/Operator placeholder traits (or fix their stale docs)
+- **Issue #1485** (closed): test flake: geode-cli job hits 60m timeout (cancelled, no failing test), recurs after #1320
+- **Issue #1475** (closed): Remove 4 hand-rolled TempDir structs in geode-cli tests: use shared support::Scratch
+- **Issue #1476** (closed): DC current conduction: varying conductivity, terminal conductance matrix, current density and Joule heat
+- **Issue #476** (closed): Epic: reproduce AWS DeviceLayout.jl transmon benchmarks in geode-fem + honest head-to-head vs Palace
+- **Issue #569** (closed): Epic: reposition GEODE as the differentiable-by-construction complement to Palace (design sensitivities, not raw speed)
+- **Issue #1470** (closed): Consolidate 94 copy-pasted test device() helpers into geode_core::testing
+- **Issue #1303** (closed): [#841 P6b-B] geode optimize: re-mesh policy and waveguide iris golden
+- **Issue #1471** (closed): [#841 P6b-B2] geode optimize: 2-pole inductive-iris waveguide golden (ii)
+- **Issue #1261** (closed): [#841 P6b] geode optimize <spec> — gradient-based design loop (L-BFGS-B / MMA) with checkpointing, re-mesh policy, passivity tripwire
+
+### 2026-11-09
+
+- **PR #1464**: Bump nix from 0.29.0 to 0.31.3
+- **PR #1465**: Bump the github-actions group across 1 directory with 2 updates
+- **PR #1466**: Bump toml from 1.1.2+spec-1.1.0 to 1.1.8+spec-1.1.0 in the cargo-minor-patch group across 1 directory
+- **PR #1467**: Bump bunsen from 0.36.1 to 0.37.0
+- **PR #1468**: Bump jsonschema from 0.58.3 to 0.60.1
+- **PR #1463**: refactor(tests): dedupe Gmsh MSH writers onto support/msh.rs
+- **PR #1461**: refactor(tests): share Lcg/spmv/norm helpers via tests/common
+- **PR #1460**: refactor: consolidate remaining CSC mat-vec helpers into sparse_ops
+- **PR #1458**: fix: restore relative-pivot singularity guard in diffopt solve_small
+- **PR #1455**: refactor: consolidate dense solvers onto faer partial_piv_lu
+- **PR #1454**: refactor: share spmv_transpose in sparse_ops and drop duplicate spmv_vec
+- **PR #1453**: refactor: share slice norm2 and complex spmv via sparse_ops
+- **Issue #1462** (closed): Dedupe test Gmsh MSH writers onto tests/support/msh.rs
+- **Issue #1457** (closed): Dedupe copy-pasted Lcg/spmv/norm test helpers into tests/common
+- **Issue #1459** (closed): Consolidate nine remaining CSC spmv/matvec helpers in geode-core into sparse_ops
+- **Issue #1456** (closed): Restore relative pivot tolerance in diffopt::solve_small / mode_character::solve_small after faer LU migration
+- **Issue #1451** (closed): Consolidate 9 hand-rolled dense Gaussian-elimination solvers in geode-core onto faer partial_piv_lu
+- **Issue #1448** (closed): Consolidate duplicated sparse spmv helpers left in eigen/projection.rs and eigen/ams.rs into sparse_ops
+- **Issue #1450** (closed): Consolidate six duplicated slice norm2/vec_norm helpers and complex spmv in geode-core
+
+### 2026-11-08
+
+- **PR #1446**: refactor: replace duplicated norm/scale/add helpers with vec3 imports
+- **PR #1449**: refactor: consolidate tet signed-volume helpers into vec3
+- **PR #1447**: refactor: consolidate LU solve helpers into sparse_ops::lu_solve
+- **PR #1380**: test(cli): gmsh-gated periodic mesh-to-check test, live-verified Translate convention
+- **PR #1407**: refactor: share gpu_driven_scaling summarize helpers in one module
+- **PR #1399**: refactor(geode-app): remove no-op -v/-q verbosity plumbing
+- **PR #1442**: refactor: consolidate duplicated sparse spmv/quad_form helpers into sparse_ops
+- **PR #1440**: refactor: remove unreachable coordinate nested-dissection ordering
+- **PR #1437**: refactor: remove nine unreferenced pub accessors from geode-core
+- **Issue #1445** (closed): Finish vec3 consolidation: remove 8 local norm/scale/add copies in geode-core
+- **Issue #1443** (closed): Consolidate five duplicated tet signed-volume helpers into vec3.rs
+- **Issue #1444** (closed): Consolidate six duplicated LU solve helpers (solve_with_lu / lu_solve / lu_solve_c) into sparse_ops
+- **Issue #1315** (closed): Live-verify geode mesh periodic layouts against real gmsh (Epic #837 4a follow-up)
+- **Issue #1405** (closed): Dedupe copy-pasted parsing helpers across gpu_driven_scaling summarize scripts
+- **Issue #1357** (closed): Remove or finish no-op -v/-q verbosity plumbing in geode-app
+- **Issue #647** (closed): Epic: freeform curved-metal conformal-radiator inverse-design paper — high-DOF shape adjoint + FDTD-density head-to-head
+- **Issue #1441** (closed): Consolidate duplicated sparse spmv/quad_form helpers in geode-core into one module
+- **Issue #1439** (closed): Remove unreachable coordinate-nested-dissection ordering path and *_with_coords Lanczos methods
+- **Issue #1438** (closed): Remove nine unreferenced pub methods from geode-core
+- **Issue #1436** (closed): Remove 9 more unreferenced pub accessors in geode-core (~45 LOC)
+
+### 2026-11-07
+
+- **PR #1205**: fix(geode-core): resolve clippy warnings in transmon_multiparam examples (#1102)
+- **PR #1435**: refactor: remove seven unreferenced pub functions from geode-core
+- **PR #1433**: refactor: share transmon scaled_mesh/git_head helpers in one module
+- **PR #1406**: refactor(assembly): remove unused p2_interior_km_complex
+- **PR #1403**: refactor(validation): share BackendTolerances across julia/onnx/tfjava harnesses
+- **PR #1400**: docs(zip-compat): note retained-but-unrun fuzz, benches, .amazonq and .typos.toml
+- **PR #1402**: refactor(geode-cli): remove test-only Zarr reader and dead_code allow
+- **PR #1431**: refactor(geode-core): split analytic/waveguide.rs into section submodules
+- **PR #1404**: refactor: remove unused smallest_eigenvalues_with_gradient and Scaled::bounds_to_design
+- **PR #1430**: feat: add Meep harness v3 outline loader with verifier and mutation tests
+- **PR #1386**: refactor(geode-util): remove unwired FixtureFormat::Hdf5 stub
+- **PR #1426**: Bump Repo Skills 0.21.5 -> 0.25.10
+- **PR #1425**: feat: report same-mesh p=1 vs p=2 S-matrix difference for order-2 driven
+- **PR #1423**: feat: report same-mesh p=1 vs p=2 frequency difference for order-2 eigen
+- **PR #1424**: refactor: split sensitivity, ports and capacitance out of problem/mod.rs
+- **PR #1422**: test: Golden 2 gate with a driven pocket decoupled from the measured S21
+- **Issue #1102** (closed): clippy --examples fails under stable 1.99 in transmon_multiparam_{diffopt,optimize}
+- **Issue #1434** (closed): Remove 8 unreferenced pub fns in geode-core (~100 LOC dead code)
+- **Issue #1432** (closed): Dedupe copy-pasted scaled_mesh/git_head helpers across geode-core transmon examples and tests
+- **Issue #1351** (closed): Remove p2_interior_km_complex: dead after order-generic refactor
+- **Issue #1401** (closed): Consolidate identical BackendTolerances copied across julia/onnx/tfjava sphere-PEC harnesses
+- **Issue #1347** (closed): Remove unexercised fuzz corpus and bench/IDE files from zip-compat test support
+- **Issue #1361** (closed): Remove test-only Zarr reader from geode-cli dataset.rs (~85 LOC, hides behind allow(dead_code))
+- **Issue #1429** (closed): Split waveguide.rs production code into submodules (8.6k lines after test move)
+- **Issue #1394** (closed): Remove unused p2_interior_km_complex and two other caller-less pub fns (~85 LOC)
+- **Issue #1427** (closed): Meep vs GEODE on the optimized E4 geometry: harness v3 polygon-outline loader, R2.5/R5 (split from #1088)
+- **Issue #1378** (closed): Remove unwired FixtureFormat::Hdf5 stub from fixture loader
+- **Issue #1088** (closed): [conformal v5] E5: Matched-geometry Meep S11 vs resolution and same-host cost to accuracy
+- **Issue #1265** (closed): [#836 P5a] CLI element_order: 1|2 — report, geode check p=2 DOF/memory estimates, optional p=1-vs-p=2 order estimate
+- **Issue #1398** (closed): Split problem.rs: 6.7k-line geode-cli file into problem/ submodules
+- **Issue #547** (closed): Epic: tensor-native matrix-free solver — wall-clock-competitive at ≥1M DOF, then GPU-accelerate (the honest scale story)
+- **Issue #1413** (closed): [#1266 Golden 2] Better-posed local-error case: goal marking beats energy marking on DOFs for |ΔS|
+
+### 2026-11-06
+
+- **PR #1421**: docs: label port model on remaining geode-vs-Palace tables
+- **PR #1419**: refactor: move problem.rs inline tests into problem/tests.rs
+- **PR #1418**: docs: add p=2 box-cavity cookbook pair with measured equal-accuracy table
+- **PR #1415**: test(dwr): record narrow-slit pocket Golden 2 measurement (negative result)
+- **PR #1417**: docs: document S_Γ default and A2 opt-in junction port models
+- **PR #1384**: fix(cli): cell-scaled k0 shift in the periodic eigen starter spec
+- **PR #1389**: refactor: consolidate duplicated vec3 and sorted3 helpers into crate::vec3
+- **PR #1388**: test: dedupe geode-core test helpers into tests/common
+- **PR #1353**: test(cli): cover order-2 will-not-fit verdict, library parity and rejection messages
+- **PR #1370**: feat: add public 2-D electrostatic path on TriMesh
+- **PR #1397**: refactor(geode-core): remove deprecated pec_interior_edge_mask and PHYS_VACUUM_BUFFER
+- **PR #1385**: refactor(validation): share Burn Mie and cube-cavity pipelines via tests/common
+- **PR #1414**: feat(adapt): eigenfrequency DWR with p=2 enrichment (Golden 3)
+- **PR #1367**: docs: state geode-core SemVer intent and git-tag consumption
+- **PR #1371**: feat(cli): differentiate dispersion-model parameters in N-port sensitivities
+- **PR #1409**: refactor: share one tet_centroid helper instead of nine local copies
+- **PR #1412**: build: untrack vendored crate Cargo.lock files
+- **PR #1374**: feat: add ElectrostaticFactor to reuse the sparse LU across electrostatic solves
+- **PR #1375**: feat: goal-oriented Dörfler marking in the adapt loop
+- **PR #1373**: fix(cli): hex-format sha2 0.11 digests and add missing conductivity_s_m
+- **PR #1336**: fix(benches): use std::hint::black_box instead of deprecated criterion::black_box
+- **PR #1073**: Update Rust crate bunsen to 0.36.0
+- **Issue #1420** (closed): Add per-row port-model label to remaining geode-vs-Palace tables (follow-up to #1046)
+- **Issue #1046** (closed): Transmon port P4: eigen default switch and driven-port consistency (operator decision)
+- **Issue #1381** (closed): geode mesh --analysis eigen emits a default eigen shift that does not converge for micron-scale periodic cells
+- **Issue #1379** (closed): Consolidate ~44 duplicated vec3 sub/dot/cross + 8 sorted3 helpers in geode-core (shared copy already exists)
+- **Issue #1359** (closed): Consolidate copy-pasted geode-core test helpers (plane_faces, edge_tables, pec_mask_for_planes, repo_root)
+- **Issue #1362** (closed): electrostatics: public 2-D (TriMesh) Poisson solve with charge density and field recovery
+- **Issue #1350** (closed): Remove deprecated pec_interior_edge_mask and PHYS_VACUUM_BUFFER (no in-tree callers)
+- **Issue #1360** (closed): Dedup byte-identical Burn Mie/cube-cavity pipelines in geode-validation reference tests
+- **Issue #1390** (closed): Move test-only dataset reader out of geode binary; drop blanket allow(dead_code)
+- **Issue #1366** (closed): geode-core: state API stability for assembly::electrostatic and publish or document how to depend on it
+- **Issue #1408** (closed): Deduplicate tet-centroid helper: 9 local copies vs existing tet_centroids
+- **Issue #1410** (closed): Untrack vendor/*/Cargo.lock: cargo rewrites them and the dirty tree froze w2's primary checkout
+- **Issue #1364** (closed): electrostatics: reuse the LU factorization across solves with changing rho or voltages
+- **Issue #1377** (closed): geode-cli does not compile on main: MaterialSpec.conductivity_s_m missing in mesh_cmd, sha2 LowerHex in adaptive/dataset
+- **Issue #1369** (closed): geode-cli does not compile on main: sha2 0.11 LowerHex and missing MaterialSpec.conductivity_s_m
+- **Issue #1396** (closed): Consolidate duplicated BackendTolerances in geode-validation reference tests
+- **Issue #1333** (closed): Replace deprecated criterion::black_box with std::hint::black_box in benches
+- **Issue #1346** (closed): main does not compile: SParam::Wall not handled in floquet_sensitivity.rs match
+- **Issue #1383** (closed): Remove test-only Zarr reader from geode-cli dataset.rs and drop blanket allow(dead_code)
+
+### 2026-11-05
+
+- **PR #1358**: feat(adapt): dwr-p2 for wave-port S-parameters and Golden 1 height-step effectivity
+- **PR #1356**: feat: differentiate DiagTensor volumes (ε_xx/yy/zz columns, shape gradient)
+- **PR #1316**: feat(cli): periodic boundaries and Bloch band solves in the spec, check and mesh
+- **PR #1314**: feat: add opt-in --dataset gradient-labelled sample export to driven and eigen
+- **PR #1319**: feat: volumetric conductivity in the spec with a sigma adjoint gradient
+- **PR #1338**: chore: drop unused thiserror dependency from geode-validation
+- **PR #1281**: ci: move aarch64-apple-darwin release leg to macos-15
+- **PR #1345**: ci: reclaim runner disk before zip-compat native archive tests
+- **PR #1074**: Update Rust crate criterion to 0.8
+- **PR #1117**: build(deps): bump toml from 0.8.23 to 1.1.2+spec-1.1.0
+- **PR #1118**: build(deps): bump sha2 from 0.10.9 to 0.11.1
+- **PR #1273**: build(deps): bump the github-actions group across 1 directory with 9 updates
+- **PR #1354**: refactor: move waveguide inline tests into waveguide/tests.rs
+- **PR #1348**: feat: add geode mesh --stackup to fill layout gaps from an XML stackup
+- **PR #1355**: feat: lumped-port S_ij goal and GoalFunctional bridge to the adjoint gradient
+- **PR #1337**: feat: expose Leontovich wall parameters as CLI sensitivity kinds
+- **PR #1301**: feat: complex-direction material parameters (tan δ, dispersive ∂ε) for S sensitivities
+- **PR #1339**: refactor: share Burn sphere-PEC pipeline across reference harnesses
+- **PR #1334**: feat(adapt): add dwr-p2 weights from a p=2 enrichment of the dual
+- **PR #1335**: feat(eigen): unconjugated Hellmann–Feynman ∂f/∂θ and ∂Q/∂θ for lossy/open pencils
+- **PR #1342**: feat: adapt_driven accepts a lumped port on an interior sheet
+- **PR #1307**: fix(mshio): reject unsupported binary data sizes in header instead of panicking
+- **PR #1309**: feat(cli): add element_order spec field with order-2 eigen/driven paths and check estimates
+- **PR #1302**: feat: add XML stackup reader and KLayout GDS-to-layout script
+- **PR #1332**: test: cover adjoint refinement fallback to fresh LU
+- **PR #1293**: feat: add Floquet-port S adjoint for shape and material gradients
+- **PR #1331**: feat(sensitivity): differentiate shape columns that move impedance walls
+- **PR #1321**: feat: far-field realized-gain objective and shape gradient on the conformal radiator
+- **PR #1318**: feat(mesh): polygon holes and 45-degree edges in layout geometry
+- **PR #1322**: ci: raise geode-cli job timeout to 60 min
+- **PR #1324**: docs: mark unreproduced 3e-8 m stator-assignment misfit as uncited
+- **PR #1283**: docs: drop closed #593/#659 from ROADMAP, point to #1231
+- **PR #1306**: feat: lossy-eigen ∂λ/∂ε and ∂k₀/∂ε via bilinear left eigenvector
+- **PR #1305**: feat: order-generic p=2 material and shape sensitivities with ports, walls and UPML
+- **PR #1325**: build(deps): bump the cargo-minor-patch group across 1 directory with 2 updates
+- **PR #1297**: feat(cli): adaptive_mesh spec block with per-iteration report, check bound and MSH 4.1 writer
+- **PR #1116**: build(deps): bump criterion from 0.5.1 to 0.8.2
+- **PR #1300**: docs: triage inherited mshio TODOs and record reproducers
+- **PR #1292**: perf: store harmonic reduced constraints as sparse columns
+- **PR #1310**: feat: report propagating Floquet diffraction orders as channels
+- **Issue #1260** (closed): [#841 P2b] Conductor and wall physics gradients — σ_wall, roughness, Huray, London; moving impedance walls; lossy-eigen f and Q
+- **Issue #1263** (closed): [#837 P4a] CLI — periodic BCs and Bloch eigen in the spec, geode check pairing report, geode mesh --periodic
+- **Issue #1257** (closed): [#1253 P1] Dataset exporter + schema — mesh, field, observables, gradients, provenance
+- **Issue #1254** (closed): [#1251 P1a] Volumetric conductivity in the spec + ∂/∂σ adjoint (delivers #841 P2a σ item)
+- **Issue #1327** (closed): Remove unused thiserror dependency from geode-validation
+- **Issue #1272** (closed): CI: move macos-14 runner pins to macos-15 before the 2026-11-02 image retirement
+- **Issue #1344** (closed): CI: zip-compat native-archive-tests intermittently fails (zip-tests exit 101)
+- **Issue #1343** (closed): Split waveguide.rs: move 5.6k-line inline test module out of a 14k-line file
+- **Issue #1330** (closed): Expose impedance-wall parameter columns (SDesign::wall_params) in the CLI sensitivity spec and report
+- **Issue #1317** (closed): Dedupe Burn pipeline scaffolding across sphere_pec reference harnesses
+- **Issue #1329** (closed): [#841 P2b-3] Lossy/open eigen ∂f/∂θ and ∂Q/∂θ: complex-symmetric Hellmann–Feynman
+- **Issue #1298** (closed): mshio: unsupported binary data size hits unimplemented! panic
+- **Issue #1352** (closed): main fails to compile: non-exhaustive SParam::Wall match in floquet_sensitivity.rs
+- **Issue #1326** (closed): test: cover non-convergence fallback of refined shape adjoint (refine_transpose)
+- **Issue #1256** (closed): [#1252 P1] Floquet-port S adjoint — shape + material gradients via the −k_t transpose solve
+- **Issue #1328** (closed): [#841 P2b-2] Moving impedance walls: surface Dual twin of S_Γ (microstrip width as Leontovich wall)
+- **Issue #652** (closed): [#647] Phase 5 (deferred v1.5) — radiation pattern & gain objective via near-to-far-field adjoint
+- **Issue #1287** (closed): layout v2: polygons with holes and 45° edges (non-rectangle GroupPart + geo.rs extrusion)
+- **Issue #1320** (closed): CI: cargo test -p geode-cli (linux) hit 45m timeout (cancelled, no failing test)
+- **Issue #1323** (closed): parametric_cp: add log for 3.0e-8 m alternative stator-assignment misfit
+- **Issue #1276** (closed): docs(roadmap): #593/#659 are already closed; fix stale 'close once published' wording
+- **Issue #1277** (closed): [#836 P4b] Lossy-eigen ∂ω/∂ε at p=2 (split from #1264)
+- **Issue #1264** (closed): [#836 P4] Sensitivities retained at p=2 on the order-generic operator — material + shape, lumped ports, Leontovich, UPML, lossy eigen
+- **Issue #1241** (closed): Triage inherited mshio fork maintenance TODOs after parser remediation
+- **Issue #1262** (closed): [#837 P3b] Floquet ports — higher orders and diffraction, evanescent termination, Wood-anomaly handling
+
+### 2026-11-04
+
+- **PR #1308**: fix(mshio): return Err on overflowing MSH header data size instead of panicking
+- **PR #1312**: feat: claw-split coupling capacitance C_g, claw-gap theta_C, and a two-target (E_C, beta) design run
+- **PR #1304**: perf: precondition the shape adjoint with the forward's last LU
+- **PR #1291**: feat(adapt): add DWR core with labelled dwr-product fallback
+- **PR #1286**: docs(papers): v2 text revisions of the antenna, motor and transmon papers
+- **PR #1294**: feat: add impedance-wall parameter columns to S-matrix sensitivity
+- **PR #1279**: fix: require start_preflight binding in FD-ablation loader and test duplicate trace refusal
+- **PR #1289**: feat(mesh): per-layer conductivity_s_m routes layout conductors to Leontovich walls
+- **PR #1295**: test: cover AMG-PCG true-residual gate and add r.z breakdown check
+- **PR #1290**: docs: fix motor benchmark README nits and commit missing logs
+- **PR #1285**: bench(meep): index Meep S11 curves, add cost-to-accuracy table and forward-solve verdict
+- **PR #1284**: feat(patch-conformal): add dense radiation list and tan-delta override
+- **PR #1282**: fix(docker): include vendor/ in geode-cli container build context
+- **PR #1280**: docs(bench): add 3-way head-to-head table built from committed artifacts
+- **PR #1069**: Update rust minor/patch dependencies
+- **PR #1269**: Papers: backfill the published Zenodo DOIs
+- **PR #1213**: chore(deps): bump com.fasterxml.jackson.core:jackson-databind from 2.17.2 to 2.18.11 in /reference/tf_java/sphere_mie
+- **PR #1275**: build(deps): bump onnx from 1.21.0 to 1.22.0 in /reference/onnx
+- **PR #1110**: Bump com.fasterxml.jackson.core:jackson-databind from 2.17.2 to 2.18.11 in /reference/tf_java/sphere_pml
+- **PR #1258**: docs(roadmap): design programs (#1251-#1253), status refresh, v0.10 renumber
+- **PR #1214**: chore(deps): bump com.fasterxml.jackson.core:jackson-databind from 2.17.2 to 2.18.11 in /reference/tf_java/cube_cavity
+- **PR #1070**: Update github-actions
+- **PR #1115**: Bump bunsen from 0.28.0 to 0.32.0
+- **Issue #1034** (closed): [#569] Multi-parameter gradient optimization of the real transmon island to the 89.9 fF anchor (beyond #594's 3.5× shortfall)
+- **Issue #1296** (closed): mshio: header data size overflow panics instead of returning an error
+- **Issue #1037** (closed): [#1034] Phase C: second design target, island-claw coupling C_g via a region split of the ground conductor (needs operator decision)
+- **Issue #1186** (closed): Motor adjoint: reuse the forward tangent factorization instead of refactoring
+- **Issue #1221** (closed): Ablation selection adapter: three non-blocking hardening follow-ups from #1220 review
+- **Issue #1065** (closed): AMG-PCG: test the true-residual gate and add an r·z preconditioner-breakdown check (PR #1064 follow-ups)
+- **Issue #1188** (closed): Motor benchmark READMEs: precision/wording nits and uncommitted logs
+- **Issue #1278** (closed): ci: 'build container (no push)' fails — Dockerfile does not COPY vendor/
+- **Issue #651** (closed): [#647] Phase 4 — 3-way head-to-head: GEODE freeform vs FDTD-density vs low-DOF parametric
+- **Issue #900** (closed): CI: post-merge live check of main-batch.yml dispatch and skip paths (follow-up to #899)
+- **Issue #1224** (closed): Motor exp 2c: warm-started finite-difference SLSQP arm (method F_w) — strongest FD baseline
+- **Issue #1218** (closed): Motor exp 2b: finite-difference SLSQP ablation (method F) to isolate the adjoint-gradient benefit
+

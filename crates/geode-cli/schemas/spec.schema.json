@@ -1,5 +1,117 @@
 {
   "$defs": {
+    "AdaptiveGoal": {
+      "description": "The goal of an [`AdaptiveMeshSpec`].",
+      "oneOf": [
+        {
+          "const": "energy",
+          "description": "The residual energy-norm estimate (Phase 3).",
+          "type": "string"
+        },
+        {
+          "const": "eigenfrequency",
+          "description": "The tracked eigenfrequency (`eigen` specs).",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "S-parameter entry `[i, j]` of the lumped `ports` (goal-oriented\nDWR, Epic #835 Phase 4): `S_{i+1,j+1}`, output port `i` for the\nexcitation of input port `j`. `driven` specs only.",
+          "properties": {
+            "s_param": {
+              "items": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            }
+          },
+          "required": [
+            "s_param"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Line impedance of a hybrid `wave_ports` entry, by `physical_group`\n(Epic #835 Phase 5): the port's `Z₀` accuracy estimate marks the\ntets behind its face. `driven` specs only.",
+          "properties": {
+            "z0": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "z0"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "AdaptiveMeshSpec": {
+      "additionalProperties": false,
+      "description": "Adaptive **mesh** refinement of a `driven` or `eigen` spec (issue\n#1267). Distinct from [`AdaptiveSweepSpec`] (`sweep.adaptive`, the\nreduced-order *frequency* sweep).\n\nThe loop is [`geode_core::adapt::driver`]: residual a-posteriori\nestimate, Dörfler bulk marking, conforming bisection. It stops when the\nrelative estimate reaches `target_error`, after `max_iterations`\nlevels, or when the next refinement would exceed `max_dofs`; the\nreport's `adaptive_mesh.stop_reason` says which and a warning is\nraised unless it is `target_met`. The reported S-parameters /\neigenvalues are those of an ordinary run on the final mesh. With\n`goal = {\"s_param\": [i, j]}` the tets are ranked by the goal-oriented\nestimate of that S-parameter instead of the energy norm; the stopping\nrule is unchanged.",
+      "properties": {
+        "adapt_frequencies": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrequencySpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Frequencies the driven estimate is maximised over. Omitted: every\nfrequency of `frequencies`. Driven specs only."
+        },
+        "export_mesh": {
+          "description": "Write the final mesh here as Gmsh MSH 4.1 ASCII (relative to the\nspec's directory). Re-solving it without `adaptive_mesh`\nreproduces the reported result.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "goal": {
+          "$ref": "#/$defs/AdaptiveGoal",
+          "default": "energy",
+          "description": "What the refinement is steered by: `\"energy\"` (the residual\nenergy-norm estimate; default), `\"eigenfrequency\"` (`eigen` specs)\nor `{\"s_param\": [i, j]}` (the lumped-port S-parameter `S_{i+1,j+1}`\nof a `driven` spec, by goal-oriented DWR; Epic #835 Phase 4). The\nindices are zero-based positions in `ports`: port `i` is the\noutput, port `j` the excited input. An S goal adapts at exactly\none frequency: select it in `adapt_frequencies` when `frequencies`\nsweeps several. `{\"z0\": port}` (Epic #835 Phase 5) names a hybrid\n`wave_ports` entry by `physical_group`, with a floating conductor\non its face: with `adaptive_mesh` on, every hybrid port's `β` /\n`Z₀` accuracy estimates mark the tets behind its face, and the\n`z0` goal records that the run refines for that port's line\nimpedance (the volume indicator stays the energy norm). `driven`\nspecs only."
+        },
+        "marking_fraction": {
+          "default": 0.5,
+          "description": "Dörfler bulk-marking fraction θ in `(0, 1]` (default `0.5`).",
+          "format": "double",
+          "type": "number"
+        },
+        "max_dofs": {
+          "default": 1000000,
+          "description": "DOF budget (full H(curl) space, PEC edges included; default\n`1000000`). No level exceeds it; `geode check` reports the\nworst-case resources at this size.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_iterations": {
+          "default": 12,
+          "description": "Maximum number of levels solved, the initial mesh being level 0\n(default `12`, `≥ 1`).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "port_grading_depth": {
+          "description": "Layers of face adjacency by which the tets marked behind a hybrid\nport's face are graded along the feed (Epic #835 Phase 5; default\n`0`: the tets on the marked face triangles only). `driven` specs\nonly: a non-zero depth on an `eigen` spec is rejected, and on a\n`driven` spec without a hybrid `wave_ports` entry it has no effect\n(not checked: a port's route is known only once the mesh is read).\n`0` keeps every existing spec's behaviour.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "target_error": {
+          "description": "Target relative error estimate `η_rel` (finite, `≥ 0`; `0` never\nstops on the target).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "target_error"
+      ],
+      "type": "object"
+    },
     "AdaptiveSweepSpec": {
       "additionalProperties": false,
       "description": "Adaptive frequency sweep (issue #708): a Galerkin projection\nreduced-order model with greedy snapshot sampling\n([`geode_core::driven::rom`]; Palace's adaptive fast sweep).\n\nA few **snapshot** frequencies get a full-order direct solve (one LU\nfactorization each, one back-solve per port); every other frequency\nis **interpolated** through a small dense reduced system. The greedy\nloop adds the frequency with the worst residual indicator\n`η(ω) = ‖A(ω)·x_rom − b(ω)‖ / ‖b(ω)‖` (the true full-order relative\nresidual of the reduced solution, worst over the port excitations)\nuntil `η ≤ tolerance` everywhere or `max_snapshots` is spent. Any\nfrequency still above `tolerance` then gets a full-order fallback\nsolve, so every reported point is either a full-order solve or\ncertified at `η ≤ tolerance`.\n\nNeeds `solver.mode = \"direct\"`; rejected with `absorbing_regions`\n(the matched UPML is re-assembled per frequency) and with dispersive\nmaterials. Lumped `ports`, `wave_ports` and mixed port sets (issue\n#774; the residual is then worst over every channel excitation) and\nLeontovich / Silver-Müller walls are supported.",
@@ -20,6 +132,138 @@
       },
       "type": "object"
     },
+    "AngleRangeSpec": {
+      "additionalProperties": false,
+      "description": "A linear angle range `start..=stop` with `count` samples.",
+      "properties": {
+        "count": {
+          "description": "Number of samples (`>= 1`; `1` uses `start`).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "description": "First angle (degrees).",
+          "format": "double",
+          "type": "number"
+        },
+        "stop": {
+          "description": "Last angle (degrees).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "start",
+        "stop",
+        "count"
+      ],
+      "type": "object"
+    },
+    "BlackSpec": {
+      "additionalProperties": false,
+      "description": "Constants of Black's equation `MTTF = A |j|⁻ⁿ exp(Eₐ / k_B T)`.",
+      "properties": {
+        "a": {
+          "description": "Prefactor `A` in s·(A/m²)ⁿ (finite, `> 0`).",
+          "format": "double",
+          "type": "number"
+        },
+        "ea_ev": {
+          "description": "Activation energy `Eₐ` in eV (finite, `>= 0`).",
+          "format": "double",
+          "type": "number"
+        },
+        "n": {
+          "description": "Current-density exponent `n` (finite, `> 0`).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "a",
+        "n",
+        "ea_ev"
+      ],
+      "type": "object"
+    },
+    "BlechSpec": {
+      "additionalProperties": false,
+      "description": "Constants of the Blech test `j L < (jL)_crit = 2 Ω σ_crit / (|Z*| e ρ)`\n(`L`, `Ω`, `Z*` are on the line).",
+      "properties": {
+        "critical_stress_pa": {
+          "description": "Critical stress `σ_crit` in Pa (finite, `> 0`). This is the critical\n**peak tensile stress** at the depleted end, relative to the\nstress-free initial state, **not** the stress difference along the\nline. If your source gives the difference, pass half of it.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "critical_stress_pa"
+      ],
+      "type": "object"
+    },
+    "BlochPathSpec": {
+      "additionalProperties": false,
+      "description": "`eigen.bloch` along a k-path.",
+      "properties": {
+        "lattice": {
+          "$ref": "#/$defs/LatticeSpec",
+          "description": "The orthogonal lattice the labels refer to."
+        },
+        "path": {
+          "description": "Vertex labels (`G`/`Γ`, `X`, `Y`, `Z`, `M`, `R`), `≥ 2`; their\ncoordinates come from `lattice`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "points_per_segment": {
+          "default": 16,
+          "description": "Samples per segment (default `16`, `≥ 1`).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "lattice"
+      ],
+      "type": "object"
+    },
+    "BlochPointSpec": {
+      "additionalProperties": false,
+      "description": "`eigen.bloch` at a single wave vector.",
+      "properties": {
+        "k": {
+          "description": "`[kx, ky, kz]` in rad per mesh length unit.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [
+        "k"
+      ],
+      "type": "object"
+    },
+    "BlochSpec": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BlochPointSpec",
+          "description": "A single wave vector."
+        },
+        {
+          "$ref": "#/$defs/BlochPathSpec",
+          "description": "A labelled polyline through k-space, sampled and band-tracked."
+        }
+      ],
+      "description": "The Bloch wave vector(s) of an `eigen.bloch` analysis: one point, or a\npath through the Brillouin zone."
+    },
     "BoundaryConditionsSpec": {
       "additionalProperties": false,
       "description": "Boundary conditions: PEC, Leontovich and (additive in v1, issue\n#683) first-order Silver-Müller absorbing walls. A dimension-2\nphysical group may carry at most one of {port, wave port, PEC,\nLeontovich, Silver-Müller}.",
@@ -37,6 +281,13 @@
           "description": "Dimension-2 physical-group names whose edges are eliminated as\nperfect electric conductor (tangential `E = 0`).",
           "items": {
             "type": "string"
+          },
+          "type": "array"
+        },
+        "periodic": {
+          "description": "Periodic master/slave surface pairs (additive in v1, Epic #837\nPhase 4a). The two groups must be conforming translates of each\nother (Gmsh `Periodic Surface` or `geode mesh` with `periodic`);\nan `eigen.bloch` analysis is the only consumer in this phase. A\ngroup may not also be PEC (or carry any other boundary condition).",
+          "items": {
+            "$ref": "#/$defs/PeriodicSpec"
           },
           "type": "array"
         },
@@ -73,6 +324,77 @@
       },
       "required": [
         "terminals"
+      ],
+      "type": "object"
+    },
+    "ConductionSpec": {
+      "additionalProperties": false,
+      "description": "Steady DC current-conduction settings (`geode conduction`, issue\n#1479).\n\nSolves `∇·(σ∇φ) = 0` (P1 on the tets, per-region `σ` from\n`materials[].conductivity_s_m`, S/m) with every terminal a Dirichlet\nsurface and all other boundaries insulating\n([`geode_core::assembly::conduction`]). The terminal conductance matrix\n`G` (`I_i = Σ_j G_ij V_j`) comes from one unit-voltage solve per\nterminal. The reported operating point (per-terminal currents, total\npower, power balance) drives the **first terminal at 1 V and every\nother terminal at 0 V**.\n\nEvery `materials` entry of a conduction spec must give\n`conductivity_s_m`; tets in unlisted regions are insulating (`σ = 0`).",
+      "properties": {
+        "r_ext": {
+          "additionalProperties": {
+            "format": "double",
+            "type": "number"
+          },
+          "description": "Optional lumped series resistance (Ω, finite, `> 0`) per terminal,\nkeyed by terminal name: the terminal's surface is then held at its\napplied voltage through that resistor instead of being pinned.",
+          "type": "object"
+        },
+        "terminals": {
+          "description": "Dimension-2 physical-group names, one per terminal, in matrix\nrow/column order (`≥ 1`, distinct).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "terminals"
+      ],
+      "type": "object"
+    },
+    "ConstraintSpec": {
+      "additionalProperties": false,
+      "description": "An observable inequality `max over the band of (v − bound) ≤ 0`\n(`below`) or `max over the band of (bound − v) ≤ 0` (`above`), the max\nsmoothed by KS.",
+      "properties": {
+        "band_hz": {
+          "description": "`[lo_hz, hi_hz]` (default: all differentiated frequencies).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "bound": {
+          "description": "The bound, in the observable's unit.",
+          "format": "double",
+          "type": "number"
+        },
+        "ks_rho": {
+          "description": "KS sharpness (default `50`, in 1 / (observable unit)).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "mode": {
+          "$ref": "#/$defs/TargetMode",
+          "description": "`below` or `above` (`equal` is not an inequality)."
+        },
+        "observable": {
+          "description": "The sensitivity observable's report `label`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "observable",
+        "mode",
+        "bound"
       ],
       "type": "object"
     },
@@ -125,6 +447,46 @@
         "tau_s"
       ],
       "type": "object"
+    },
+    "DispersionParameter": {
+      "description": "A differentiable parameter of a [`DispersionSpec`] model (Epic #841\nPhase 2a, issue #1259): the `model_parameter` of a\n[`SensitivityParameterKind::Dispersion`] parameter. Units are the\nmodel's own (`tau_s` s, `omega_p_rad_s` / `gamma_rad_s` rad/s).",
+      "oneOf": [
+        {
+          "const": "eps_r",
+          "description": "Djordjevic–Sarkar datasheet `ε′` at `f_ref_hz` (`tan δ` held).",
+          "type": "string"
+        },
+        {
+          "const": "tan_delta",
+          "description": "Djordjevic–Sarkar datasheet `tan δ` at `f_ref_hz` (`ε′` held).",
+          "type": "string"
+        },
+        {
+          "const": "eps_inf",
+          "description": "Debye / Drude high-frequency permittivity `ε∞`.",
+          "type": "string"
+        },
+        {
+          "const": "delta_eps",
+          "description": "Debye pole step `Δε_k` (needs `pole`).",
+          "type": "string"
+        },
+        {
+          "const": "tau_s",
+          "description": "Debye pole relaxation time `τ_k` in s (needs `pole`).",
+          "type": "string"
+        },
+        {
+          "const": "omega_p_rad_s",
+          "description": "Drude plasma angular frequency `ω_p` (rad/s).",
+          "type": "string"
+        },
+        {
+          "const": "gamma_rad_s",
+          "description": "Drude collision rate `γ` (rad/s).",
+          "type": "string"
+        }
+      ]
     },
     "DispersionSpec": {
       "description": "Frequency-dependent relative-permittivity model of a material\n(issues #757, #761), selected by `model`. Further models are added as\nnew `model` variants. All follow the solver's `exp(+jωt)` convention\n(passive: `Im ε_r ≤ 0`).",
@@ -235,10 +597,51 @@
         }
       ]
     },
+    "DisplacementSpec": {
+      "additionalProperties": false,
+      "description": "Prescribe displacement on a surface. Shared node components must agree.",
+      "properties": {
+        "components": {
+          "description": "Mask of fixed components in x, y, z order. At least one must be true.",
+          "items": {
+            "type": "boolean"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "surface": {
+          "description": "Surface physical group.",
+          "type": "string"
+        },
+        "value_m": {
+          "description": "Displacement in metres for each selected component, independent of mesh units.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "surface",
+        "components",
+        "value_m"
+      ],
+      "type": "object"
+    },
     "EigenSpec": {
       "additionalProperties": false,
       "description": "Eigenmode analysis settings (`geode eigen`).\n\nSolves the PEC-cavity pencil `K x = k₀² M_ε x` with the pure-Rust\nsparse shift-invert Lanczos (direct sparse-LU inner solve) and returns\nthe `n_modes` physical modes closest to `shift`, ascending. The pencil\nis real symmetric (lossless, `Q = null`) for real `ε_r`, and complex\nsymmetric (complex `k₀`, finite `Q`) when any `materials[].eps_r` has\n`Im < 0` or the spec has `absorbing_regions` (UPML frozen at `shift`;\nissue #706). Leontovich / Silver-Müller walls are rejected: their\nfrequency-dependent terms would make the eigenproblem nonlinear.\n`shift` must be `> 0`; place it just **below** the lowest mode of\ninterest (open cavities: **near** the resonance of interest) — the\ncurl-curl gradient nullspace sits at `k₀ = 0` and is filtered out, so a\nshift near 0 wastes the Lanczos basis on it.",
       "properties": {
+        "bloch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlochSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Bloch (unit-cell band) analysis (additive in v1, Epic #837 Phase\n4a): solve the periodic unit cell named by\n`boundary_conditions.periodic` at one wave vector `k`, or along a\nk-path, instead of the PEC cavity modes. Needs at least one\n`periodic` pair and a lossless spec (real `eps_r`, no\n`absorbing_regions`). `shift` / `unit` give the target frequency\nof the shift-invert solve, as for a cavity."
+        },
         "max_iters": {
           "default": 160,
           "description": "Lanczos basis size (default `160`). Raise it when modes are\nnearly degenerate or when `n_modes` is large. Too small a basis\nleaves modes unconverged: any returned mode whose relative\nresidual exceeds [`EigenSpec::residual_tol`] fails the run with\n`solve_failed` (never silently wrong frequencies).",
@@ -280,6 +683,118 @@
         "shift"
       ],
       "type": "object"
+    },
+    "ElasticRegionSpec": {
+      "additionalProperties": false,
+      "description": "Temperature-independent isotropic material.",
+      "properties": {
+        "alpha_per_k": {
+          "description": "Linear thermal expansion coefficient in 1/K.",
+          "format": "double",
+          "type": "number"
+        },
+        "physical_group": {
+          "description": "Volume physical group.",
+          "type": "string"
+        },
+        "poisson_ratio": {
+          "description": "Dimensionless Poisson ratio, strictly between -1 and 0.5.",
+          "format": "double",
+          "type": "number"
+        },
+        "youngs_modulus_pa": {
+          "description": "Young's modulus in Pa, positive.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "physical_group",
+        "youngs_modulus_pa",
+        "poisson_ratio",
+        "alpha_per_k"
+      ],
+      "type": "object"
+    },
+    "ElectromigrationLineSpec": {
+      "additionalProperties": false,
+      "description": "One interconnect line of `self_heating.electromigration` (issue #2055),\nevaluated with [`geode_core::postproc::electromigration`].\n\n`j` is the volume average of `|J|` over the region and `T` the volume\naverage of the temperature, both from the converged solution; `ρ` is the\nregion's own `σ(T)` law at that temperature. At least one of `black`,\n`blech` and `korhonen` must be given. **No material constant is\ndefaulted.** All values are SI.",
+      "properties": {
+        "atomic_volume_m3": {
+          "description": "Atomic volume `Ω` in m³ (finite, `> 0`). Required by `blech` and\n`korhonen`, rejected otherwise.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "black": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlackSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Black's-equation lifetime."
+        },
+        "blech": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlechSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Blech short-length immortality test."
+        },
+        "korhonen": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KorhonenSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Korhonen stress evolution under the DC current."
+        },
+        "length_m": {
+          "description": "Line length `L` in m (finite, `> 0`). Required by `blech` and\n`korhonen`, rejected otherwise. It is not derived from the mesh.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "physical_group": {
+          "description": "A volume region listed in `self_heating.regions` with\n`sigma_ref_s_m > 0`. Each region may be named once.",
+          "type": "string"
+        },
+        "z_star": {
+          "description": "Effective charge number `Z*` (finite; non-zero for `blech`).\nRequired by `blech` and `korhonen`, rejected otherwise.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "physical_group"
+      ],
+      "type": "object"
+    },
+    "ElementOrderSpec": {
+      "default": 1,
+      "description": "Nédélec element order: 1 (default) or 2.",
+      "enum": [
+        1,
+        2
+      ],
+      "type": "integer"
     },
     "EpsDiagSpec": {
       "additionalProperties": false,
@@ -323,6 +838,156 @@
       ],
       "type": "object"
     },
+    "EqsPulseTrainSpec": {
+      "additionalProperties": false,
+      "description": "Periodic pulse-train driver of an `eqs` transient (issue #1978).\n\nThe state is kept across periods and, at every cycle end `t = k T`, the\npotential of the sampled interface nodes is compared with the previous\ncycle's at the same phase. The report tells a converged limit cycle\n(`\"converged\"`, per-cycle change within `tol_v`) from a run that\nexhausted `max_cycles` first (`\"cycle_limit\"`).",
+      "properties": {
+        "max_cycles": {
+          "description": "Cycle limit (`>= 1`): the run stops after this many periods.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "samples": {
+          "description": "Interface sample nodes: dimension-2 physical groups (dimension-1\nboundary curves on an axisymmetric meridian mesh) whose free nodes\nare sampled, distinct, at least one, and none a terminal or floating\nconductor.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tol_v": {
+          "description": "Convergence tolerance (V, finite, `>= 0`) on the per-cycle maximum\nabsolute change of the sampled potential.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "samples",
+        "tol_v",
+        "max_cycles"
+      ],
+      "type": "object"
+    },
+    "EqsSpec": {
+      "additionalProperties": false,
+      "description": "Electro-quasi-static settings (`geode eqs`, issue #1494).\n\nSolves `div(sigma grad phi + d/dt(eps grad phi)) = 0`\n([`geode_core::assembly::eqs_transient`]) with per-region `eps_r` and\n`conductivity_s_m` from `materials[]` (every material needs\n`conductivity_s_m`; unlisted regions are vacuum, `sigma = 0`). Exactly\none of `transient` (time-domain response to the terminal waveforms) and\n`frequencies` (small-signal admittance) must be given. On an axisymmetric\nmeridian mesh (`mesh.geometry = \"axisymmetric\"`, issue #1977) materials\nare dim-2 triangle regions, electrodes dim-1 boundary curves, and only\n`transient` is supported.",
+      "properties": {
+        "floating": {
+          "description": "Floating conductors (dimension-2 physical groups; dimension-1\nboundary curves on an axisymmetric meridian mesh): equipotential,\nzero net current, initially uncharged.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "frequencies": {
+          "description": "Frequency-domain mode: frequencies in Hz (finite, `>= 0`). 3-D\ntetrahedral meshes only.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "terminals": {
+          "description": "Driven terminals (dimension-2 physical groups; dimension-1 boundary\ncurves on an axisymmetric meridian mesh), in report order.",
+          "items": {
+            "$ref": "#/$defs/EqsTerminalSpec"
+          },
+          "type": "array"
+        },
+        "transient": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EqsTransientSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Time-domain mode."
+        }
+      },
+      "required": [
+        "terminals"
+      ],
+      "type": "object"
+    },
+    "EqsTerminalSpec": {
+      "additionalProperties": false,
+      "description": "One driven terminal of an `eqs` spec.",
+      "properties": {
+        "name": {
+          "description": "Physical-group name of the terminal: a dimension-2 surface on a 3-D\nmesh, or a dimension-1 boundary curve on an axisymmetric meridian\nmesh (`mesh.geometry = \"axisymmetric\"`, issue #1977).",
+          "type": "string"
+        },
+        "waveform": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WaveformSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Drive waveform; required with `transient`, forbidden with\n`frequencies` (the admittance uses a unit drive per terminal)."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "EqsTransientSpec": {
+      "additionalProperties": false,
+      "description": "θ-method time stepping of an `eqs` transient: either a single run to\n`t_end`, or — with [`EqsTransientSpec::pulse_train`] — a periodic\npulse-train run that ends at convergence or at the cycle limit.",
+      "properties": {
+        "dt": {
+          "description": "Time step (s, `> 0`). Give exactly one of `dt` and `n_steps`.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "n_steps": {
+          "description": "Number of steps (`>= 1`); `dt = t_end / n_steps`, or the steps per\nperiod with `pulse_train` (`dt = period / n_steps`).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pulse_train": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EqsPulseTrainSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Opt-in periodic pulse-train driver (issue #1978). Needs a\n`pulse_train` waveform on a terminal; its `period` is the driver's\nperiod and must be an integer multiple of `dt`."
+        },
+        "t_end": {
+          "description": "End time (s, `> 0`). Required without `pulse_train` and not allowed\nwith it: a pulse-train run ends when the per-cycle change is within\n`tol_v`, or after `max_cycles`.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "theta": {
+          "default": 1.0,
+          "description": "θ-method weight in `[0.5, 1]` (default `1`, backward Euler;\n`0.5` is Crank-Nicolson).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
     "ExtractSpec": {
       "additionalProperties": false,
       "description": "Inductance-extraction settings (`geode extract`).\n\nThe sweep itself is the driven one (`ports`, `frequencies`,\n`boundary_conditions`, `solver`). On top of the per-frequency\n`L = Im Z_kk / ω`, `R = Re Z_kk`, `Q = Im Z_kk / Re Z_kk`, `geode\nextract` reports per port the quasi-static inductance\n`L₀ = lim_{f→0} L(f)` by two-point Richardson extrapolation of\n`L(f) ≈ L₀ − a·f²` on the two lowest **anchor** frequencies\n([`geode_core::driven::extraction::extrapolate_l0`]), a consistency\nerror estimate from the third-lowest anchor, and the self-resonant\nfrequency (first `Im Z_kk` sign change) when the sweep brackets one.\nEvery field is optional: `\"extract\": {}` is a complete section.",
@@ -353,7 +1018,7 @@
     },
     "FdCheckSpec": {
       "additionalProperties": false,
-      "description": "Central finite-difference self-check settings of a\n[`SensitivitySpec`].\n\nThe step is relative: parameter `p` is re-solved at `p ± h`, `h =\nrelative_step · |p|`. The defaults (`relative_step = 1e-4`, `tolerance\n= 1e-4`) mirror the library's own adjoint-vs-FD validation tests\n(`adjoint.rs` capacitance, `magnetostatic_inductance.rs`,\n`transmon_eigen_sensitivity.rs`: central FD, relative agreement\n`< 1e-4`). With a central difference the truncation error is\n`O(h²) ≈ 1e-8` relative and the cancellation error `≈ ε_solve / h`, so\na step of `1e-4` sits well inside the window where both are far below\nthe tolerance.",
+      "description": "Central finite-difference self-check settings of a\n[`SensitivitySpec`].\n\nThe step is relative: parameter `p` is re-solved at `p ± h`, `h =\nrelative_step · scale`. For a diagonal permittivity component the scale\nis `max(1, |Re ε_aa|)`, including when its real part crosses zero.\nThe defaults (`relative_step = 1e-4`, `tolerance = 1e-4`) mirror the\nlibrary's own adjoint-vs-FD validation tests\n(`adjoint.rs` capacitance, `magnetostatic_inductance.rs`,\n`transmon_eigen_sensitivity.rs`: central FD, relative agreement\n`< 1e-4`). With a central difference the truncation error is\n`O(h²) ≈ 1e-8` relative and the cancellation error `≈ ε_solve / h`, so\na step of `1e-4` sits well inside the window where both are far below\nthe tolerance.",
       "properties": {
         "relative_step": {
           "default": 0.0001,
@@ -368,6 +1033,79 @@
           "type": "number"
         }
       },
+      "type": "object"
+    },
+    "FixedKtSpec": {
+      "additionalProperties": false,
+      "description": "A fixed transverse wave vector for a Floquet-port frequency sweep.\n\nUnlike an `incidence` / `scan` (a fixed *angle*, where `k_t = k₀ √ε_r\nsin θ (…)` moves with frequency), the Bloch phase is the same at every\nfrequency. This is the case in which `sweep.adaptive` applies: it builds\na reduced-order model over the band (a band over which the set of\ndiffraction orders in the channel list changes falls back to the dense\nsweep, with a `floquet` warning).",
+      "properties": {
+        "k_t": {
+          "description": "The transverse wave vector `(k_x, k_y, k_z)` in rad per mesh length\nunit, in the lattice plane (its component along the lattice normal\nmust be zero).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "polarization": {
+          "$ref": "#/$defs/IncidencePolarization",
+          "default": "both",
+          "description": "Incident polarization (default `\"both\"`)."
+        }
+      },
+      "required": [
+        "k_t"
+      ],
+      "type": "object"
+    },
+    "FixedTemperatureSpec": {
+      "additionalProperties": false,
+      "description": "A fixed-temperature (Dirichlet) surface of a `thermal` / `self_heating`\nsection (issue #1804).",
+      "properties": {
+        "surface": {
+          "description": "Dimension-2 physical-group name; every node of its triangles is\nheld at `temperature_k`. Every other boundary is adiabatic.",
+          "type": "string"
+        },
+        "temperature_k": {
+          "description": "Prescribed temperature (K, finite, `> 0`).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "surface",
+        "temperature_k"
+      ],
+      "type": "object"
+    },
+    "FloquetPortSpec": {
+      "additionalProperties": false,
+      "description": "One Floquet port: the open cell face and the medium beyond it.",
+      "properties": {
+        "medium": {
+          "description": "Physical-group name of the volume `materials` entry that fills the\nhalf-space beyond this port (homogeneous, isotropic, real `eps_r`).\nDefault: vacuum.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "n_evanescent": {
+          "default": 4,
+          "description": "Evanescent termination rings: every order with\n`max(|m|, |n|) <= n_evanescent` is a channel (default `4`).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "physical_group": {
+          "description": "Dimension-2 physical-group name of the open face.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "physical_group"
+      ],
       "type": "object"
     },
     "FrequencySpec": {
@@ -508,6 +1246,52 @@
         }
       ]
     },
+    "IncidencePolarization": {
+      "description": "Incident polarization of a Floquet-port analysis.",
+      "oneOf": [
+        {
+          "const": "te",
+          "description": "Transverse electric.",
+          "type": "string"
+        },
+        {
+          "const": "tm",
+          "description": "Transverse magnetic.",
+          "type": "string"
+        },
+        {
+          "const": "both",
+          "description": "Both (two incident columns per point).",
+          "type": "string"
+        }
+      ]
+    },
+    "IncidenceSpec": {
+      "additionalProperties": false,
+      "description": "One plane-wave incidence, from the first Floquet port.",
+      "properties": {
+        "phi_deg": {
+          "default": 0.0,
+          "description": "Azimuth from the first lattice vector, degrees.",
+          "format": "double",
+          "type": "number"
+        },
+        "polarization": {
+          "$ref": "#/$defs/IncidencePolarization",
+          "default": "both",
+          "description": "Incident polarization (default `\"both\"`)."
+        },
+        "theta_deg": {
+          "description": "Polar angle from the lattice normal, degrees, in `[0, 90)`.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "theta_deg"
+      ],
+      "type": "object"
+    },
     "InductanceSpec": {
       "additionalProperties": false,
       "description": "Static inductance-extraction settings (`geode inductance`, issue\n#714).\n\nFor each current path, a P1 **conduction** solve on the path's\nconductor volume (`∇·(σ∇φ) = 0`, `φ = 1` on `source`, `φ = 0` on\n`sink`, insulated elsewhere) gives the current density `J = −σ∇φ`,\nnormalised to 1 A\n([`geode_core::assembly::current_path::open_path_current`]). One\nmagnetostatic solve per path, `∇×(ν₀ν_r∇×A) = J` on lowest-order\nNédélec edges with a tree-cotree gauge and the `boundary_conditions.pec`\nwall as `n×A = 0`, then gives the Maxwell inductance matrix by the\nenergy method `L_ij = A⁽ⁱ⁾ᵀ K A⁽ʲ⁾ / (I_i I_j)`\n([`geode_core::assembly::magnetostatic3d::extract_inductance`]).\n\n**Open paths, PEC return.** Each path's current enters through\n`source` and leaves through `sink`; both faces are treated as PEC\ncontacts and must touch the `boundary_conditions.pec` wall, which is\nthe return conductor (e.g. a coax core whose end disks meet the shield\nend caps). A closed loop with no terminals, or a terminal floating in\nthe dielectric, has no return path and is not supported in v1.",
@@ -522,6 +1306,78 @@
       },
       "required": [
         "paths"
+      ],
+      "type": "object"
+    },
+    "KorhonenSpec": {
+      "additionalProperties": false,
+      "description": "Constants of the Korhonen 1-D stress-evolution solve on a line with\nblocked ends (`L`, `Ω`, `Z*` are on the line). The stress starts at zero.",
+      "properties": {
+        "bulk_modulus_pa": {
+          "description": "Effective bulk modulus `B` in Pa (finite, `> 0`).",
+          "format": "double",
+          "type": "number"
+        },
+        "diffusivity_m2_s": {
+          "description": "Atomic diffusivity `D` in m²/s **at the operating temperature**\n(finite, `> 0`); no temperature law is applied to it.",
+          "format": "double",
+          "type": "number"
+        },
+        "n_cells": {
+          "description": "Finite-volume cells along the line (`>= 2`).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "n_steps": {
+          "description": "Backward-Euler time steps (`>= 1`).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "t_end_s": {
+          "description": "End time in s (finite, `>= 0`).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "diffusivity_m2_s",
+        "bulk_modulus_pa",
+        "t_end_s",
+        "n_cells",
+        "n_steps"
+      ],
+      "type": "object"
+    },
+    "LatticeSpec": {
+      "additionalProperties": false,
+      "description": "An orthogonal lattice with periods `a`, `b`, `c` (mesh length units).\nThe high-symmetry points are `Γ = 0`, `X = (π/a, 0, 0)`,\n`Y = (0, π/b, 0)`, `Z = (0, 0, π/c)`, `M = (π/a, π/b, 0)` and\n`R = (π/a, π/b, π/c)`.",
+      "properties": {
+        "a": {
+          "description": "Period along `x` (`> 0`).",
+          "format": "double",
+          "type": "number"
+        },
+        "b": {
+          "description": "Period along `y` (default `a`).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "c": {
+          "description": "Period along `z` (default `a`).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "a"
       ],
       "type": "object"
     },
@@ -623,6 +1479,14 @@
       "additionalProperties": false,
       "description": "Material of one volume physical group: complex permittivity and\n(additive in v1, issue #714) real relative permeability.",
       "properties": {
+        "conductivity_s_m": {
+          "description": "Volumetric electrical conductivity `σ` in S/m (additive in v1, issue\n#1254; finite, `≥ 0`). Omit (or `null`) for a non-conducting region —\nexisting specs are unchanged. It adds the conduction term `jωσM` to\nthe driven operator (`exp(+jωt)`: `Im ε_eff = −σ/ω`), in `driven`,\n`extract` and a `driven` `sensitivity` (a `kind: \"sigma\"` parameter).\nRejected by `eigen`, `capacitance` and `inductance`, which have no\nconduction term.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "dispersion": {
           "anyOf": [
             {
@@ -657,7 +1521,7 @@
               "type": "null"
             }
           ],
-          "description": "Diagonal anisotropic complex relative permittivity in **mesh\naxes** (additive in v1, issue #760): `{\"xx\": [re, im], \"yy\": …,\n\"zz\": …}`, each component `im ≤ 0` like `eps_r`. Omit (or `null`)\nfor an isotropic material. When present, `eps_r` must be left at\nits default and `dispersion` must be absent. `driven` / `extract`\n/ `eigen` (lossless and lossy) and `capacitance` (real components\nonly); rejected by `inductance` and with a `sensitivity` section."
+          "description": "Diagonal anisotropic complex relative permittivity in **mesh\naxes** (additive in v1, issue #760): `{\"xx\": [re, im], \"yy\": …,\n\"zz\": …}`, each component `im ≤ 0` like `eps_r`. Omit (or `null`)\nfor an isotropic material. When present, `eps_r` must be left at\nits default and `dispersion` must be absent. `driven` / `extract`\n/ `eigen` (lossless and lossy) and `capacitance` (real components\nonly); rejected by `inductance`. A `driven` `sensitivity`\ndifferentiates its components (a `kind: \"eps_r\"` parameter on the\ngroup is three columns, `<group>.eps_r_xx` / `_yy` / `_zz`, issue\n#1259); the other analyses reject it with a `sensitivity` section."
         },
         "mu_r": {
           "description": "Real relative permeability `μ_r` (finite, `> 0`; default `1`).\nHonoured only by `geode inductance` in v1: every other analysis\nrejects `μ_r ≠ 1` rather than silently ignoring it.",
@@ -685,17 +1549,36 @@
       ],
       "type": "object"
     },
+    "MeshGeometry": {
+      "description": "Coordinate geometry of the input mesh (additive in v1, issue #1975).",
+      "oneOf": [
+        {
+          "const": "3d",
+          "description": "3-D tetrahedral mesh (`(x, y, z)` coordinates, dim-3 material regions,\ndim-2 boundary surfaces; default).",
+          "type": "string"
+        },
+        {
+          "const": "axisymmetric",
+          "description": "2-D axisymmetric meridian triangle mesh (`(r, z)` planar coordinates\nrevolved around `r = 0` with volume element `2π r dr dz`, dim-2\nmaterial regions, dim-1 boundary curves).",
+          "type": "string"
+        }
+      ]
+    },
     "MeshSpec": {
       "additionalProperties": false,
       "description": "Mesh file reference.",
       "properties": {
+        "geometry": {
+          "$ref": "#/$defs/MeshGeometry",
+          "description": "Coordinate geometry of the mesh (default `\"3d\"`). `\"axisymmetric\"`\ninterprets planar `(x, y)` coordinates as `(r, z)` with `r >= 0` and\nintegrates with `2π r dr dz`."
+        },
         "length_unit_m": {
           "description": "Metres per mesh length unit (e.g. `1e-6` for a micron mesh).",
           "format": "double",
           "type": "number"
         },
         "path": {
-          "description": "Path to a Gmsh MSH 4.1 ASCII tetrahedral mesh. Relative paths are\nresolved against the directory containing the spec file.",
+          "description": "Path to a Gmsh MSH 4.1 ASCII mesh (tetrahedral for `\"3d\"`, planar\ntriangular meridian mesh for `\"axisymmetric\"`). Relative paths are\nresolved against the directory containing the spec file.",
           "type": "string"
         }
       },
@@ -729,6 +1612,77 @@
         "xx",
         "yy",
         "zz"
+      ],
+      "type": "object"
+    },
+    "ObjectiveTermSpec": {
+      "additionalProperties": false,
+      "description": "One term of the objective: `weight · aggregate(r(observable, band))`.",
+      "properties": {
+        "aggregate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OptimizeAggregate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Default `sum_sq`."
+        },
+        "band_hz": {
+          "description": "`[lo_hz, hi_hz]`: the differentiated frequencies inside the band\n(inclusive). Default: all of them.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "ks_rho": {
+          "description": "KS sharpness for `max` (default `50`, in 1 / (squared-residual unit)).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TargetMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Default `equal`."
+        },
+        "observable": {
+          "description": "The sensitivity observable's report `label`.",
+          "type": "string"
+        },
+        "target": {
+          "description": "The target value, in the observable's unit.",
+          "format": "double",
+          "type": "number"
+        },
+        "weight": {
+          "description": "Term weight (default `1`, `≥ 0`).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "observable",
+        "target"
       ],
       "type": "object"
     },
@@ -791,6 +1745,286 @@
           "type": "string"
         }
       ]
+    },
+    "OptimizeAggregate": {
+      "description": "How a term's per-frequency residuals become one number.",
+      "oneOf": [
+        {
+          "const": "sum_sq",
+          "description": "`Σ r²` over the band.",
+          "type": "string"
+        },
+        {
+          "const": "mean",
+          "description": "`(1/N) Σ r²` over the band.",
+          "type": "string"
+        },
+        {
+          "const": "max",
+          "description": "The worst squared residual `max r²`, smoothed by the\nKreisselmeier–Steinhauser function (`ks_rho`).",
+          "type": "string"
+        }
+      ]
+    },
+    "OptimizeRemeshSpec": {
+      "additionalProperties": false,
+      "description": "Re-mesh policy of an [`OptimizeSpec`]: the spec's own mesh is rung 0 and\n`rungs` are the following ones, in order. Within an outer iteration (and\nits line search) the topology stays frozen; at the iteration boundary the\nrun moves to the rung whose meshed parameter values are nearest (in\noptimizer units) to the current design among the later rungs that accept\nit under `min_volume_ratio`, re-baselines the objective there and starts\na fresh L-BFGS-B / MMA state at the current design.",
+      "properties": {
+        "every": {
+          "description": "Also re-mesh after every this many iterations on a rung (`≥ 1`;\ndefault: only when the guard trips). Once no later rung is usable the\ncadence is skipped; a guard breach then fails the run.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "rungs": {
+          "description": "Complete geode specs (a mesh and the parameter values it was meshed\nat), later rungs after earlier ones; relative paths resolve against\nthe directory of the spec. Each must have the same `sensitivity`\nparameters, observables and frequencies as the spec.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "rungs"
+      ],
+      "type": "object"
+    },
+    "OptimizeSpec": {
+      "additionalProperties": false,
+      "description": "The `optimize` section (Epic #841 Phase 6b): design variables, a\nweighted objective and constraints, over the parameters and observables\nof the spec's `sensitivity` section (no second parameter vocabulary).\n\nVariables are named as the sensitivity parameter's report name: a shape\nparameter's `name`, or `kind(physical_group)` for a material one, e.g.\n`eps_r(substrate)`. Observables are named by their report `label`, e.g.\n`real(z0[port_in, mode 0])` as listed by `geode check`'s sensitivity\nsummary. Values are in the parameter's own unit (metres for a shape\nparameter). With no `constraints` the loop runs L-BFGS-B; with any, MMA\n(which needs finite variable bounds).",
+      "properties": {
+        "constraints": {
+          "description": "Observable inequality constraints (default none).",
+          "items": {
+            "$ref": "#/$defs/ConstraintSpec"
+          },
+          "type": "array"
+        },
+        "min_volume_ratio": {
+          "description": "Mesh-quality guard: a trial design whose morphed mesh has a tet\nwhose volume falls below this fraction of its meshed volume (the\n`geode-core` `min_tet_volume_ratio`) is a failed evaluation (the\noptimizer backs off and the history records it). Default `0.1`;\n`0 ≤ r < 1`. Without a `remesh` section the run only backs off at the\nguard; with one, the iteration ends in a re-mesh onto the next rung.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "objective": {
+          "description": "Weighted objective terms (`≥ 1`); the objective is their weighted sum.",
+          "items": {
+            "$ref": "#/$defs/ObjectiveTermSpec"
+          },
+          "type": "array"
+        },
+        "passivity_tol": {
+          "description": "Passivity tripwire tolerance: `σ_max(S) ≤ 1 + tol` at every\nevaluation (default `1e-6`). A violation is a failed evaluation.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "remesh": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OptimizeRemeshSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Re-mesh policy: a ladder of pre-meshed specs to continue on when the\nmesh-quality guard trips or every `every` iterations."
+        },
+        "stop": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OptimizeStopSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Stopping criteria and L-BFGS memory (defaults of `geode-optimize`\nexcept `max_iter = 50`)."
+        },
+        "variables": {
+          "description": "The design variables (`≥ 1`, distinct). Sensitivity parameters not\nlisted here stay at their spec value.",
+          "items": {
+            "$ref": "#/$defs/OptimizeVariableSpec"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "variables",
+        "objective"
+      ],
+      "type": "object"
+    },
+    "OptimizeStopSpec": {
+      "additionalProperties": false,
+      "description": "Stopping criteria of an [`OptimizeSpec`].",
+      "properties": {
+        "f_rel_tol": {
+          "description": "Relative objective change (default `1e-12`).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "max_evals": {
+          "description": "Maximum evaluations, failed ones included (default 5000).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_iter": {
+          "description": "Maximum iterations (default 50).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pg_tol": {
+          "description": "Projected-gradient / KKT tolerance, in optimizer units (default `1e-6`).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "OptimizeVariableSpec": {
+      "additionalProperties": false,
+      "description": "One design variable of an [`OptimizeSpec`].",
+      "properties": {
+        "initial": {
+          "description": "Starting value (default: the parameter's value at the spec's\ngeometry / materials); within the bounds.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "lower": {
+          "description": "Lower bound, in the parameter's unit (`< upper`).",
+          "format": "double",
+          "type": "number"
+        },
+        "parameter": {
+          "description": "The sensitivity parameter's report name (see [`OptimizeSpec`]).",
+          "type": "string"
+        },
+        "scale": {
+          "description": "Length of one optimizer unit in the parameter's unit (default:\n`upper − lower`); the optimizer works on `(p − initial) / scale`.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "upper": {
+          "description": "Upper bound, in the parameter's unit.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "parameter",
+        "lower",
+        "upper"
+      ],
+      "type": "object"
+    },
+    "PeriodicSpec": {
+      "additionalProperties": false,
+      "description": "One periodic boundary pair: the slave surface is the master translated\nby `translation`.",
+      "properties": {
+        "master": {
+          "description": "Dimension-2 physical-group name of the master face.",
+          "type": "string"
+        },
+        "slave": {
+          "description": "Dimension-2 physical-group name of the slave face.",
+          "type": "string"
+        },
+        "translation": {
+          "description": "Translation `slave − master` in mesh length units. Optional: when\nomitted it is inferred from the two faces (a least-squares fit\nover the matched nodes).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "master",
+        "slave"
+      ],
+      "type": "object"
+    },
+    "PicardSpec": {
+      "additionalProperties": false,
+      "description": "Overrides of the Picard loop controls; every omitted field keeps the\ncore default ([`geode_core::assembly::thermal::PicardOptions`]).",
+      "properties": {
+        "max_iter": {
+          "description": "Iteration cap (core default `50`).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "relaxation": {
+          "description": "Relaxation `ω ∈ (0, 1]` (core default `1`).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "runaway_growth_iters": {
+          "description": "Consecutive growing updates that declare runaway (core default `4`).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "t_max_k": {
+          "description": "Temperature ceiling in K; exceeding it declares runaway (core\ndefault `1e5`).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "tol_k": {
+          "description": "Convergence tolerance on `max|ΔT|` in K (core default `1e-8`).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "PreconditionerSpec": {
       "description": "Preconditioner for `solver.mode = \"iterative\"` (issue #708).",
@@ -874,6 +2108,156 @@
         }
       ]
     },
+    "ScanSpec": {
+      "additionalProperties": false,
+      "description": "A scan over incidence angles: every `theta_deg` at every `phi_deg`.",
+      "properties": {
+        "phi_deg": {
+          "default": [
+            0.0
+          ],
+          "description": "Azimuths (degrees; default `[0]`).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "polarization": {
+          "$ref": "#/$defs/IncidencePolarization",
+          "default": "both",
+          "description": "Incident polarization (default `\"both\"`)."
+        },
+        "theta_deg": {
+          "$ref": "#/$defs/AngleRangeSpec",
+          "description": "Polar angles."
+        }
+      },
+      "required": [
+        "theta_deg"
+      ],
+      "type": "object"
+    },
+    "SelfHeatingRegionSpec": {
+      "additionalProperties": false,
+      "description": "One volume region of a `self_heating` spec (issue #1804).\n\nThe electrical conductivity follows\n`σ(T) = sigma_ref_s_m / (1 + alpha_per_k · (T − t_ref_k))` evaluated on\nthe per-tet mean temperature; the thermal conductivity is constant.",
+      "properties": {
+        "alpha_per_k": {
+          "default": 0.0,
+          "description": "Temperature coefficient `α` of the resistivity, 1/K (finite;\ndefault `0`).",
+          "format": "double",
+          "type": "number"
+        },
+        "conductivity_w_m_k": {
+          "description": "Thermal conductivity `k` in W/(m·K) (finite, `> 0`).",
+          "format": "double",
+          "type": "number"
+        },
+        "physical_group": {
+          "description": "Dimension-3 physical-group name.",
+          "type": "string"
+        },
+        "sigma_ref_s_m": {
+          "description": "Electrical conductivity at `t_ref_k`, S/m (finite, `≥ 0`; `0` makes\nthe region insulating).",
+          "format": "double",
+          "type": "number"
+        },
+        "t_ref_k": {
+          "default": 300.0,
+          "description": "Reference temperature `T_ref` of the law, K (finite; default `300`).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "physical_group",
+        "sigma_ref_s_m",
+        "conductivity_w_m_k"
+      ],
+      "type": "object"
+    },
+    "SelfHeatingSpec": {
+      "additionalProperties": false,
+      "description": "Electro-thermal self-heating (`geode self-heating`, issue #1804).\n\nCouples the DC conduction solve (Joule heat `σ|∇φ|²`) with the steady\nheat solve through the core's relaxed Picard iteration\n([`geode_core::assembly::thermal::solve_self_heating`]). `materials`\nmust be empty; every volume region must be listed in `regions`.",
+      "properties": {
+        "electromigration": {
+          "description": "Electromigration lines to evaluate on the converged solution\n(issue #2055; optional). See [`ElectromigrationLineSpec`].",
+          "items": {
+            "$ref": "#/$defs/ElectromigrationLineSpec"
+          },
+          "type": "array"
+        },
+        "fixed_temperatures": {
+          "description": "Fixed-temperature surfaces (`≥ 1`, distinct).",
+          "items": {
+            "$ref": "#/$defs/FixedTemperatureSpec"
+          },
+          "type": "array"
+        },
+        "initial_temperature_k": {
+          "description": "Uniform initial temperature (K, finite, `> 0`).",
+          "format": "double",
+          "type": "number"
+        },
+        "picard": {
+          "$ref": "#/$defs/PicardSpec",
+          "default": {},
+          "description": "Picard loop overrides (default: the core defaults)."
+        },
+        "regions": {
+          "description": "Volume regions with their material laws (cover every tet).",
+          "items": {
+            "$ref": "#/$defs/SelfHeatingRegionSpec"
+          },
+          "type": "array"
+        },
+        "stress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StressSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional thermoelastic stress analysis."
+        },
+        "terminals": {
+          "description": "Voltage-driven terminal surfaces (`≥ 1`, distinct). A terminal may\nalso appear in `fixed_temperatures`.",
+          "items": {
+            "$ref": "#/$defs/SelfHeatingTerminalSpec"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "terminals",
+        "fixed_temperatures",
+        "initial_temperature_k",
+        "regions"
+      ],
+      "type": "object"
+    },
+    "SelfHeatingTerminalSpec": {
+      "additionalProperties": false,
+      "description": "A voltage-driven terminal of a `self_heating` spec (issue #1804).",
+      "properties": {
+        "surface": {
+          "description": "Dimension-2 physical-group name; its nodes are held at `voltage_v`.",
+          "type": "string"
+        },
+        "voltage_v": {
+          "description": "Terminal voltage (V, finite).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "surface",
+        "voltage_v"
+      ],
+      "type": "object"
+    },
     "SensitivityObservableSpec": {
       "additionalProperties": false,
       "description": "One differentiated observable of a driven [`SensitivitySpec`] (issue\n#883). Channel indices follow the report's flat S-matrix order: lumped\nports first (spec order), then the wave channels (port-major,\nmode-minor) — the `channel` numbers of `results[].wave_channels`.",
@@ -951,7 +2335,7 @@
       "oneOf": [
         {
           "const": "eps_r",
-          "description": "Real relative permittivity `ε′ = Re ε_r`, `Im ε_r` held\n(capacitance, eigen, driven).",
+          "description": "Real relative permittivity `ε′ = Re ε_r`, `Im ε_r` held\n(capacitance, eigen, driven). On a group with\n`materials[].eps_r_diag` (driven, issue #1259) it is the three\ndiagonal components instead: the report lists `<group>.eps_r_xx`,\n`<group>.eps_r_yy` and `<group>.eps_r_zz`, in that order, each the\nderivative with respect to that component's real part (the other\ntwo and its imaginary part held).",
           "type": "string"
         },
         {
@@ -962,6 +2346,11 @@
         {
           "const": "tan_delta",
           "description": "Loss tangent `tan δ = ε″/ε′`, `ε′` held (driven, issue #883):\n`∂/∂tan δ = ε′·∂/∂ε″`.",
+          "type": "string"
+        },
+        {
+          "const": "sigma",
+          "description": "Volumetric conductivity `σ` in S/m (driven N-port S sensitivity,\nissue #1254): `∂A/∂σ = jωM`. The region's `conductivity_s_m` is the\ndesign point (absent = 0). For 3-D DC conduction the design\ngroup must have positive conductivity.",
           "type": "string"
         },
         {
@@ -978,12 +2367,37 @@
           "const": "shape",
           "description": "A geometry parameter (driven, issue #883): see\n[`SensitivityParameterSpec`].",
           "type": "string"
+        },
+        {
+          "const": "wall_sigma",
+          "description": "Conductivity `σ` (S/m) of a Leontovich wall (driven, issue #1330):\n`physical_group` names the wall's dimension-2 group.",
+          "type": "string"
+        },
+        {
+          "const": "wall_rms_roughness",
+          "description": "Hammerstad–Jensen RMS roughness `Δ` (m) of a Leontovich wall.",
+          "type": "string"
+        },
+        {
+          "const": "wall_ball_radius",
+          "description": "Huray sphere radius `a` (m) of a Leontovich wall, at fixed sphere\ndensity `N/A_tile`.",
+          "type": "string"
+        },
+        {
+          "const": "wall_ball_density",
+          "description": "Huray sphere density `N/A_tile` (1/m²) of a Leontovich wall, at\nfixed sphere radius.",
+          "type": "string"
+        },
+        {
+          "const": "dispersion",
+          "description": "A parameter of the group's `materials[].dispersion` model (driven\nN-port S sensitivity, Epic #841 Phase 2a, issue #1259): see\n[`SensitivityParameterSpec::model_parameter`]. Costs zero extra\nsolves: `∂ε(ω)/∂θ` is contracted with the region's mass at every\nfrequency.",
+          "type": "string"
         }
       ]
     },
     "SensitivityParameterSpec": {
       "additionalProperties": false,
-      "description": "One design parameter of a [`SensitivitySpec`]: a material property of\none volume group (`physical_group`), or (`kind = \"shape\"`, driven only,\nissue #883) a motion of named geometry groups.\n\nA shape parameter binds to **group names**, never node ids, so it\nsurvives re-meshing: the groups' nodes move as `motion` prescribes, the\nnodes of the `pinned` groups stay fixed (pinned wins on a shared node),\nand the motion is extended into the volume harmonically (one P1-Laplace\nsolve). Every other boundary node is free to slide with the extension,\nso pin what must not move (an outer shield, a lumped / geometric\nwave-port face, an impedance wall); the report lists the named surfaces\na shape parameter moves (`moved_groups`). A hybrid (microstrip /\nstripline) port face may move in its plane: the port modes follow it.",
+      "description": "One design parameter of a [`SensitivitySpec`]: a material property of\none volume group (`physical_group`), (`kind = \"shape\"`, driven only,\nissue #883) a motion of named geometry groups, or (`kind = \"wall_*\"`,\ndriven only, issue #1330) a parameter of one Leontovich wall.\n\nA shape parameter binds to **group names**, never node ids, so it\nsurvives re-meshing: the groups' nodes move as `motion` prescribes, the\nnodes of the `pinned` groups stay fixed (pinned wins on a shared node),\nand the motion is extended into the volume harmonically (one P1-Laplace\nsolve). Every other boundary node is free to slide with the extension,\nso pin what must not move (an outer shield, a lumped / geometric\nwave-port face, an impedance wall); the report lists the named surfaces\na shape parameter moves (`moved_groups`). A hybrid (microstrip /\nstripline) port face may move in its plane: the port modes follow it.",
       "properties": {
         "axis": {
           "description": "Shape only (required): the motion's direction (normalized; any\nnon-zero vector). `translate`: the parameter is the displacement\nalong it (m). `stretch`: the parameter is the groups' extent along\nit (m; a strip width), changed symmetrically about its centre.",
@@ -1001,6 +2415,17 @@
         "kind": {
           "$ref": "#/$defs/SensitivityParameterKind",
           "description": "Which property."
+        },
+        "model_parameter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DispersionParameter"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`kind = \"dispersion\"` only (required): the parameter of the group's\n`materials[].dispersion` model to differentiate — `eps_r` /\n`tan_delta` (`djordjevic_sarkar`), `eps_inf` / `delta_eps` / `tau_s`\n(`debye`), `eps_inf` / `omega_p_rad_s` / `gamma_rad_s` (`drude`)."
         },
         "motion": {
           "anyOf": [
@@ -1021,7 +2446,7 @@
           ]
         },
         "physical_group": {
-          "description": "Material kinds: name of a dimension-3 physical group (need not be\nlisted in `materials`: an unlisted group is differentiated at its\nvacuum default). Shape: one moving group (2-D or 3-D), the same as a\none-element `physical_groups`.",
+          "description": "Material kinds: name of a dimension-3 physical group (need not be\nlisted in `materials`: an unlisted group is differentiated at its\nvacuum default). Wall kinds: the dimension-2 group of a\n`boundary_conditions.leontovich` wall (SI units: `wall_sigma` S/m,\n`wall_rms_roughness` / `wall_ball_radius` m, `wall_ball_density`\n1/m²). Shape: one moving group (2-D or 3-D), the same as a\none-element `physical_groups`.",
           "type": [
             "string",
             "null"
@@ -1046,6 +2471,15 @@
             "array",
             "null"
           ]
+        },
+        "pole": {
+          "description": "`kind = \"dispersion\"` with a `debye` model, `delta_eps` / `tau_s`\nonly (required there): the 0-based index of the relaxation pole.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1055,7 +2489,7 @@
     },
     "SensitivitySpec": {
       "additionalProperties": false,
-      "description": "Material design sensitivities (additive in v1, issue #707): exact\ndiscrete gradients of the analysis's observable with respect to\nper-region material parameters, from the library's FD-validated\nadjoint / Hellmann–Feynman machinery (Epic #569).\n\n| analysis | observable | parameter kinds | method |\n|---|---|---|---|\n| `capacitance` (exactly one terminal) | two-terminal `C` (F) at **P2** | `eps_r` | discrete adjoint |\n| `inductance` | every `L_ij` (H) | `nu_r`, `mu_r` | self-adjoint energy form |\n| `eigen` (lossless) | `frequency_hz` of the listed `modes` | `eps_r` | Hellmann–Feynman |\n| `driven` (one lumped port, direct, dense, no UPML) | squared reflection `s11_mag_sq` per frequency | `eps_r` | port-loaded discrete adjoint |\n| `driven` with `observables` or the N-port parameter kinds (issue #883) | any `S_ij` (`mag`, `mag_sq`, `db`, `phase_deg`, `real`, `imag`), sums of `\\|S_ij\\|²`, a hybrid port's `z0` / `eps_eff` | `eps_r`, `eps_r_imag`, `tan_delta`, `shape` | N-port S-matrix adjoint (reciprocity, zero extra solves) |\n\nThe N-port driven path (Epic #841 Phase 5a) covers lumped, wave\n(geometric, filled), mixed, walled and hybrid (microstrip / stripline)\nspecs, with shape parameters bound to named groups. A driven spec\nwithout `observables` whose parameters are all `eps_r` and that has\nexactly one lumped port keeps the original `s11_mag_sq` report.\n\nNot supported in v1 (rejected with `invalid_spec`, naming what would\nlift it): extract specs (`Z`, `L₀`, `Q`), UPML / adaptive / iterative /\ndispersive / anisotropic driven specs, N-terminal capacitance matrices,\nlossy / open eigen specs (`Q`), and the new parameter kinds or\n`observables` on any analysis other than `driven`.",
+      "description": "Material design sensitivities (additive in v1, issue #707): exact\ndiscrete gradients of the analysis's observable with respect to\nper-region material parameters, from the library's FD-validated\nadjoint / Hellmann–Feynman machinery (Epic #569).\n\n| analysis | observable | parameter kinds | method |\n|---|---|---|---|\n| 3-D `capacitance` | every Maxwell `C_ij` (F) at **P2** | `eps_r` | self-adjoint energy form |\n| 3-D `conduction` | every `G_ij` (S) and finite two-terminal resistance (Ω) | `sigma` (positive) | self-adjoint energy form |\n| `inductance` | every `L_ij` (H) | `nu_r`, `mu_r` | self-adjoint energy form |\n| `eigen` (lossless) | `frequency_hz` of the listed `modes` | `eps_r` | Hellmann–Feynman |\n| `driven` (one lumped port, scalar nondispersive insulators, direct, dense, no UPML) | squared reflection `s11_mag_sq` per frequency | `eps_r` | port-loaded discrete adjoint |\n| `driven` with `eps_r_diag`, `observables` or the N-port parameter kinds (issue #883) | any `S_ij` (`mag`, `mag_sq`, `db`, `phase_deg`, `real`, `imag`), sums of `\\|S_ij\\|²`, a hybrid port's `z0` / `eps_eff` | `eps_r`, `eps_r_imag`, `tan_delta`, `shape` | N-port S-matrix adjoint (reciprocity, zero extra solves) |\n\nThe N-port driven path (Epic #841 Phase 5a) covers lumped, wave\n(geometric, filled), mixed, walled and hybrid (microstrip / stripline)\nspecs, with shape parameters bound to named groups. An `eps_r` parameter\non an `eps_r_diag` material produces three real-component gradients\n(xx, yy, zz) in the `driven_observables` report. The original `s11_mag_sq`\nreport applies to one lumped port with only `eps_r` parameters, scalar\nnondispersive materials without conductivity, and neither explicit\n`observables` nor sensitivity `frequencies`.\n\nNot supported in v1 (rejected with `invalid_spec`, naming what would\nlift it): extract specs (`Z`, `L₀`, `Q`), driven specs with UPML, iterative\nsolvers or `mu_r_diag`,\naxisymmetric conduction and capacitance, and\n`observables` on any analysis other than `driven`.",
       "properties": {
         "fd_check": {
           "anyOf": [
@@ -1066,7 +2500,7 @@
               "type": "null"
             }
           ],
-          "description": "Optional central finite-difference self-check: every parameter is\nre-solved at `p·(1 ± relative_step)` and each gradient entry is\ncompared to the FD estimate. A disagreement above `tolerance`\nfails the run with `solve_failed`. Costs two extra forward solves\nper parameter. `geode driven --check-gradient` turns it on with the\ndefaults when the section omits it."
+          "description": "Optional central finite-difference self-check: every parameter is\nperturbed in both directions by `relative_step` times its natural scale,\nand each gradient entry is compared to the FD estimate. A disagreement\nabove `tolerance` fails the run with `solve_failed`. Costs two extra forward solves\nper parameter. On `geode driven` and `geode capacitance`, `--check-gradient` enables the check with the\ndefaults when the section omits it."
         },
         "frequencies": {
           "anyOf": [
@@ -1100,7 +2534,7 @@
           ]
         },
         "observables": {
-          "description": "Driven specs only (additive in v1, issue #883): the differentiated\nobservables. Omitted: every `|S_ij|²` (`mag_sq` of each entry), or,\nfor a one-lumped-port spec whose parameters are all `eps_r`, the\noriginal `s11_mag_sq` report.",
+          "description": "Driven specs only (additive in v1, issue #883): the differentiated\nobservables. Omitted: every `|S_ij|²` (`mag_sq` of each entry), or,\nfor the scalar one-lumped-port case described above, the original\n`s11_mag_sq` report.",
           "items": {
             "$ref": "#/$defs/SensitivityObservableSpec"
           },
@@ -1203,6 +2637,37 @@
         }
       ]
     },
+    "StressSpec": {
+      "additionalProperties": false,
+      "description": "One-way, linear isotropic thermoelasticity on the temperature field.",
+      "properties": {
+        "constraints": {
+          "description": "Remove all translations and rotations of each body.",
+          "items": {
+            "$ref": "#/$defs/DisplacementSpec"
+          },
+          "type": "array"
+        },
+        "regions": {
+          "description": "Elastic constants for every heat region, each listed exactly once.",
+          "items": {
+            "$ref": "#/$defs/ElasticRegionSpec"
+          },
+          "type": "array"
+        },
+        "t_ref_k": {
+          "description": "Stress-free temperature in kelvin.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "t_ref_k",
+        "regions",
+        "constraints"
+      ],
+      "type": "object"
+    },
     "SweepSpec": {
       "additionalProperties": false,
       "description": "Frequency-sweep strategy of a driven / extract spec (additive in v1,\nissue #708).",
@@ -1219,6 +2684,88 @@
           "description": "Opt-in adaptive sweep. Omitted: the dense sweep."
         }
       },
+      "type": "object"
+    },
+    "TargetMode": {
+      "description": "Which side of the target is penalized.",
+      "oneOf": [
+        {
+          "const": "below",
+          "description": "`r = max(0, v − target)`: the value should be at most the target.",
+          "type": "string"
+        },
+        {
+          "const": "above",
+          "description": "`r = max(0, target − v)`: at least the target.",
+          "type": "string"
+        },
+        {
+          "const": "equal",
+          "description": "`r = v − target`.",
+          "type": "string"
+        }
+      ]
+    },
+    "ThermalRegionSpec": {
+      "additionalProperties": false,
+      "description": "One volume region of a `thermal` spec (issue #1804).",
+      "properties": {
+        "conductivity_w_m_k": {
+          "description": "Thermal conductivity `k` in W/(m·K) (finite, `> 0`).",
+          "format": "double",
+          "type": "number"
+        },
+        "physical_group": {
+          "description": "Dimension-3 physical-group name.",
+          "type": "string"
+        },
+        "source_w_m3": {
+          "default": 0.0,
+          "description": "Volumetric heat source `q` in W/m³ (finite; default `0`).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "physical_group",
+        "conductivity_w_m_k"
+      ],
+      "type": "object"
+    },
+    "ThermalSpec": {
+      "additionalProperties": false,
+      "description": "Steady heat conduction (`geode thermal`, issue #1804).\n\nSolves `∇·(k∇T) = −q` (P1 on the tets) with per-region `k` and `q`,\nfixed-temperature surfaces and adiabatic elsewhere\n([`geode_core::assembly::thermal::solve_thermal`]). Every volume region\nof the mesh must be listed in `regions`; `materials` must be empty.",
+      "properties": {
+        "fixed_temperatures": {
+          "description": "Fixed-temperature surfaces (`≥ 1`, distinct).",
+          "items": {
+            "$ref": "#/$defs/FixedTemperatureSpec"
+          },
+          "type": "array"
+        },
+        "regions": {
+          "description": "Volume regions with their conductivity and source (cover every tet).",
+          "items": {
+            "$ref": "#/$defs/ThermalRegionSpec"
+          },
+          "type": "array"
+        },
+        "stress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StressSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional thermoelastic stress analysis."
+        }
+      },
+      "required": [
+        "regions",
+        "fixed_temperatures"
+      ],
       "type": "object"
     },
     "UpmlSpec": {
@@ -1314,6 +2861,159 @@
         "physical_group"
       ],
       "type": "object"
+    },
+    "WaveformSpec": {
+      "description": "A terminal drive waveform `V(t)` (volts, `t` in seconds), a pure\nfunction of time (`geode eqs`, issue #1494).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "`0` before `t0`, `v` from `t0` on.",
+          "properties": {
+            "kind": {
+              "const": "step",
+              "type": "string"
+            },
+            "t0": {
+              "description": "Step time (s, finite, `>= 0`).",
+              "format": "double",
+              "type": "number"
+            },
+            "v": {
+              "description": "Level after the step (V).",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "t0",
+            "v"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "SPICE-style trapezoidal pulse from 0 to `v`: `0` until `delay`,\nlinear rise over `rise`, flat for `width`, linear fall over `fall`,\nthen `0`. A zero `rise` / `fall` is an instantaneous edge.",
+          "properties": {
+            "delay": {
+              "description": "Start of the rising edge (s, `>= 0`).",
+              "format": "double",
+              "type": "number"
+            },
+            "fall": {
+              "description": "Fall time (s, `>= 0`).",
+              "format": "double",
+              "type": "number"
+            },
+            "kind": {
+              "const": "pulse",
+              "type": "string"
+            },
+            "rise": {
+              "description": "Rise time (s, `>= 0`).",
+              "format": "double",
+              "type": "number"
+            },
+            "v": {
+              "description": "Pulse level (V).",
+              "format": "double",
+              "type": "number"
+            },
+            "width": {
+              "description": "Flat-top width (s, `>= 0`).",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "delay",
+            "rise",
+            "width",
+            "fall",
+            "v"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Unipolar pulse train (issue #1978): the `pulse` shape (`0` until\n`delay`, a rise over `rise`, flat for `width`, a fall over `fall`)\nrepeated every `period` seconds, `V(t) = pulse(t mod period)`. The\npulse must end within its period (`delay + rise + width + fall <=\nperiod`). Like `pulse`, `V` is closed over its flat top: it has\nthe post-edge value at the time of a rising edge and the pre-edge\nvalue at the time of a falling one.",
+          "properties": {
+            "delay": {
+              "description": "Start of the rising edge within each period (s, `>= 0`).",
+              "format": "double",
+              "type": "number"
+            },
+            "fall": {
+              "description": "Fall time (s, `>= 0`).",
+              "format": "double",
+              "type": "number"
+            },
+            "kind": {
+              "const": "pulse_train",
+              "type": "string"
+            },
+            "period": {
+              "description": "Repetition period (s, finite, `> 0`).",
+              "format": "double",
+              "type": "number"
+            },
+            "rise": {
+              "description": "Rise time (s, `>= 0`).",
+              "format": "double",
+              "type": "number"
+            },
+            "v": {
+              "description": "Pulse level (V).",
+              "format": "double",
+              "type": "number"
+            },
+            "width": {
+              "description": "Flat-top width (s, `>= 0`).",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "period",
+            "delay",
+            "rise",
+            "width",
+            "fall",
+            "v"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Piecewise-linear `[[t, v], ...]` (`t` strictly increasing); the\nfirst / last value is held before / after the table.",
+          "properties": {
+            "kind": {
+              "const": "pl",
+              "type": "string"
+            },
+            "points": {
+              "description": "`(t_s, v)` points, at least one.",
+              "items": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "points"
+          ],
+          "type": "object"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1327,6 +3027,17 @@
         "$ref": "#/$defs/UpmlSpec"
       },
       "type": "array"
+    },
+    "adaptive_mesh": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AdaptiveMeshSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Adaptive mesh refinement (additive in v1, issue #1267, Epic #835\nPhase 6): solve → estimate → mark → bisect until `target_error`,\nthen run the normal analysis on the refined mesh. `driven` (lumped\nports) and lossless `eigen` specs only. Not the frequency-sweep\n`sweep.adaptive`."
     },
     "boundary_conditions": {
       "$ref": "#/$defs/BoundaryConditionsSpec",
@@ -1348,6 +3059,17 @@
       ],
       "description": "Static capacitance-extraction settings (additive in v1, issue\n#705). Its presence makes this a **capacitance spec** (for `geode\ncapacitance`)."
     },
+    "conduction": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ConductionSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Steady DC current-conduction settings (additive in v1, issue #1479).\nIts presence makes this a **conduction spec** (for `geode\nconduction`)."
+    },
     "eigen": {
       "anyOf": [
         {
@@ -1359,6 +3081,21 @@
       ],
       "default": null,
       "description": "Eigenmode analysis settings. Its presence makes this an **eigen\nspec** (for `geode eigen`)."
+    },
+    "element_order": {
+      "$ref": "#/$defs/ElementOrderSpec",
+      "description": "Nédélec element order of the H(curl) space (additive in v1, issue\n#1265, Epic #836 Phase 5a): `1` (default, lowest-order edge\nelements) or `2` (second-order, `2·n_edges + 2·n_faces` DOFs).\nOrder 2 is supported by lossless / lossy `eigen` specs and by `driven`\nspecs with lumped ports, a direct solver and a dense sweep; every\nother combination is rejected with `invalid_spec` naming the feature\n(never solved at order 1 and reported as order 2)."
+    },
+    "eqs": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EqsSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Electro-quasi-static transient / admittance settings (additive in\nv1, issue #1494). Its presence makes this an **eqs spec** (for\n`geode eqs`)."
     },
     "extract": {
       "anyOf": [
@@ -1372,6 +3109,24 @@
       "default": null,
       "description": "Inductance-extraction settings. Its presence makes this an\n**extract spec** (for `geode extract`). Without `eigen` or\n`extract` the spec is a driven spec."
     },
+    "fixed_k_t": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FixedKtSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "A sweep at a fixed transverse wave vector `k_t` (Floquet-port specs,\nissue #1521): the Bloch phase does not move with frequency, so\n`sweep.adaptive` uses a reduced-order model here. Excludes\n`incidence` / `scan`."
+    },
+    "floquet_ports": {
+      "description": "The two Floquet ports (the open faces) of a periodic driven unit\ncell (additive in v1, Epic #837 Phase 4b). Needs\n`boundary_conditions.periodic` (the two lattice vectors) and exactly\none of `incidence` / `scan` / `fixed_k_t`; cannot be combined with lumped or wave\nports.",
+      "items": {
+        "$ref": "#/$defs/FloquetPortSpec"
+      },
+      "type": "array"
+    },
     "frequencies": {
       "anyOf": [
         {
@@ -1383,6 +3138,17 @@
       ],
       "default": null,
       "description": "Frequencies to solve at. Required for a `driven` / `extract` spec;\nnot allowed in an `eigen` spec (its target is [`EigenSpec::shift`])."
+    },
+    "incidence": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/IncidenceSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "A single plane-wave incidence (Floquet-port specs)."
     },
     "inductance": {
       "anyOf": [
@@ -1407,6 +3173,17 @@
       "$ref": "#/$defs/MeshSpec",
       "description": "The mesh to solve on."
     },
+    "optimize": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OptimizeSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Gradient-based design loop for `geode optimize` (additive in v1,\nEpic #841 Phase 6b, issue #1261). Not an analysis section: it rides\non a `driven` spec whose `sensitivity` section (N-port observables)\ndefines the design parameters and observables it references by name.\nThe other subcommands ignore it."
+    },
     "ports": {
       "default": [],
       "description": "Lumped ports. A `driven` / `extract` spec needs at least one lumped\nport **or** (driven only) at least one wave port; a `driven` spec\nmay also mix both kinds (issue #759); an `eigen` spec must have none\n(lumped ports are driven resistive terminations; the eigen solve\ncomputes source-free resonances).",
@@ -1415,12 +3192,34 @@
       },
       "type": "array"
     },
+    "scan": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ScanSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "A scan over incidence angles (Floquet-port specs)."
+    },
     "schema_version": {
       "const": 1,
       "description": "Must equal [`SPEC_SCHEMA_VERSION`].",
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
+    },
+    "self_heating": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SelfHeatingSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Electro-thermal (Joule) self-heating settings (additive in v1, issue\n#1804). Its presence makes this a **self-heating spec** (for `geode\nself-heating`)."
     },
     "sensitivity": {
       "anyOf": [
@@ -1431,7 +3230,7 @@
           "type": "null"
         }
       ],
-      "description": "Design sensitivities of the analysis's observable (additive in v1,\nissues #707 / #739 / #883). Not an analysis section: it rides on a\n`capacitance` (two-terminal), `inductance`, lossless `eigen` or\n`driven` spec (lumped, wave, mixed or hybrid ports; N-port S\nobservables and shape parameters, issue #883) and adds a\n`sensitivities` block to that report. Extract specs reject it in v1."
+      "description": "Design sensitivities of the analysis's observable (additive in v1,\nissues #707 / #739 / #883). Not an analysis section: it rides on a\n3-D `capacitance`, 3-D `conduction`, `inductance`, `eigen` or\n`driven` spec (lumped, wave, mixed or hybrid ports; N-port S\nobservables and shape parameters, issue #883) and adds a\n`sensitivities` block to that report. Extract specs reject it in v1."
     },
     "solver": {
       "$ref": "#/$defs/SolverSpec",
@@ -1450,6 +3249,17 @@
         }
       ],
       "description": "Frequency-sweep strategy (additive in v1, issue #708). Omitted: the\ndense sweep — one full-order solve per frequency. Driven / extract\nspecs only."
+    },
+    "thermal": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ThermalSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Steady heat-conduction settings (additive in v1, issue #1804). Its\npresence makes this a **thermal spec** (for `geode thermal`)."
     },
     "wave_ports": {
       "default": [],

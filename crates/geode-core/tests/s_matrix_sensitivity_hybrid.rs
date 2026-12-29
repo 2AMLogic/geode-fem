@@ -37,13 +37,13 @@
 //! cargo test -p geode-core --release --test s_matrix_sensitivity_hybrid -- --nocapture
 //! ```
 
-use burn::tensor::backend::BackendTypes;
 use faer::c64;
 use geode_core::analytic::microstrip::{ShieldedStripFace, StripFaceMesh, StripMeshOpts};
 use geode_core::analytic::port_mode_sensitivity::{FaceDesign, FaceParamKind, strip_face_groups};
 use geode_core::analytic::port_modes::HybridPecMasks;
 use geode_core::analytic::waveguide::TriMesh;
 use geode_core::assembly::hcurl_space::HcurlSpace;
+use geode_core::assembly::nedelec::tet_centroid as centroid;
 use geode_core::driven::ports::{
     HybridPortFace, HybridWavePort, HybridWavePortOpts, WavePortSpec, extruded_rect_waveguide_mesh,
     solve_wave_port_spec_sweep_with_mode, strip_line_section,
@@ -56,7 +56,7 @@ use geode_core::driven::s_sensitivity::{
 use geode_core::driven::solve::{DrivenBcs, DrivenMaterials, ElementOrder, SolverMode};
 use geode_core::mesh::{ExtrudedEdge, TetMesh, extrude_tri_mesh};
 use geode_core::shape::apply_node_motion;
-use geode_core::testing::TestBackend;
+use geode_core::testing::{TestBackend, test_device as device};
 
 type B = TestBackend;
 
@@ -71,25 +71,11 @@ const STRIP_TOL: f64 = 1e-6;
 /// The forward-parity bar (the #853 drift guard).
 const PARITY_TOL: f64 = 1e-12;
 
-fn device() -> <B as BackendTypes>::Device {
-    <B as BackendTypes>::Device::default()
-}
-
 fn quiet() -> HybridWavePortOpts {
     HybridWavePortOpts {
         accuracy: None,
         ..Default::default()
     }
-}
-
-fn centroid(mesh: &TetMesh, t: usize) -> [f64; 3] {
-    let mut c = [0.0; 3];
-    for &v in &mesh.tets[t] {
-        for (ci, x) in c.iter_mut().zip(mesh.nodes[v as usize]) {
-            *ci += 0.25 * x;
-        }
-    }
-    c
 }
 
 /// `max_kp |adj − fd| / max_kp |fd|`.
@@ -107,9 +93,13 @@ fn label(sw: &SSensitivitySweep, i: usize, shape_names: &[&str]) -> String {
     match sw.params[i] {
         SParam::EpsPrime { region } => format!("eps'[{region}]"),
         SParam::EpsDoublePrime { region } => format!("eps''[{region}]"),
+        SParam::Sigma { region } => format!("sigma[{region}]"),
+        SParam::EpsDirection { column } => format!("dir[{column}]"),
+        SParam::MuDirection { column } => format!("mu[{column}]"),
         SParam::Shape { column } => shape_names
             .get(column)
             .map_or_else(|| format!("shape[{column}]"), |s| (*s).to_string()),
+        SParam::Wall { wall, param } => format!("wall[{wall}].{param:?}"),
     }
 }
 
@@ -188,7 +178,10 @@ fn shift_eps(eps: &[c64], regions: &[Option<usize>], prm: SParam, h: f64) -> Vec
     let (region, d) = match prm {
         SParam::EpsPrime { region } => (region, c64::new(h, 0.0)),
         SParam::EpsDoublePrime { region } => (region, c64::new(0.0, -h)),
-        SParam::Shape { .. } => return eps.to_vec(),
+        SParam::Shape { .. } | SParam::Sigma { .. } | SParam::Wall { .. } => return eps.to_vec(),
+        SParam::EpsDirection { .. } | SParam::MuDirection { .. } => {
+            unreachable!("direction parameters shift ε / ν in their test")
+        }
     };
     eps.iter()
         .zip(regions)
@@ -1164,6 +1157,7 @@ fn touched_hybrid_face_fences_are_typed_errors() {
     // port_fill on a hybrid port.
     let bound = SDesign {
         port_fill: vec![Some(0)],
+        wall_params: vec![],
         ..material.clone()
     };
     let err = run(&specs, &bound);

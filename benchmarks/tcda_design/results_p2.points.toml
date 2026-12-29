@@ -1,0 +1,468 @@
+# Per-point journal of the Design A forward re-solve at p=2 (issue #1581).
+# Written by `TCDA_DESIGN_FORWARD_FROM=benchmarks/tcda_design/results.toml TCDA_DESIGN_ORDER=2 cargo run --release -j2 -p geode-core --example tcda_design_run`.
+# One entry per solved grid point, appended as soon as it is solved: an interrupted
+# sweep resumes from it. `results_p2.toml` is derived from it once every point is here.
+
+[meta]
+source_record = "benchmarks/tcda_design/results.toml"
+order = 2
+generated_at_commit = "fe0da888"
+n_points = 50
+
+[design]
+final_theta_mm = [-0.720867, 0.0, 0.0, 0.0, 0.0, -0.429397, -0.64905, -0.429397, 0.0, 0.0, 0.0, 0.0, -0.959089, -0.78299, 0.0, 0.0, 0.0, 0.0, -0.356318, -0.575954, -0.356318, 0.0, 0.0, 0.0, 0.0, -0.734544, -0.507056, 0.891173, 1.0, 1.0, 1.0, 0.295512, -0.206164, -0.035228, 1.0, 1.0, 0.997563, 0.723049, -0.96359, -0.576909, 0.777656, 1.0, 1.0, 1.0, 0.015825, -0.19099, 0.188464, 1.0, 1.0, 1.0, 0.926514, -0.679208]
+
+[grid]
+omega_over_pi = [0.9, 0.95, 1.0, 1.05, 1.1]
+theta_deg = [0.0, 14.999999999999998, 29.999999999999996, 45.0, 59.99999999999999]
+phi_deg = [0.0, 90.0]
+
+[[points]]
+index = 0
+omega_over_pi = 0.9
+theta_deg = 0.0
+phi_deg = 0.0
+gamma_re = -0.028331024877058526
+gamma_im = -0.3473397570172885
+seconds = 139.0
+
+[[points]]
+index = 1
+omega_over_pi = 0.9
+theta_deg = 0.0
+phi_deg = 90.0
+gamma_re = -0.028331024877074694
+gamma_im = -0.3473397570172872
+seconds = 141.2
+
+[[points]]
+index = 2
+omega_over_pi = 0.9
+theta_deg = 14.999999999999998
+phi_deg = 0.0
+gamma_re = -0.03152173277064253
+gamma_im = -0.3273251320854142
+seconds = 136.4
+
+[[points]]
+index = 3
+omega_over_pi = 0.9
+theta_deg = 14.999999999999998
+phi_deg = 90.0
+gamma_re = -0.015624180848373533
+gamma_im = -0.3345949754402595
+seconds = 132.1
+
+[[points]]
+index = 4
+omega_over_pi = 0.9
+theta_deg = 29.999999999999996
+phi_deg = 0.0
+gamma_re = -0.04969808736083825
+gamma_im = -0.24993871992082464
+seconds = 138.4
+
+[[points]]
+index = 5
+omega_over_pi = 0.9
+theta_deg = 29.999999999999996
+phi_deg = 90.0
+gamma_re = 0.02727487338864212
+gamma_im = -0.3023688065617268
+seconds = 168.6
+
+[[points]]
+index = 6
+omega_over_pi = 0.9
+theta_deg = 45.0
+phi_deg = 0.0
+gamma_re = -0.14247724313589727
+gamma_im = -0.061932072254064045
+seconds = 139.5
+
+[[points]]
+index = 7
+omega_over_pi = 0.9
+theta_deg = 45.0
+phi_deg = 90.0
+gamma_re = 0.11345242442623238
+gamma_im = -0.26952421530409915
+seconds = 129.3
+
+[[points]]
+index = 8
+omega_over_pi = 0.9
+theta_deg = 59.99999999999999
+phi_deg = 0.0
+gamma_re = -0.5550329795370178
+gamma_im = 0.14590356300514332
+seconds = 149.6
+
+[[points]]
+index = 9
+omega_over_pi = 0.9
+theta_deg = 59.99999999999999
+phi_deg = 90.0
+gamma_re = 0.2605460001440179
+gamma_im = -0.26921668367790225
+seconds = 131.5
+
+[[points]]
+index = 10
+omega_over_pi = 0.95
+theta_deg = 0.0
+phi_deg = 0.0
+gamma_re = -0.08842778249911148
+gamma_im = -0.2691786825841786
+seconds = 151.8
+
+[[points]]
+index = 11
+omega_over_pi = 0.95
+theta_deg = 0.0
+phi_deg = 90.0
+gamma_re = -0.08842778249911054
+gamma_im = -0.2691786825841793
+seconds = 148.2
+
+[[points]]
+index = 12
+omega_over_pi = 0.95
+theta_deg = 14.999999999999998
+phi_deg = 0.0
+gamma_re = -0.08710236693063483
+gamma_im = -0.25041203825586084
+seconds = 138.7
+
+[[points]]
+index = 13
+omega_over_pi = 0.95
+theta_deg = 14.999999999999998
+phi_deg = 90.0
+gamma_re = -0.07353179714188787
+gamma_im = -0.2564052911770025
+seconds = 125.6
+
+[[points]]
+index = 14
+omega_over_pi = 0.95
+theta_deg = 29.999999999999996
+phi_deg = 0.0
+gamma_re = -0.08581459896863705
+gamma_im = -0.17466215698026763
+seconds = 139.6
+
+[[points]]
+index = 15
+omega_over_pi = 0.95
+theta_deg = 29.999999999999996
+phi_deg = 90.0
+gamma_re = -0.025075032690591387
+gamma_im = -0.2262411242825785
+seconds = 132.2
+
+[[points]]
+index = 16
+omega_over_pi = 0.95
+theta_deg = 45.0
+phi_deg = 0.0
+gamma_re = -0.11866554871339885
+gamma_im = 0.026141972520364456
+seconds = 144.1
+
+[[points]]
+index = 17
+omega_over_pi = 0.95
+theta_deg = 45.0
+phi_deg = 90.0
+gamma_re = 0.06615866916207087
+gamma_im = -0.20384755155000625
+seconds = 167.5
+
+[[points]]
+index = 18
+omega_over_pi = 0.95
+theta_deg = 59.99999999999999
+phi_deg = 0.0
+gamma_re = -0.41882132115124493
+gamma_im = 0.36885093210674774
+seconds = 170.6
+
+[[points]]
+index = 19
+omega_over_pi = 0.95
+theta_deg = 59.99999999999999
+phi_deg = 90.0
+gamma_re = 0.20879709503921492
+gamma_im = -0.23291122409025022
+seconds = 156.8
+
+[[points]]
+index = 20
+omega_over_pi = 1.0
+theta_deg = 0.0
+phi_deg = 0.0
+gamma_re = -0.13205473621595595
+gamma_im = -0.17337606779733647
+seconds = 155.5
+
+[[points]]
+index = 21
+omega_over_pi = 1.0
+theta_deg = 0.0
+phi_deg = 90.0
+gamma_re = -0.13205473621594396
+gamma_im = -0.17337606779733677
+seconds = 149.5
+
+[[points]]
+index = 22
+omega_over_pi = 1.0
+theta_deg = 14.999999999999998
+phi_deg = 0.0
+gamma_re = -0.1272584993240409
+gamma_im = -0.15704290483804
+seconds = 203.3
+
+[[points]]
+index = 23
+omega_over_pi = 1.0
+theta_deg = 14.999999999999998
+phi_deg = 90.0
+gamma_re = -0.11440278421504935
+gamma_im = -0.15986483770630616
+seconds = 193.8
+
+[[points]]
+index = 24
+omega_over_pi = 1.0
+theta_deg = 29.999999999999996
+phi_deg = 0.0
+gamma_re = -0.10942364169095094
+gamma_im = -0.08805111949560708
+seconds = 196.2
+
+[[points]]
+index = 25
+omega_over_pi = 1.0
+theta_deg = 29.999999999999996
+phi_deg = 90.0
+gamma_re = -0.05905806072155564
+gamma_im = -0.12917965847837337
+seconds = 147.8
+
+[[points]]
+index = 26
+omega_over_pi = 1.0
+theta_deg = 45.0
+phi_deg = 0.0
+gamma_re = -0.08586909230943372
+gamma_im = 0.10660969199501702
+seconds = 141.5
+
+[[points]]
+index = 27
+omega_over_pi = 1.0
+theta_deg = 45.0
+phi_deg = 90.0
+gamma_re = 0.038099059968892415
+gamma_im = -0.11116058949363078
+seconds = 152.5
+
+[[points]]
+index = 28
+omega_over_pi = 1.0
+theta_deg = 59.99999999999999
+phi_deg = 0.0
+gamma_re = -0.23838440281066536
+gamma_im = 0.5180710043381345
+seconds = 143.7
+
+[[points]]
+index = 29
+omega_over_pi = 1.0
+theta_deg = 59.99999999999999
+phi_deg = 90.0
+gamma_re = 0.1718020223292277
+gamma_im = -0.15799416644205824
+seconds = 139.0
+
+[[points]]
+index = 30
+omega_over_pi = 1.05
+theta_deg = 0.0
+phi_deg = 0.0
+gamma_re = -0.1522947480515916
+gamma_im = -0.06501657725054244
+seconds = 140.3
+
+[[points]]
+index = 31
+omega_over_pi = 1.05
+theta_deg = 0.0
+phi_deg = 90.0
+gamma_re = -0.15229474805158405
+gamma_im = -0.06501657725053944
+seconds = 135.0
+
+[[points]]
+index = 32
+omega_over_pi = 1.05
+theta_deg = 14.999999999999998
+phi_deg = 0.0
+gamma_re = -0.14544203799534333
+gamma_im = -0.0517713888833891
+seconds = 142.2
+
+[[points]]
+index = 33
+omega_over_pi = 1.05
+theta_deg = 14.999999999999998
+phi_deg = 90.0
+gamma_re = -0.13051817928494275
+gamma_im = -0.05011478512870693
+seconds = 132.1
+
+[[points]]
+index = 34
+omega_over_pi = 1.05
+theta_deg = 29.999999999999996
+phi_deg = 0.0
+gamma_re = -0.11537225003546829
+gamma_im = 0.007043864992559761
+seconds = 135.8
+
+[[points]]
+index = 35
+omega_over_pi = 1.05
+theta_deg = 29.999999999999996
+phi_deg = 90.0
+gamma_re = -0.06380698517011497
+gamma_im = -0.016138666761157487
+seconds = 133.9
+
+[[points]]
+index = 36
+omega_over_pi = 1.05
+theta_deg = 45.0
+phi_deg = 0.0
+gamma_re = -0.04390752181889577
+gamma_im = 0.18102056451831006
+seconds = 148.9
+
+[[points]]
+index = 37
+omega_over_pi = 1.05
+theta_deg = 45.0
+phi_deg = 90.0
+gamma_re = 0.048967970676132254
+gamma_im = 0.005628396978705007
+seconds = 131.3
+
+[[points]]
+index = 38
+omega_over_pi = 1.05
+theta_deg = 59.99999999999999
+phi_deg = 0.0
+gamma_re = -0.04635232277144578
+gamma_im = 0.598607377745214
+seconds = 124.5
+
+[[points]]
+index = 39
+omega_over_pi = 1.05
+theta_deg = 59.99999999999999
+phi_deg = 90.0
+gamma_re = 0.19055494326948166
+gamma_im = -0.036410051949262945
+seconds = 128.2
+
+[[points]]
+index = 40
+omega_over_pi = 1.1
+theta_deg = 0.0
+phi_deg = 0.0
+gamma_re = -0.1446357221262772
+gamma_im = 0.04782690272766749
+seconds = 157.1
+
+[[points]]
+index = 41
+omega_over_pi = 1.1
+theta_deg = 0.0
+phi_deg = 90.0
+gamma_re = -0.14463572212628806
+gamma_im = 0.04782690272765996
+seconds = 145.1
+
+[[points]]
+index = 42
+omega_over_pi = 1.1
+theta_deg = 14.999999999999998
+phi_deg = 0.0
+gamma_re = -0.13723162396563204
+gamma_im = 0.058020819558105494
+seconds = 141.2
+
+[[points]]
+index = 43
+omega_over_pi = 1.1
+theta_deg = 14.999999999999998
+phi_deg = 90.0
+gamma_re = -0.11644832894689157
+gamma_im = 0.06425467696551897
+seconds = 142.2
+
+[[points]]
+index = 44
+omega_over_pi = 1.1
+theta_deg = 29.999999999999996
+phi_deg = 0.0
+gamma_re = -0.09977311473170931
+gamma_im = 0.10549369429053547
+seconds = 129.9
+
+[[points]]
+index = 45
+omega_over_pi = 1.1
+theta_deg = 29.999999999999996
+phi_deg = 90.0
+gamma_re = -0.029558036093586947
+gamma_im = 0.10257418634543515
+seconds = 153.9
+
+[[points]]
+index = 46
+omega_over_pi = 1.1
+theta_deg = 45.0
+phi_deg = 0.0
+gamma_re = 0.0086359347493685
+gamma_im = 0.2497835265830306
+seconds = 141.5
+
+[[points]]
+index = 47
+omega_over_pi = 1.1
+theta_deg = 45.0
+phi_deg = 90.0
+gamma_re = 0.1259917942362671
+gamma_im = 0.13160550600216545
+seconds = 129.2
+
+[[points]]
+index = 48
+omega_over_pi = 1.1
+theta_deg = 59.99999999999999
+phi_deg = 0.0
+gamma_re = 0.14294823645751525
+gamma_im = 0.6252620876200249
+seconds = 134.7
+
+[[points]]
+index = 49
+omega_over_pi = 1.1
+theta_deg = 59.99999999999999
+phi_deg = 90.0
+gamma_re = 0.372849318329536
+gamma_im = 0.09596923022187932
+seconds = 145.2

@@ -20,7 +20,7 @@ reference's, and every other input is the #1168 set-up unchanged.
   current the reference std lies inside the L3 band. At half current it
   lies 5e-5 N m (0.1% of its value) outside the band edge. The pointwise
   full-current gap falls from 0.027 to 0.0034 N m.
-- **The mean torque stays reproduced.** It is within 0.05% of the reference
+- **The mean torque stays reproduced.** It is within 0.051% of the reference
   at L3, inside the band for both currents.
 - **The cogging shape is reproduced, its amplitude is not.** The truncated
   coupling moves cogging ripple from -29% to +12.9% (0.01209 against
@@ -204,6 +204,13 @@ against 16 s for the conforming band in #1168. With m constraints each Newton
 step adds m extra triangular solves and an O(m² n) Schur complement, so 128
 modes at L2 cost 5.4 times as much as 16 modes. Full table:
 `tables.md` ("Cost").
+
+**Every order on L3 (960 constraints).** [`many_modes/`](many_modes/README.md)
+(#1187) measures the L3 solve with every order below Nyquist on one Spot
+`m6i.4xlarge`, before and after #1292 stored the reduced constraints `C` as
+sparse columns: 3475 s and 3599 MiB peak with the dense `C`, 160 s and
+2607 MiB with the sparse one. At 16 constraints the two builds are 40 s
+against 22 s, which bounds what the month of commits between them adds.
 
 ## Reproduce
 

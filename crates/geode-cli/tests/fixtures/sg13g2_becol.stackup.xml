@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Self-authored IHP SG13G2 BEOL stackup in the public gds2palace stackup
+     format (issue #1288). Written for the "Inductor 400pH @ 40 GHz"
+     verification run; not derived from any gds2palace or IHP stackup file.
+
+     Where the numbers come from (all public):
+     - GDS layer numbers: IHP-Open-PDK layer table
+       (ihp-sg13g2/docs, "Layer Table": Metal1 8, Via1 19, Metal2 10,
+       Via2 29, Metal3 30, Via3 49, Metal4 50, Via4 66, Metal5 67,
+       TopVia1 125, TopMetal1 126, TopVia2 133, TopMetal2 134).
+     - Thicknesses and z positions (z = 0 at the substrate surface):
+       IHP-Open-PDK cross-section for EM,
+       ihp-sg13g2/libs.tech/klayout/tech/xsect/sg13g2_for_EM.xs at
+       e73adb4045731ddec21634146d536380057f6a26 (Apache-2.0).
+     - Permittivities and the substrate / EPI conductivities: the public
+       gds2palace user guide, chapter "Dielectric loss modelling" (Si 11.9,
+       substrate 2 S/m, EPI 5 S/m; SiO2 4.1, lossless).
+
+     Choices of this file: every metal is the reserved PEC (give a layer a
+     <Material Type="Conductor" Conductivity="..."/> to make it a lossy
+     wall instead); the two passivation steps of the cross-section are
+     modelled as SiO2 (it names no material for them); the FEOL (Activ,
+     Cont) is left out; 100 um of air above the stack.
+
+     <Dielectrics> are listed top to bottom and stack by Thickness upward
+     from z = 0 at the wafer back side, so the substrate surface is at
+     z = 183.75; <Substrate Offset> lifts the drawn layers to match. -->
+<Stackup schemaVersion="2.0">
+  <Materials>
+    <Material Name="Substrate" Type="Semiconductor" Permittivity="11.9" Conductivity="2"/>
+    <Material Name="EPI"       Type="Semiconductor" Permittivity="11.9" Conductivity="5"/>
+    <Material Name="SiO2"      Type="Dielectric" Permittivity="4.1"/>
+  </Materials>
+  <ELayers LengthUnit="um">
+    <Dielectrics>
+      <Dielectric Name="air"         Material="AIR"  Thickness="100"/>
+      <Dielectric Name="passivation" Material="SiO2" Thickness="0.4"/>
+      <Dielectric Name="oxide"       Material="SiO2" Thickness="15.73"/>
+      <Dielectric Name="epi"         Material="EPI"  Thickness="3.75"/>
+      <Dielectric Name="substrate"   Material="Substrate" Thickness="180"/>
+    </Dielectrics>
+    <Layers>
+      <Substrate Offset="183.75"/>
+      <Layer Name="Metal1"    Type="conductor" Material="PEC" Zmin="1.04"  Zmax="1.46"  Layer="8"/>
+      <Layer Name="Via1"      Type="via"       Material="PEC" Zmin="1.46"  Zmax="2"     Layer="19"/>
+      <Layer Name="Metal2"    Type="conductor" Material="PEC" Zmin="2"     Zmax="2.49"  Layer="10"/>
+      <Layer Name="Via2"      Type="via"       Material="PEC" Zmin="2.49"  Zmax="3.03"  Layer="29"/>
+      <Layer Name="Metal3"    Type="conductor" Material="PEC" Zmin="3.03"  Zmax="3.52"  Layer="30"/>
+      <Layer Name="Via3"      Type="via"       Material="PEC" Zmin="3.52"  Zmax="4.06"  Layer="49"/>
+      <Layer Name="Metal4"    Type="conductor" Material="PEC" Zmin="4.06"  Zmax="4.55"  Layer="50"/>
+      <Layer Name="Via4"      Type="via"       Material="PEC" Zmin="4.55"  Zmax="5.09"  Layer="66"/>
+      <Layer Name="Metal5"    Type="conductor" Material="PEC" Zmin="5.09"  Zmax="5.58"  Layer="67"/>
+      <Layer Name="TopVia1"   Type="via"       Material="PEC" Zmin="5.58"  Zmax="6.43"  Layer="125"/>
+      <Layer Name="TopMetal1" Type="conductor" Material="PEC" Zmin="6.43"  Zmax="8.43"  Layer="126"/>
+      <Layer Name="TopVia2"   Type="via"       Material="PEC" Zmin="8.43"  Zmax="11.23" Layer="133"/>
+      <Layer Name="TopMetal2" Type="conductor" Material="PEC" Zmin="11.23" Zmax="14.23" Layer="134"/>
+    </Layers>
+  </ELayers>
+</Stackup>

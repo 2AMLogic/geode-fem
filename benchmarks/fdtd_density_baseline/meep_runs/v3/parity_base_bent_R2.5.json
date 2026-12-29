@@ -1,0 +1,121 @@
+{
+  "schema": "geode-meep-v3-parity/1",
+  "geometry": "initial, bent",
+  "resolution_cells_per_mm": 2.5,
+  "mpi_ranks_each": 8,
+  "settings": {
+    "after_source": 10.0,
+    "check_interval": 20.0,
+    "max_checks": 1
+  },
+  "snapshots_compared": 2,
+  "meep_time": 863.4000000000001,
+  "reference": {
+    "record": "v2_base_short_R2.5.json",
+    "harness_version": "matched-antenna/2",
+    "source_sha256": "af90734973f04325fa3e21119eaa259c44de9fdb2b350653c0add26190aeddbc"
+  },
+  "candidate": {
+    "record": "v3_base_short_R2.5.json",
+    "harness_version": "matched-antenna/3",
+    "source_sha256": "5cd627a7a40db5f1f2e2c4008d1343680b349fcb9cbb5744fa5987f0a399536c",
+    "v2_source_sha256": "af90734973f04325fa3e21119eaa259c44de9fdb2b350653c0add26190aeddbc"
+  },
+  "layout_keys": [
+    "bend_radius_mm",
+    "board_centre_mm",
+    "dx",
+    "gap_mm",
+    "geometry",
+    "n_gap",
+    "n_pad",
+    "n_patch_l",
+    "n_patch_w",
+    "n_port_rows",
+    "nominal",
+    "patch_columns",
+    "patch_length_mm",
+    "patch_rows",
+    "patch_width_mm",
+    "patch_y_edges_mm",
+    "port_centre_mm",
+    "port_line_i",
+    "port_planes",
+    "port_rows",
+    "port_width_mm",
+    "probe_inset_from_patch_edge_mm",
+    "resolution",
+    "substrate_columns",
+    "substrate_rows"
+  ],
+  "layout_keys_unequal": [],
+  "audit_keys": [
+    "class_values",
+    "errors",
+    "ex_columns_with_n_gap",
+    "ez_free_run_histogram",
+    "ez_lines",
+    "ez_step_lines",
+    "lattice_convention",
+    "patch_columns",
+    "port",
+    "port_discrete_ohm",
+    "slice_Ex",
+    "slice_Ez"
+  ],
+  "audit_keys_unequal": [
+    "slice_Ex",
+    "slice_Ez"
+  ],
+  "audit_errors": [
+    [],
+    []
+  ],
+  "candidate_patch_columns_with_wrong_metal_rows": 4,
+  "fields": {
+    "voltage_dft": {
+      "max_abs_diff": 0.0,
+      "max_rel_diff": 0.0
+    },
+    "injected_current_dft": {
+      "max_abs_diff": 0.0,
+      "max_rel_diff": 0.0
+    },
+    "snapshots": {
+      "max_abs_diff": 0.0,
+      "max_rel_diff": 0.0
+    },
+    "time_step": {
+      "max_abs_diff": 0.0,
+      "max_rel_diff": 0.0
+    },
+    "steps": {
+      "max_abs_diff": 0,
+      "max_rel_diff": 0.0
+    },
+    "geometry_objects": {
+      "max_abs_diff": 0,
+      "max_rel_diff": 0.0
+    },
+    "discrete_port_ohm": {
+      "max_abs_diff": 0.0,
+      "max_rel_diff": 0.0
+    },
+    "n_source_samples": {
+      "max_abs_diff": 0,
+      "max_rel_diff": 0.0
+    },
+    "n_monitor_samples": {
+      "max_abs_diff": 0,
+      "max_rel_diff": 0.0
+    },
+    "estimated_cells": {
+      "max_abs_diff": 0,
+      "max_rel_diff": 0.0
+    }
+  },
+  "max_abs_diff": 0.0,
+  "max_rel_diff": 0.0,
+  "tolerance_rel": 1e-09,
+  "pass": false
+}

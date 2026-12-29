@@ -150,10 +150,13 @@ that some enforced command runs it:
     `--ignored` in a dev / test-profile build, or in the default tier of a
     `--release` (or `--profile release|bench`) build. A custom `--profile`,
     `--config`, a `debug-assertions` key in the root manifest's
-    `[profile.*]` sections, or a workflow / job / step env var that can set
-    RUSTFLAGS / CARGO_PROFILE_* (or any run script in the job that mentions
-    them or `$GITHUB_ENV`) leaves debug assertions unknown, so only
-    `--include-ignored` counts;
+    `[profile.*]` sections, or a workflow / job / step env var that can
+    affect `cfg(debug_assertions)` — any RUSTFLAGS / CARGO_PROFILE_* outside
+    the explicit provably-safe allowlist (standard-profile LTO / CGUs /
+    DWARF debug / opt-level / incremental / strip / split-debuginfo, or
+    static `-C link-arg=...`-only RUSTFLAGS) or any run script in the job
+    that mentions them or `$GITHUB_ENV` — leaves debug assertions unknown,
+    so only `--include-ignored` counts;
   * a `#[cfg_attr(<any other predicate>, ignore)]` test runs only under
     `--include-ignored`;
   * a test-name filter counts only for the tests it provably selects: a
@@ -1012,6 +1015,56 @@ class Workflow:
 _PROFILE_ENV = re.compile(r"^(?:CARGO_(?:ENCODED_|BUILD_)?RUSTFLAGS|RUSTFLAGS|"
                           r"CARGO_PROFILE_\w+|CARGO_TARGET_\w+_RUSTFLAGS)$")
 _PROFILE_SCRIPT = re.compile(r"RUSTFLAGS|CARGO_PROFILE_|GITHUB_ENV")
+# Explicit fail-closed allowlist of Cargo profile env vars whose settings
+# cannot alter `cfg(debug_assertions)`. Cargo binds `debug-assertions` to
+# the profile (`dev`/`test`: on, `release`/`bench`: off) independently of
+# LTO, CGUs, DWARF debug info, opt-level, incremental, strip, and
+# split-debuginfo. Keys that can alter `cfg(debug_assertions)`
+# (`*_DEBUG_ASSERTIONS`, `*_INHERITS`) and any unknown key remain blocked.
+_SAFE_PROFILE_ENV = re.compile(
+    r"^CARGO_PROFILE_(?:DEV|TEST|RELEASE|BENCH)_"
+    r"(?:LTO|CODEGEN_UNITS|DEBUG|OPT_LEVEL|INCREMENTAL|STRIP|SPLIT_DEBUGINFO)$"
+)
+# Non-encoded RUSTFLAGS env vars whose static values may be inspected for
+# linker-only arguments (`CARGO_ENCODED_RUSTFLAGS` uses `\x1f` separators
+# and stays fail-closed).
+_INSPECTABLE_RUSTFLAGS_ENV = re.compile(
+    r"^(?:CARGO_(?:BUILD_)?RUSTFLAGS|RUSTFLAGS|CARGO_TARGET_\w+_RUSTFLAGS)$"
+)
+
+
+def _rustflags_only_link_args(val: str) -> bool:
+    """True when static RUSTFLAGS sets only `-C link-arg=<flag>` tokens."""
+    if "$" in val or "`" in val:
+        return False
+    try:
+        toks = shlex.split(val)
+    except ValueError:
+        return False
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        if t == "-C":
+            if i + 1 >= len(toks) or not re.fullmatch(
+                    r"link-arg=[A-Za-z0-9_.=+-]+", toks[i + 1]):
+                return False
+            i += 2
+        elif re.fullmatch(r"-Clink-arg=[A-Za-z0-9_.=+-]+", t):
+            i += 1
+        else:
+            return False
+    return True
+
+
+def _profile_env_affects_debug_assertions(key: str, val: str) -> bool:
+    """True when an env var entry may alter `cfg(debug_assertions)`."""
+    if not _PROFILE_ENV.match(key):
+        return False
+    if _SAFE_PROFILE_ENV.match(key):
+        return False
+    if _INSPECTABLE_RUSTFLAGS_ENV.match(key) and _rustflags_only_link_args(val):
+        return False
+    return True
 
 
 def parse_workflow(text: str) -> Workflow:
@@ -1019,11 +1072,12 @@ def parse_workflow(text: str) -> Workflow:
     jobs = wf.jobs
     steps: dict[tuple, Step] = {}
     for path, val in yaml_leaves(text, wf.yaml_problems):
-        if len(path) == 2 and path[0] == "env" and _PROFILE_ENV.match(str(path[1])):
+        if (len(path) == 2 and path[0] == "env"
+                and _profile_env_affects_debug_assertions(str(path[1]), val)):
             wf.profile_env = f"workflow `env: {path[1]}`"
             continue
         if (len(path) >= 4 and path[0] == "jobs" and path[-2] == "env"
-                and _PROFILE_ENV.match(str(path[-1]))):
+                and _profile_env_affects_debug_assertions(str(path[-1]), val)):
             job = jobs.setdefault(str(path[1]), Job(name=str(path[1])))
             job.profile_env = job.profile_env or f"`env: {path[-1]}` in job `{path[1]}`"
         if (len(path) == 5 and path[0] == "jobs" and path[2] == "steps"
@@ -2981,6 +3035,32 @@ def self_test() -> int:
             # Unrelated env vars do not matter.
             self.assertEqual(gaps("cargo test -p a --release", d,
                                   job_extra="    env:\n      RUST_BACKTRACE: short\n"), set())
+            # Provably debug_assertions-preserving profile / linker env vars do not matter.
+            safe_env = (
+                "env:\n"
+                "  CARGO_PROFILE_RELEASE_LTO: 'false'\n"
+                "  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'\n"
+                "  CARGO_PROFILE_DEV_DEBUG: line-tables-only\n"
+                "  CARGO_PROFILE_TEST_DEBUG: line-tables-only\n"
+                "  CARGO_PROFILE_DEV_OPT_LEVEL: '2'\n"
+                "  CARGO_PROFILE_TEST_OPT_LEVEL: '2'\n"
+                "  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang\n"
+                "  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=lld\n"
+            )
+            self.assertEqual(gaps("", d, text=safe_env + wf_run("cargo test -p a --release")),
+                             set())
+            self.assertEqual(gaps("", d, text=safe_env + wf_run("cargo test -p a -- --ignored")),
+                             set())
+            # Inheriting, unknown profile keys, dynamic RUSTFLAGS, or extra flags fail closed.
+            for bad_env in (
+                "    env:\n      CARGO_PROFILE_RELEASE_INHERITS: dev\n",
+                "    env:\n      CARGO_PROFILE_RELEASE_UNKNOWN: '1'\n",
+                "    env:\n      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=lld -C debug-assertions=on\n",
+                "    env:\n      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: ${{ env.FLAGS }}\n",
+                "    env:\n      CARGO_ENCODED_RUSTFLAGS: -Clink-arg=-fuse-ld=lld\n",
+            ):
+                self.assertEqual(gaps("cargo test -p a --release", d, job_extra=bad_env),
+                                 {"d"}, bad_env)
 
         def test_conditional_class_needs_include_ignored(self):
             c = [IgnoredTest("c", "conditional")]

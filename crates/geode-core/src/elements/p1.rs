@@ -116,40 +116,11 @@ pub fn batched_p1_local_matrices<B: Backend>(coords: Tensor<B, 3>) -> P1LocalMat
         &[("nodes_per_tet", NODES_PER_TET), ("spatial", SPATIAL)],
     );
 
-    // Extract per-vertex coordinate tensors of shape [n_elem, 3].
-    let v0 = coords
-        .clone()
-        .slice([0..n_elem, 0..1, 0..3])
-        .squeeze_dim::<2>(1);
-    let v1 = coords
-        .clone()
-        .slice([0..n_elem, 1..2, 0..3])
-        .squeeze_dim::<2>(1);
-    let v2 = coords
-        .clone()
-        .slice([0..n_elem, 2..3, 0..3])
-        .squeeze_dim::<2>(1);
-    let v3 = coords.slice([0..n_elem, 3..4, 0..3]).squeeze_dim::<2>(1);
-
-    // Edge vectors from v0, each [n_elem, 3].
-    let e1 = v1 - v0.clone();
-    let e2 = v2 - v0.clone();
-    let e3 = v3 - v0;
-
-    // Cross products: g_i for i in 1..=3, each [n_elem, 3].
-    let g1 = e2.clone().cross(e3.clone(), 1);
-    let g2 = e3.clone().cross(e1.clone(), 1);
-    let g3 = e1.clone().cross(e2.clone(), 1);
-
-    // det(J) per element = e_1 · g_1, shape [n_elem].
-    let det = e1.mul(g1.clone()).sum_dim(1).squeeze_dim::<1>(1);
+    // Per-vertex cofactor rows `g_i` and `det(J)` — the shared tet geometry
+    // kernel, so the P1 and Nédélec bases use one cofactor / determinant
+    // convention.
+    let (g_mat, det) = super::nedelec::tet_cofactor_rows_and_det(coords, n_elem);
     let signed_volumes = det.clone().div_scalar(6.0);
-
-    // g_0 = -(g_1 + g_2 + g_3), shape [n_elem, 3].
-    let g0 = (g1.clone() + g2.clone() + g3.clone()).neg();
-
-    // Stack into G: [n_elem, 4, 3] with row i = g_i.
-    let g_mat = Tensor::<B, 2>::stack::<3>(vec![g0, g1, g2, g3], 1);
 
     // K_ij = (g_i · g_j) / (6 |det|).
     // (G @ G^T) has shape [n_elem, 4, 4] with entries (g_i · g_j).

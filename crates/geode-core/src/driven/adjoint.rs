@@ -93,23 +93,33 @@
 //! impedance walls — with the same contraction: none of those terms carries
 //! ε, so only the forward operator changes. Paired with
 //! [`crate::driven::extraction::s11_sq_objective`] it gives `∂|S₁₁|²/∂ε`.
-//! [`driven_material_adjoint_gradient_complex`] is its port-less, wall-less
-//! special case.
+//! Both port-less, wall-less entry points — the complex-ε
+//! [`driven_material_adjoint_gradient_complex`] and the lossless real-ε
+//! [`driven_material_adjoint_gradient`] — delegate to it with
+//! `ports = surfaces = &[]`.
 
 use burn::tensor::backend::Backend;
+use burn::tensor::{Int, Tensor};
 use faer::linalg::solvers::Solve;
 use faer::sparse::{SparseColMat, Triplet};
 use faer::{Mat, c64};
 
+use crate::adapt::goal::GoalFunctional;
+use crate::assembly::hcurl_space::HcurlSpace;
 use crate::assembly::nedelec::{
     NedelecScatterMap, assemble_global_nedelec_with_complex_epsilon_sparse,
     assemble_nedelec_current_rhs,
 };
+use crate::assembly::nedelec_p2::{p2_local_mass_tensor, tabulate_p2_tet};
 use crate::assembly::p1::upload_mesh;
+use crate::driven::ports::WavePortSpec;
 use crate::driven::ports::{LumpedPort, assemble_port_flux, assemble_port_surface_mass};
 use crate::driven::solve::{
-    CurrentSource, DrivenBcs, DrivenError, SurfaceImpedanceBc, validate_driven_surfaces,
+    CurrentSource, DrivenBcs, DrivenError, DrivenMaterials, DrivenOperator, DrivenSource,
+    SurfaceImpedanceBc, validate_driven_surfaces, validate_lumped_ports,
 };
+use crate::elements::ElementOrder;
+use crate::elements::nedelec_p2::{TET_NEDELEC2_DOFS, tet_nedelec2_local};
 use crate::mesh::TetMesh;
 
 /// Result of a driven-Nédélec material discrete-adjoint gradient evaluation.
@@ -169,6 +179,10 @@ pub struct DrivenComplexAdjointGradient {
 /// — **one forward solve + one adjoint solve**, reusing a single complex
 /// sparse LU factorization.
 ///
+/// The port-less, wall-less special case of
+/// [`driven_material_adjoint_gradient_ports`] with a zero-loss complex ε,
+/// delegated so the real-eps pipeline cannot drift from the ports one.
+///
 /// # Arguments
 ///
 /// * `mesh` — tetrahedral mesh.
@@ -217,10 +231,8 @@ where
     G: Fn(&[c64]) -> (f64, Vec<c64>),
 {
     let n_tets = mesh.n_tets();
-    let edges = mesh.edges();
-    let n_edges = edges.len();
-
-    // --- Input validation (mirrors driven_solve + the region bookkeeping) ---
+    let n_edges = mesh.edges().len();
+    // Same validation order as before the port-loaded generalization (#739).
     if bcs.pec_interior_mask.len() != n_edges {
         return Err(DrivenError::MaskDimMismatch {
             got: bcs.pec_interior_mask.len(),
@@ -233,238 +245,31 @@ where
             want: n_tets,
         });
     }
-    if source.j_tet.len() != n_tets {
-        return Err(DrivenError::SourceDimMismatch {
-            got: source.j_tet.len(),
-            want: n_tets,
-        });
-    }
-    if region_of_tet.len() != n_tets {
-        return Err(DrivenError::MaterialDimMismatch {
-            got: region_of_tet.len(),
-            want: n_tets,
-        });
-    }
-    if let Some(&bad) = region_of_tet.iter().find(|&&r| r >= n_regions) {
-        return Err(DrivenError::MaterialDimMismatch {
-            got: bad,
-            want: n_regions,
-        });
-    }
-
-    // --- Edge tables and the sparsity scatter map (issue #218 pattern) ------
-    let tet_edges = mesh.tet_edges();
-    let tet_idx: Vec<[u32; 6]> = tet_edges
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].0))
-        .collect();
-    let tet_sign: Vec<[i8; 6]> = tet_edges
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].1))
-        .collect();
-    let scatter = NedelecScatterMap::new(&tet_idx);
-    let pattern = scatter.pattern();
-
-    let (nodes_t, tets_t) = upload_mesh::<B>(mesh, device);
-
-    // --- Assemble K and M(ε) on the Burn backend (real ε_r, lossless). ------
+    // The port-less, impedance-wall-less special case of the port-loaded
+    // adjoint: with no ports and no walls it assembles, factors and
+    // contracts exactly the volume-current pencil `K − ω² M(ε)`. Lifting the
+    // real ε_r to a zero-loss complex ε keeps this entry point from drifting
+    // from the ports implementation.
     let eps_complex: Vec<c64> = eps_r.iter().map(|&e| c64::new(e, 0.0)).collect();
-    let sys = assemble_global_nedelec_with_complex_epsilon_sparse(
-        nodes_t.clone(),
-        tets_t.clone(),
-        &tet_sign,
-        &scatter,
+    let g = driven_material_adjoint_gradient_ports::<B, G>(
+        mesh,
         &eps_complex,
-    );
-    let k_re_host: Vec<f64> = sys.k_vals.into_data().iter::<f64>().collect();
-    let m_re_host: Vec<f64> = sys.m_re_vals.into_data().iter::<f64>().collect();
-    let m_im_host: Vec<f64> = sys.m_im_vals.into_data().iter::<f64>().collect();
-
-    // --- Current-source RHS moments ∫ N · J dV (ε-independent). --------------
-    let j_re: Vec<[f64; 3]> = source
-        .j_tet
-        .iter()
-        .map(|j| [j[0].re, j[1].re, j[2].re])
-        .collect();
-    let j_im: Vec<[f64; 3]> = source
-        .j_tet
-        .iter()
-        .map(|j| [j[0].im, j[1].im, j[2].im])
-        .collect();
-    let rhs_re_t = assemble_nedelec_current_rhs(
-        nodes_t.clone(),
-        tets_t.clone(),
-        &tet_idx,
-        &tet_sign,
-        n_edges,
-        &j_re,
-    );
-    let rhs_im_t =
-        assemble_nedelec_current_rhs(nodes_t, tets_t, &tet_idx, &tet_sign, n_edges, &j_im);
-    let rhs_re: Vec<f64> = rhs_re_t.into_data().iter::<f64>().collect();
-    let rhs_im: Vec<f64> = rhs_im_t.into_data().iter::<f64>().collect();
-
-    // b = iωμ₀ ∫ N · J dV with μ₀ = 1: iω (re + i·im) = ω(−im + i·re).
-    let b_full: Vec<c64> = rhs_re
-        .iter()
-        .zip(rhs_im.iter())
-        .map(|(&re, &im)| c64::new(-omega * im, omega * re))
-        .collect();
-
-    // --- PEC interior reduction: full edge index → interior index. ----------
-    let mut remap = vec![-1_i64; n_edges];
-    let mut n_interior = 0_usize;
-    for (i, &keep) in bcs.pec_interior_mask.iter().enumerate() {
-        if keep {
-            remap[i] = n_interior as i64;
-            n_interior += 1;
-        }
-    }
-    if n_interior == 0 {
-        return Err(DrivenError::EmptyInterior);
-    }
-
-    // --- Interior A(ω) = K − ω² M by linear combination over the pattern. ---
-    // Record the kept-entry (interior row, interior col, pattern slot) so the
-    // per-region mass action M_k x reuses the identical interior filtering.
-    let omega2 = omega * omega;
-    let mut kept: Vec<(usize, usize, usize)> = Vec::with_capacity(pattern.nnz());
-    let mut triplets: Vec<Triplet<usize, usize, c64>> = Vec::with_capacity(pattern.nnz());
-    for (idx, (&r_u32, &c_u32)) in pattern.rows.iter().zip(pattern.cols.iter()).enumerate() {
-        let (rr, cc) = (remap[r_u32 as usize], remap[c_u32 as usize]);
-        if rr < 0 || cc < 0 {
-            continue;
-        }
-        let (rr, cc) = (rr as usize, cc as usize);
-        let a_val =
-            c64::new(k_re_host[idx], 0.0) - c64::new(m_re_host[idx], m_im_host[idx]) * omega2;
-        triplets.push(Triplet::new(rr, cc, a_val));
-        kept.push((rr, cc, idx));
-    }
-    let a_int =
-        SparseColMat::<usize, c64>::try_new_from_triplets(n_interior, n_interior, &triplets)
-            .map_err(|e| DrivenError::SparseAssembly(format!("{e:?}")))?;
-
-    // --- Factor A(ω) ONCE. Serves both the forward and adjoint solves. ------
-    let lu = a_int
-        .as_ref()
-        .sp_lu()
-        .map_err(|e| DrivenError::Factorization(format!("{e:?}")))?;
-    let n_factorizations = 1;
-
-    // Interior-filtered RHS.
-    let b_int: Vec<c64> = bcs
-        .pec_interior_mask
-        .iter()
-        .zip(b_full.iter())
-        .filter_map(|(&keep, &b)| if keep { Some(b) } else { None })
-        .collect();
-
-    // --- Forward solve: A x = b. --------------------------------------------
-    let mut fwd: Mat<c64> = Mat::from_fn(n_interior, 1, |i, _| b_int[i]);
-    lu.solve_in_place(fwd.as_mut());
-    let x_int: Vec<c64> = (0..n_interior).map(|i| fwd[(i, 0)]).collect();
-
-    // Post-solve residual health check ‖A x − b‖ / ‖b‖.
-    let residual_rel = {
-        let mut ax = vec![c64::new(0.0, 0.0); n_interior];
-        for &(rr, cc, idx) in &kept {
-            let a_val =
-                c64::new(k_re_host[idx], 0.0) - c64::new(m_re_host[idx], m_im_host[idx]) * omega2;
-            ax[rr] += a_val * x_int[cc];
-        }
-        let mut res2 = 0.0_f64;
-        let mut b2 = 0.0_f64;
-        for i in 0..n_interior {
-            let r = ax[i] - b_int[i];
-            res2 += r.re * r.re + r.im * r.im;
-            b2 += b_int[i].re * b_int[i].re + b_int[i].im * b_int[i].im;
-        }
-        if b2 > 0.0 {
-            (res2 / b2).sqrt()
-        } else {
-            res2.sqrt()
-        }
-    };
-
-    // Scatter x to full length for the objective (PEC edges = 0).
-    let mut e_edges = vec![c64::new(0.0, 0.0); n_edges];
-    for (full_idx, &ri) in remap.iter().enumerate() {
-        if ri >= 0 {
-            e_edges[full_idx] = x_int[ri as usize];
-        }
-    }
-
-    // --- Objective and its Wirtinger cotangent ∂g/∂x. -----------------------
-    let (objective_value, dg_dx) = objective(&e_edges);
-    if dg_dx.len() != n_edges {
-        return Err(DrivenError::SparseAssembly(format!(
-            "objective cotangent length {} != edge count {n_edges}",
-            dg_dx.len()
-        )));
-    }
-    let g_x_int: Vec<c64> = bcs
-        .pec_interior_mask
-        .iter()
-        .zip(dg_dx.iter())
-        .filter_map(|(&keep, &g)| if keep { Some(g) } else { None })
-        .collect();
-
-    // --- Adjoint solve: Aᵀ λ = ∂g/∂x, REUSING the forward factorization. ----
-    // A is complex-symmetric (Aᵀ = A), so the transpose solve equals the
-    // forward solve here; it is written as the transpose to keep the general
-    // adjoint pattern explicit (and to fail loudly under a symmetry-breaking
-    // mutation). No refactorization.
-    let mut adj: Mat<c64> = Mat::from_fn(n_interior, 1, |i, _| g_x_int[i]);
-    lu.solve_transpose_in_place(adj.as_mut());
-    let lambda_int: Vec<c64> = (0..n_interior).map(|i| adj[(i, 0)]).collect();
-
-    // --- Gradient: dg/dε_k = 2 ω² Re[ λᵀ M_k x ], with M_k the mass assembled
-    // with ε set to the region-k indicator (exact analytic JVP of the
-    // linear-in-ε mass). Each region's M_k x is a triplet spmv over the same
-    // kept interior entries; the contraction λᵀ (M_k x) is the *bilinear*
-    // (un-conjugated) form. ---
-    let mut grad = vec![0.0_f64; n_regions];
-    for (k, grad_k) in grad.iter_mut().enumerate() {
-        let eps_ind: Vec<c64> = region_of_tet
-            .iter()
-            .map(|&r| {
-                if r == k {
-                    c64::new(1.0, 0.0)
-                } else {
-                    c64::new(0.0, 0.0)
-                }
-            })
-            .collect();
-        // Fresh tensor handles: the Burn `assemble_*` kernels consume their
-        // node/connectivity tensors by value, so re-upload per region.
-        let (nk, tk) = upload_mesh::<B>(mesh, device);
-        let sys_k = assemble_global_nedelec_with_complex_epsilon_sparse(
-            nk, tk, &tet_sign, &scatter, &eps_ind,
-        );
-        let mk_re: Vec<f64> = sys_k.m_re_vals.into_data().iter::<f64>().collect();
-        let mk_im: Vec<f64> = sys_k.m_im_vals.into_data().iter::<f64>().collect();
-
-        // (M_k x)_int via triplet spmv over the kept interior entries.
-        let mut mkx = vec![c64::new(0.0, 0.0); n_interior];
-        for &(rr, cc, idx) in &kept {
-            let mk_val = c64::new(mk_re[idx], mk_im[idx]);
-            mkx[rr] += mk_val * x_int[cc];
-        }
-        // λᵀ (M_k x): bilinear (no conjugation).
-        let mut contrib = c64::new(0.0, 0.0);
-        for i in 0..n_interior {
-            contrib += lambda_int[i] * mkx[i];
-        }
-        *grad_k = 2.0 * omega2 * contrib.re;
-    }
-
+        bcs,
+        omega,
+        source,
+        &[],
+        &[],
+        region_of_tet,
+        n_regions,
+        objective,
+        device,
+    )?;
     Ok(DrivenAdjointGradient {
-        objective: objective_value,
-        grad,
-        e_edges,
-        residual_rel,
-        n_factorizations,
+        objective: g.objective,
+        grad: g.grad_eps_prime,
+        e_edges: g.e_edges,
+        residual_rel: g.residual_rel,
+        n_factorizations: g.n_factorizations,
     })
 }
 
@@ -591,7 +396,7 @@ where
 /// ([`crate::assembly::surface::assemble_surface_mass_triplets`]) scaled by
 /// [`SurfaceImpedanceModel::weak_coefficient`](crate::driven::solve::SurfaceImpedanceModel::weak_coefficient).
 /// This is term for term the system
-/// [`DrivenOperator`](crate::driven::solve::DrivenOperator) assembles for
+/// [`DrivenOperator`] assembles for
 /// `DrivenMaterials::Scalar(eps_r)` without a volume `σ` — the pencil
 /// [`s_parameter_operator`](crate::driven::extraction::s_parameter_operator)
 /// and [`driven_solve_with_ports`](crate::driven::solve::driven_solve_with_ports)
@@ -654,8 +459,202 @@ where
     B: Backend,
     G: Fn(&[c64]) -> (f64, Vec<c64>),
 {
+    let omega2 = omega * omega;
+    let fa = p1_forward_adjoint::<B, _, _, _, _>(
+        mesh,
+        bcs,
+        omega,
+        source,
+        ports,
+        surfaces,
+        objective,
+        device,
+        |n_tets| {
+            if eps_r.len() != n_tets {
+                return Err(DrivenError::MaterialDimMismatch {
+                    got: eps_r.len(),
+                    want: n_tets,
+                });
+            }
+            Ok(())
+        },
+        |n_tets| {
+            if region_of_tet.len() != n_tets {
+                return Err(DrivenError::MaterialDimMismatch {
+                    got: region_of_tet.len(),
+                    want: n_tets,
+                });
+            }
+            if let Some(&bad) = region_of_tet.iter().find(|&&r| r >= n_regions) {
+                return Err(DrivenError::MaterialDimMismatch {
+                    got: bad,
+                    want: n_regions,
+                });
+            }
+            Ok(())
+        },
+        // K (real) and M(ε) with the COMPLEX permittivity ε = ε′ − i·ε″.
+        |nodes_t, tets_t, tet_sign, scatter| {
+            let sys = assemble_global_nedelec_with_complex_epsilon_sparse(
+                nodes_t, tets_t, tet_sign, scatter, eps_r,
+            );
+            AssembledPencilHost {
+                k_re: sys.k_vals.into_data().iter::<f64>().collect(),
+                k_im: None,
+                m_re: sys.m_re_vals.into_data().iter::<f64>().collect(),
+                m_im: sys.m_im_vals.into_data().iter::<f64>().collect(),
+            }
+        },
+    )?;
+    let P1ForwardAdjoint {
+        objective: objective_value,
+        e_edges,
+        x_int,
+        lambda_int,
+        n_interior,
+        tet_sign,
+        scatter,
+        kept,
+        residual_rel,
+        n_factorizations,
+        ..
+    } = fa;
+
+    // --- Gradient: from the single complex contraction z_k = λᵀ M_k x, both
+    // ∂g/∂ε′_k = 2 ω² Re[z_k] and ∂g/∂ε″_k = 2 ω² Im[z_k]. M_k is the mass
+    // assembled with ε set to the region-k REAL indicator (the exact analytic
+    // JVP of the ε′ − i·ε″ mass; the ε′/ε″ split lives entirely in the Re/Im
+    // read-out of z_k, not in M_k). The port / wall loads carry no ε. ---
+    let mut grad_eps_prime = vec![0.0_f64; n_regions];
+    let mut grad_eps_dprime = vec![0.0_f64; n_regions];
+    for k in 0..n_regions {
+        let eps_ind: Vec<c64> = region_of_tet
+            .iter()
+            .map(|&r| {
+                if r == k {
+                    c64::new(1.0, 0.0)
+                } else {
+                    c64::new(0.0, 0.0)
+                }
+            })
+            .collect();
+        // Fresh tensor handles: the Burn `assemble_*` kernels consume their
+        // node/connectivity tensors by value, so re-upload per region.
+        let (nk, tk) = upload_mesh::<B>(mesh, device);
+        let sys_k = assemble_global_nedelec_with_complex_epsilon_sparse(
+            nk, tk, &tet_sign, &scatter, &eps_ind,
+        );
+        let mk_re: Vec<f64> = sys_k.m_re_vals.into_data().iter::<f64>().collect();
+        let mk_im: Vec<f64> = sys_k.m_im_vals.into_data().iter::<f64>().collect();
+
+        // (M_k x)_int via triplet spmv over the kept interior entries.
+        let mut mkx = vec![c64::new(0.0, 0.0); n_interior];
+        for &(rr, cc, idx) in &kept {
+            let mk_val = c64::new(mk_re[idx], mk_im[idx]);
+            mkx[rr] += mk_val * x_int[cc];
+        }
+        // z_k = λᵀ (M_k x): bilinear (no conjugation). Re → ∂/∂ε′, Im → ∂/∂ε″.
+        let mut zk = c64::new(0.0, 0.0);
+        for i in 0..n_interior {
+            zk += lambda_int[i] * mkx[i];
+        }
+        grad_eps_prime[k] = 2.0 * omega2 * zk.re;
+        grad_eps_dprime[k] = 2.0 * omega2 * zk.im;
+    }
+
+    Ok(DrivenComplexAdjointGradient {
+        objective: objective_value,
+        grad_eps_prime,
+        grad_eps_dprime,
+        e_edges,
+        residual_rel,
+        n_factorizations,
+    })
+}
+
+/// Host-side, **pattern-indexed** blocks of the assembled Nédélec pencil
+/// `A(ω) = K − ω² M`, as produced by one material path's own global-assembly
+/// call and consumed by [`p1_forward_adjoint`]. All vectors are indexed by the
+/// shared sparsity-pattern slot ([`NedelecScatterMap::pattern`]).
+///
+/// The scalar-ε path's curl-curl block is purely real, so it supplies
+/// `k_im: None` (an exact-zero imaginary part, bit-for-bit the
+/// `c64::new(k_re, 0.0)` it always computed). The matched box-UPML path has a
+/// genuinely complex `K` (`ν = Λ⁻¹` is complex) and supplies `Some(k_im)`.
+pub(crate) struct AssembledPencilHost {
+    pub(crate) k_re: Vec<f64>,
+    pub(crate) k_im: Option<Vec<f64>>,
+    pub(crate) m_re: Vec<f64>,
+    pub(crate) m_im: Vec<f64>,
+}
+
+/// Result of the shared **`p=1`** forward + adjoint solve pipeline
+/// ([`p1_forward_adjoint`]): the forward field, the adjoint field and the
+/// interior bookkeeping both the material contraction
+/// ([`driven_material_adjoint_gradient_ports`]) and the nodal shape
+/// contraction (`driven::shape`) need.
+pub(crate) struct P1ForwardAdjoint {
+    pub(crate) objective: f64,
+    /// Forward field scattered to full edge length (PEC edges = 0).
+    pub(crate) e_edges: Vec<c64>,
+    pub(crate) x_int: Vec<c64>,
+    pub(crate) lambda_int: Vec<c64>,
+    /// Full edge index → interior index (`-1` on PEC edges).
+    pub(crate) remap: Vec<i64>,
+    pub(crate) n_interior: usize,
+    pub(crate) tet_idx: Vec<[u32; 6]>,
+    pub(crate) tet_sign: Vec<[i8; 6]>,
+    pub(crate) scatter: NedelecScatterMap,
+    /// Kept interior pattern entries `(row, col, pattern slot)`.
+    pub(crate) kept: Vec<(usize, usize, usize)>,
+    pub(crate) residual_rel: f64,
+    pub(crate) n_factorizations: usize,
+}
+
+/// The shared `p=1` forward + adjoint solve behind
+/// [`driven_material_adjoint_gradient_ports`] and the port-loaded shape adjoint
+/// (`driven::shape::ports_shape_core`); the `p=1` counterpart of
+/// [`p2_forward_adjoint`].
+///
+/// It validates the inputs, assembles the port- and wall-loaded
+/// complex-symmetric pencil, factors `A(ω)` **once**, runs the forward solve
+/// plus a residual health check, evaluates the objective and transpose-solves
+/// the adjoint off the same LU. Per-path differences are injected so each path
+/// keeps its own floating-point operation order and error precedence:
+///
+/// * `validate_materials(n_tets)` — after the PEC-mask check, before the
+///   source check.
+/// * `validate_after_source(n_tets)` — right after the source check, before
+///   port validation.
+/// * `assemble_pencil(nodes, tets, tet_sign, scatter)` — the path's own global
+///   Nédélec assembly call.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub(crate) fn p1_forward_adjoint<B, G, V, S, A>(
+    mesh: &TetMesh,
+    bcs: &DrivenBcs<'_>,
+    omega: f64,
+    source: &CurrentSource,
+    ports: &[LumpedPort<'_>],
+    surfaces: &[SurfaceImpedanceBc<'_>],
+    objective: G,
+    device: &B::Device,
+    validate_materials: V,
+    validate_after_source: S,
+    assemble_pencil: A,
+) -> Result<P1ForwardAdjoint, DrivenError>
+where
+    B: Backend,
+    G: Fn(&[c64]) -> (f64, Vec<c64>),
+    V: FnOnce(usize) -> Result<(), DrivenError>,
+    S: FnOnce(usize) -> Result<(), DrivenError>,
+    A: FnOnce(
+        Tensor<B, 2>,
+        Tensor<B, 2, Int>,
+        &[[i8; 6]],
+        &NedelecScatterMap,
+    ) -> AssembledPencilHost,
+{
     let n_tets = mesh.n_tets();
-    let n_nodes = mesh.n_nodes();
     let edges = mesh.edges();
     let n_edges = edges.len();
 
@@ -666,64 +665,18 @@ where
             want: n_edges,
         });
     }
-    if eps_r.len() != n_tets {
-        return Err(DrivenError::MaterialDimMismatch {
-            got: eps_r.len(),
-            want: n_tets,
-        });
-    }
+    validate_materials(n_tets)?;
     if source.j_tet.len() != n_tets {
         return Err(DrivenError::SourceDimMismatch {
             got: source.j_tet.len(),
             want: n_tets,
         });
     }
-    if region_of_tet.len() != n_tets {
-        return Err(DrivenError::MaterialDimMismatch {
-            got: region_of_tet.len(),
-            want: n_tets,
-        });
-    }
-    if let Some(&bad) = region_of_tet.iter().find(|&&r| r >= n_regions) {
-        return Err(DrivenError::MaterialDimMismatch {
-            got: bad,
-            want: n_regions,
-        });
-    }
+    validate_after_source(n_tets)?;
     // Port validation mirrors the forward `DrivenOperator::assemble_impl`, so
     // the adjoint's forward is the same system `driven_solve_with_ports` /
-    // `s_parameter_operator` build (an error instead of a panic on a bad
-    // port).
-    for (index, port) in ports.iter().enumerate() {
-        let invalid = |reason: &str| DrivenError::InvalidPort {
-            index,
-            reason: reason.to_string(),
-        };
-        if port.faces.is_empty() {
-            return Err(invalid("port has no faces"));
-        }
-        if !(port.resistance.is_finite() && port.resistance > 0.0) {
-            return Err(invalid("resistance must be finite and positive"));
-        }
-        if !(port.width.is_finite() && port.width > 0.0) {
-            return Err(invalid("width must be finite and positive"));
-        }
-        if !(port.length.is_finite() && port.length > 0.0) {
-            return Err(invalid("length must be finite and positive"));
-        }
-        let e_norm = (port.e_hat[0].powi(2) + port.e_hat[1].powi(2) + port.e_hat[2].powi(2)).sqrt();
-        if (e_norm - 1.0).abs() >= 1e-8 || e_norm.is_nan() {
-            return Err(invalid("e_hat must be a unit vector"));
-        }
-        let n_nodes_u32 = n_nodes as u32;
-        if port
-            .faces
-            .iter()
-            .any(|f| f.iter().any(|&node| node >= n_nodes_u32))
-        {
-            return Err(invalid("face node index out of range"));
-        }
-    }
+    // `s_parameter_operator` build (an error instead of a panic on a bad port).
+    validate_lumped_ports(mesh, ports)?;
     // Every wall / port triangle must be a tet face (issue #725) — the
     // Whitney surface kernels below `expect` it.
     validate_driven_surfaces(
@@ -740,33 +693,21 @@ where
         .collect::<Result<_, _>>()?;
 
     // --- Edge tables and the sparsity scatter map (issue #218 pattern) ------
-    let tet_edges = mesh.tet_edges();
-    let tet_idx: Vec<[u32; 6]> = tet_edges
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].0))
-        .collect();
-    let tet_sign: Vec<[i8; 6]> = tet_edges
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].1))
-        .collect();
+    let (tet_idx, tet_sign) = mesh.tet_edge_tables();
     let scatter = NedelecScatterMap::new(&tet_idx);
     let pattern = scatter.pattern();
 
     let (nodes_t, tets_t) = upload_mesh::<B>(mesh, device);
 
-    // --- Assemble K and M(ε) with the COMPLEX permittivity ε = ε′ − i·ε″. ----
-    let sys = assemble_global_nedelec_with_complex_epsilon_sparse(
-        nodes_t.clone(),
-        tets_t.clone(),
-        &tet_sign,
-        &scatter,
-        eps_r,
-    );
-    let k_re_host: Vec<f64> = sys.k_vals.into_data().iter::<f64>().collect();
-    let m_re_host: Vec<f64> = sys.m_re_vals.into_data().iter::<f64>().collect();
-    let m_im_host: Vec<f64> = sys.m_im_vals.into_data().iter::<f64>().collect();
+    // --- Assemble K and M on the Burn backend (per-path material kernel). ---
+    let AssembledPencilHost {
+        k_re: k_re_host,
+        k_im: k_im_host,
+        m_re: m_re_host,
+        m_im: m_im_host,
+    } = assemble_pencil(nodes_t.clone(), tets_t.clone(), &tet_sign, &scatter);
 
-    // --- Current-source RHS moments ∫ N · J dV (ε-independent). --------------
+    // --- Current-source RHS moments ∫ N · J dV (material-independent). ------
     let j_re: Vec<[f64; 3]> = source
         .j_tet
         .iter()
@@ -797,9 +738,9 @@ where
         .map(|(&re, &im)| c64::new(-omega * im, omega * re))
         .collect();
 
-    // --- Port boundary drive (ε-independent; issue #739). --------------------
+    // --- Port boundary drive (geometry/material-independent; issue #739). ----
     // b_i += (2jω/Z_s)(V_inc/l) ∮ N_i·ê dS, identical to the forward
-    // `DrivenOperator` excitation (and the port-loaded shape adjoint).
+    // `DrivenOperator` excitation.
     for port in ports {
         if port.v_inc == c64::new(0.0, 0.0) {
             continue;
@@ -828,6 +769,10 @@ where
 
     // --- Interior A(ω) = K − ω² M by linear combination over the pattern. ---
     let omega2 = omega * omega;
+    let a_of_idx = |idx: usize| -> c64 {
+        let k_im = k_im_host.as_deref().map_or(0.0, |v| v[idx]);
+        c64::new(k_re_host[idx], k_im) - c64::new(m_re_host[idx], m_im_host[idx]) * omega2
+    };
     let mut kept: Vec<(usize, usize, usize)> = Vec::with_capacity(pattern.nnz());
     let mut triplets: Vec<Triplet<usize, usize, c64>> = Vec::with_capacity(pattern.nnz());
     for (idx, (&r_u32, &c_u32)) in pattern.rows.iter().zip(pattern.cols.iter()).enumerate() {
@@ -836,9 +781,7 @@ where
             continue;
         }
         let (rr, cc) = (rr as usize, cc as usize);
-        let a_val =
-            c64::new(k_re_host[idx], 0.0) - c64::new(m_re_host[idx], m_im_host[idx]) * omega2;
-        triplets.push(Triplet::new(rr, cc, a_val));
+        triplets.push(Triplet::new(rr, cc, a_of_idx(idx)));
         kept.push((rr, cc, idx));
     }
 
@@ -847,7 +790,8 @@ where
     // scalar times a real-symmetric surface mass, so A(ω)ᵀ = A(ω) and the
     // transpose (adjoint) solve still reuses the forward LU. Interior-remapped
     // and kept as their own list so the residual health check re-forms the
-    // SAME loaded A. They carry no ε, so they do NOT enter the contraction.
+    // SAME loaded A. They carry no material / geometry dependence the callers
+    // contract over.
     let mut load_kept: Vec<(usize, usize, c64)> = Vec::new();
     let surface_loads = ports
         .iter()
@@ -907,9 +851,7 @@ where
     let residual_rel = {
         let mut ax = vec![c64::new(0.0, 0.0); n_interior];
         for &(rr, cc, idx) in &kept {
-            let a_val =
-                c64::new(k_re_host[idx], 0.0) - c64::new(m_re_host[idx], m_im_host[idx]) * omega2;
-            ax[rr] += a_val * x_int[cc];
+            ax[rr] += a_of_idx(idx) * x_int[cc];
         }
         for &(rr, cc, a_val) in &load_kept {
             ax[rr] += a_val * x_int[cc];
@@ -952,57 +894,23 @@ where
         .collect();
 
     // --- Adjoint solve: Aᵀ λ = ∂g/∂x, REUSING the forward factorization. ----
+    // A is complex-symmetric (Aᵀ = A); written as the transpose to keep the
+    // general adjoint pattern explicit. No refactorization.
     let mut adj: Mat<c64> = Mat::from_fn(n_interior, 1, |i, _| g_x_int[i]);
     lu.solve_transpose_in_place(adj.as_mut());
     let lambda_int: Vec<c64> = (0..n_interior).map(|i| adj[(i, 0)]).collect();
 
-    // --- Gradient: from the single complex contraction z_k = λᵀ M_k x, both
-    // ∂g/∂ε′_k = 2 ω² Re[z_k] and ∂g/∂ε″_k = 2 ω² Im[z_k]. M_k is the mass
-    // assembled with ε set to the region-k REAL indicator (the exact analytic
-    // JVP of the ε′ − i·ε″ mass; the ε′/ε″ split lives entirely in the Re/Im
-    // read-out of z_k, not in M_k). The port / wall loads carry no ε. ---
-    let mut grad_eps_prime = vec![0.0_f64; n_regions];
-    let mut grad_eps_dprime = vec![0.0_f64; n_regions];
-    for k in 0..n_regions {
-        let eps_ind: Vec<c64> = region_of_tet
-            .iter()
-            .map(|&r| {
-                if r == k {
-                    c64::new(1.0, 0.0)
-                } else {
-                    c64::new(0.0, 0.0)
-                }
-            })
-            .collect();
-        // Fresh tensor handles: the Burn `assemble_*` kernels consume their
-        // node/connectivity tensors by value, so re-upload per region.
-        let (nk, tk) = upload_mesh::<B>(mesh, device);
-        let sys_k = assemble_global_nedelec_with_complex_epsilon_sparse(
-            nk, tk, &tet_sign, &scatter, &eps_ind,
-        );
-        let mk_re: Vec<f64> = sys_k.m_re_vals.into_data().iter::<f64>().collect();
-        let mk_im: Vec<f64> = sys_k.m_im_vals.into_data().iter::<f64>().collect();
-
-        // (M_k x)_int via triplet spmv over the kept interior entries.
-        let mut mkx = vec![c64::new(0.0, 0.0); n_interior];
-        for &(rr, cc, idx) in &kept {
-            let mk_val = c64::new(mk_re[idx], mk_im[idx]);
-            mkx[rr] += mk_val * x_int[cc];
-        }
-        // z_k = λᵀ (M_k x): bilinear (no conjugation). Re → ∂/∂ε′, Im → ∂/∂ε″.
-        let mut zk = c64::new(0.0, 0.0);
-        for i in 0..n_interior {
-            zk += lambda_int[i] * mkx[i];
-        }
-        grad_eps_prime[k] = 2.0 * omega2 * zk.re;
-        grad_eps_dprime[k] = 2.0 * omega2 * zk.im;
-    }
-
-    Ok(DrivenComplexAdjointGradient {
+    Ok(P1ForwardAdjoint {
         objective: objective_value,
-        grad_eps_prime,
-        grad_eps_dprime,
         e_edges,
+        x_int,
+        lambda_int,
+        remap,
+        n_interior,
+        tet_idx,
+        tet_sign,
+        scatter,
+        kept,
         residual_rel,
         n_factorizations,
     })
@@ -1044,9 +952,12 @@ pub struct P2DrivenAdjointGradient {
 ///   dg/dε_k = −2 Re[ λᵀ (∂A/∂ε_k) x ] = 2 ω² Re[ λᵀ M_k x ],   Aᵀ λ = ∂g/∂x,
 /// ```
 ///
-/// with `M_k` the `p=2` mass restricted to region `k`
-/// ([`crate::assembly::nedelec_p2::p2_region_mass_action`]). `A` is
-/// complex-symmetric, so the adjoint reuses the forward factorization.
+/// with `M_k` the `p=2` mass restricted to region `k`. The scalars
+/// `λᵀ M_k x` are accumulated for every region in a single element-local
+/// sweep (no `M_k` is ever assembled, and no `M_k x` vector is formed): each
+/// tet contributes its local mass form to the region named by
+/// `region_of_tet[t]`. `A` is complex-symmetric, so the adjoint reuses the
+/// forward factorization.
 ///
 /// # Arguments
 ///
@@ -1078,10 +989,6 @@ pub fn driven_material_adjoint_gradient_p2<G>(
 where
     G: Fn(&[c64]) -> (f64, Vec<c64>),
 {
-    use crate::assembly::nedelec_p2::{P2DofMap, p2_interior_km, p2_region_mass_action};
-    use faer::Mat;
-    use faer::linalg::solvers::Solve;
-
     let n_tets = mesh.n_tets();
     if eps_r.len() != n_tets {
         return Err(DrivenError::MaterialDimMismatch {
@@ -1089,6 +996,361 @@ where
             want: n_tets,
         });
     }
+    let space = HcurlSpace::build(mesh, ElementOrder::P2);
+    if rhs_full.len() != space.n_dofs() {
+        return Err(DrivenError::SourceDimMismatch {
+            got: rhs_full.len(),
+            want: space.n_dofs(),
+        });
+    }
+    let eps_c: Vec<c64> = eps_r.iter().map(|&e| c64::new(e, 0.0)).collect();
+    let zero_src = CurrentSource {
+        j_tet: vec![[c64::new(0.0, 0.0); 3]; n_tets],
+    };
+    let bcs = DrivenBcs {
+        pec_interior_mask: interior_dof_mask,
+    };
+    let problem = DrivenGradientProblem {
+        space: &space,
+        mesh,
+        materials: DrivenMaterials::Scalar(&eps_c),
+        bcs: &bcs,
+        source: &zero_src,
+        ports: &[],
+        surfaces: &[],
+        wave_ports: &[],
+        omega,
+        excited: None,
+    };
+    // Thin wrapper (issue #1264): the raw-RHS, real-ε case of the
+    // order-generic p=2 core; `rhs_full` replaces the operator's own `b`.
+    let op = problem.assemble_p2_operator()?;
+    let b_int: Vec<c64> = (0..space.n_dofs())
+        .filter(|&g| interior_dof_mask[g])
+        .map(|g| rhs_full[g])
+        .collect();
+    let g = material_gradient_p2_core(
+        &problem,
+        &op,
+        Some(&b_int),
+        region_of_tet,
+        n_regions,
+        objective,
+    )?;
+    Ok(P2DrivenAdjointGradient {
+        objective: g.objective,
+        grad: g.grad_eps_prime,
+        x: g.e_edges,
+        residual_rel: g.residual_rel,
+        n_factorizations: g.n_factorizations,
+    })
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// ORDER-GENERIC sensitivities on a `DrivenOperator` (issue #1264, Epic #836
+// Phase 4).
+// ─────────────────────────────────────────────────────────────────────────
+
+/// The `feature` string of the [`DrivenError::UnsupportedAtOrder`] returned
+/// for any wave / hybrid-port gradient request. The fence predates the p=2
+/// driven hybrid path (issue #1908) and is independent of it: what is not
+/// implemented are the **gradient terms** of a wave port — the modal Robin
+/// term `Σ jβ f̂f̂ᵀ` in the forward / adjoint solves and, for a hybrid port,
+/// the face-mode derivatives `∂β/∂p`, `∂f̂/∂p` of Epic #841 Phase 3b — on
+/// the order-generic operator, at either order.
+pub const WAVE_PORT_GRADIENT_FEATURE: &str =
+    "wave/hybrid-port gradient terms (not implemented on the order-generic operator)";
+
+/// Everything an **order-generic** driven gradient needs: the H(curl) space
+/// and the same mesh / materials / boundary conditions / source / lumped
+/// ports / impedance surfaces the forward
+/// [`DrivenOperator`] is built from
+/// (it is assembled from them, so the gradient's forward solve **is** the
+/// operator's solve), plus the drive frequency and, optionally, the
+/// excited port (the `S_{·p}` convention of
+/// [`FactoredDrivenOperator::solve_excited`](crate::driven::solve::FactoredDrivenOperator::solve_excited)).
+///
+/// Consumed by [`driven_material_adjoint_gradient_on_space`] and
+/// [`crate::driven::shape::driven_shape_gradient_on_space`].
+#[derive(Clone, Copy)]
+pub struct DrivenGradientProblem<'a> {
+    /// The H(curl) space (`P1` or `P2`) the operator lives on.
+    pub space: &'a HcurlSpace,
+    /// The tet mesh the space was built on.
+    pub mesh: &'a TetMesh,
+    /// Volume materials (scalar complex ε, diagonal tensor, or matched
+    /// UPML).
+    pub materials: DrivenMaterials<'a>,
+    /// PEC interior mask over `space.n_dofs()`.
+    pub bcs: &'a DrivenBcs<'a>,
+    /// Per-tet-constant volumetric current source.
+    pub source: &'a CurrentSource,
+    /// Lumped ports.
+    pub ports: &'a [LumpedPort<'a>],
+    /// Impedance-surface walls (Leontovich / London / Silver-Müller).
+    pub surfaces: &'a [SurfaceImpedanceBc<'a>],
+    /// Wave / hybrid ports. **Must be empty**: their gradient terms are not
+    /// part of the order-generic drivers (the docs of
+    /// [`WAVE_PORT_GRADIENT_FEATURE`]; the driven hybrid path itself runs at
+    /// both orders); a non-empty slice returns
+    /// [`DrivenError::UnsupportedAtOrder`] naming that feature — never a
+    /// silent fall-back to another order.
+    pub wave_ports: &'a [WavePortSpec],
+    /// Drive frequency `ω = k₀`.
+    pub omega: f64,
+    /// `Some(p)` restricts the port drive to port `p` (matched-source /
+    /// S-parameter convention); `None` drives every port with `v_inc ≠ 0`.
+    /// Honored at p=2; a `Some` at p=1 is rejected (the p=1 drivers have no
+    /// such selector).
+    pub excited: Option<usize>,
+}
+
+impl DrivenGradientProblem<'_> {
+    /// The wave / hybrid-port fence.
+    pub(crate) fn check_supported(&self) -> Result<(), DrivenError> {
+        if self.wave_ports.is_empty() {
+            Ok(())
+        } else {
+            Err(DrivenError::UnsupportedAtOrder {
+                order: self.space.order(),
+                feature: WAVE_PORT_GRADIENT_FEATURE,
+            })
+        }
+    }
+
+    /// Assemble the p=2 forward operator the gradient differentiates.
+    pub(crate) fn assemble_p2_operator(&self) -> Result<DrivenOperator, DrivenError> {
+        DrivenOperator::assemble_p2_host(
+            self.space,
+            self.mesh,
+            self.materials,
+            self.bcs,
+            self.ports,
+            self.surfaces,
+            DrivenSource::Constant(self.source),
+        )
+    }
+}
+
+/// `∂g/∂ε′_k`, `∂g/∂ε″_k` for every design region `k` of the driven solve
+/// described by `problem`, at **either element order** — the order-generic
+/// successor of the cube-only
+/// [`driven_material_adjoint_gradient_p2`] (issue #1264, Epic #836 Phase 4).
+///
+/// - **p=1:** delegates to [`driven_material_adjoint_gradient_ports`]
+///   bit-for-bit (scalar complex ε only; tensor / matched-UPML materials,
+///   `excited = Some(_)` and the like are
+///   [`DrivenError::UnsupportedAtOrder`]).
+/// - **p=2:** assembles the p=2 [`DrivenOperator`] from `problem` (lumped
+///   ports, every impedance-surface model, scalar / diagonal-tensor /
+///   matched-UPML ε), factors `A(ω)` **once** and reuses that factorization
+///   for the adjoint solve (`A(ω)ᵀ = A(ω)`; `n_factorizations == 1`). The
+///   contraction is the same as at p=1,
+///   `∂g/∂ε′_k = 2ω² Re[z_k]`, `∂g/∂ε″_k = 2ω² Im[z_k]`,
+///   `z_k = λᵀ M_k x`, with `M_k` the p=2 mass of the region-`k` tets. For a
+///   tensor material the design variable is the complex scale `s_k` of the
+///   per-tet tensor (`ε_t = s_k·T_t`, evaluated at `s_k = 1`), so `M_k` is
+///   the mass of `T_t` — this is the matched-UPML case (the PML profile is
+///   held fixed, the design region carries the scale). Every port and wall
+///   term is ε-independent, so it only loads `x` and `λ`.
+///
+/// # Errors
+///
+/// [`DrivenError::UnsupportedAtOrder`] for `problem.wave_ports` ≠ ∅ (names
+/// [`WAVE_PORT_GRADIENT_FEATURE`]), plus the assembly / factorization errors
+/// of the forward operator and [`DrivenError::MaterialDimMismatch`] for bad
+/// region labels.
+pub fn driven_material_adjoint_gradient_on_space<B, G>(
+    problem: &DrivenGradientProblem<'_>,
+    region_of_tet: &[usize],
+    n_regions: usize,
+    objective: G,
+    device: &B::Device,
+) -> Result<DrivenComplexAdjointGradient, DrivenError>
+where
+    B: Backend,
+    G: Fn(&[c64]) -> (f64, Vec<c64>),
+{
+    problem.check_supported()?;
+    if problem.space.order() == ElementOrder::P1 {
+        let DrivenMaterials::Scalar(eps) = problem.materials else {
+            return Err(DrivenError::UnsupportedAtOrder {
+                order: ElementOrder::P1,
+                feature: "the material gradient of tensor / matched-UPML materials",
+            });
+        };
+        if problem.excited.is_some() {
+            return Err(DrivenError::UnsupportedAtOrder {
+                order: ElementOrder::P1,
+                feature: "the excited-port selector of the material gradient",
+            });
+        }
+        return driven_material_adjoint_gradient_ports::<B, G>(
+            problem.mesh,
+            eps,
+            problem.bcs,
+            problem.omega,
+            problem.source,
+            problem.ports,
+            problem.surfaces,
+            region_of_tet,
+            n_regions,
+            objective,
+            device,
+        );
+    }
+    let op = problem.assemble_p2_operator()?;
+    material_gradient_p2_core(problem, &op, None, region_of_tet, n_regions, objective)
+}
+
+/// Adapt a shared [`GoalFunctional`] to the real objective `G` the adjoint
+/// gradients take (`Fn(&[c64]) -> (g, ∂g/∂x)`), so one goal serves the design
+/// gradient and the goal-error estimate ([`crate::adapt::dwr`], Epic #835
+/// Phase 4).
+///
+/// The adjoint objective is the real quantity `g = Re J(x)`. For a
+/// holomorphic `J` the un-conjugated Wirtinger cotangent of `g` is
+/// `∂g/∂x_i = ½ ∂J/∂x_i`, so the returned cotangent is `½ · goal.rhs(x)`:
+/// the DWR dual solves `A z = goal.rhs(x)` and the gradient's adjoint solves
+/// with half of that right-hand side. A goal that is not holomorphic must
+/// document its own convention in [`GoalFunctional::rhs`] (see
+/// [`crate::adapt::goal`]).
+pub fn goal_objective<'a, J: GoalFunctional + ?Sized>(
+    goal: &'a J,
+) -> impl Fn(&[c64]) -> (f64, Vec<c64>) + 'a {
+    move |x: &[c64]| {
+        let half = 0.5;
+        (
+            goal.value(x).re,
+            goal.rhs(x).into_iter().map(|g| g * half).collect(),
+        )
+    }
+}
+
+/// The p=2 per-tet **unit mass** `∂M/∂s` of tet `t` (sorted-vertex layout):
+/// the `ε = 1` mass for scalar materials, the mass of the tet's own tensor
+/// for diagonal-tensor / matched-UPML materials.
+fn p2_unit_mass(
+    materials: DrivenMaterials<'_>,
+    t: usize,
+    coords: &[[f64; 3]; 4],
+) -> [[c64; TET_NEDELEC2_DOFS]; TET_NEDELEC2_DOFS] {
+    match materials {
+        DrivenMaterials::Scalar(_) => {
+            let (_, m, _) = tet_nedelec2_local(coords);
+            std::array::from_fn(|i| std::array::from_fn(|j| c64::new(m[i][j], 0.0)))
+        }
+        DrivenMaterials::DiagTensor(eps) => {
+            let z = c64::new(0.0, 0.0);
+            let d = eps[t];
+            let w = [[d[0], z, z], [z, d[1], z], [z, z, d[2]]];
+            p2_local_mass_tensor(&tabulate_p2_tet(coords), &w)
+        }
+        DrivenMaterials::MatchedUpml { epsilon_tensor, .. } => {
+            p2_local_mass_tensor(&tabulate_p2_tet(coords), &epsilon_tensor[t])
+        }
+    }
+}
+
+/// Forward field, adjoint field and health numbers of one p=2 forward +
+/// adjoint solve pair on a single factorization.
+pub(crate) struct P2ForwardAdjoint {
+    pub(crate) objective: f64,
+    /// Full-length forward DOF field (zero on PEC DOFs).
+    pub(crate) x_full: Vec<c64>,
+    /// Full-length adjoint field `λ`, `Aᵀ λ = ∂g/∂x` (zero on PEC DOFs).
+    pub(crate) lam_full: Vec<c64>,
+    pub(crate) residual_rel: f64,
+}
+
+/// Factor `A(ω)` of `op` **once**, solve `A x = b`, evaluate `objective` and
+/// solve the adjoint `Aᵀ λ = ∂g/∂x` on the same factorization (`A(ω)` is
+/// complex-symmetric, `Aᵀ = A`). `b_override` replaces the operator's own
+/// RHS `b(ω)` (the legacy raw-RHS entry point).
+pub(crate) fn p2_forward_adjoint<G>(
+    problem: &DrivenGradientProblem<'_>,
+    op: &DrivenOperator,
+    b_override: Option<&[c64]>,
+    objective: G,
+) -> Result<P2ForwardAdjoint, DrivenError>
+where
+    G: Fn(&[c64]) -> (f64, Vec<c64>),
+{
+    let omega = problem.omega;
+    let zero = c64::new(0.0, 0.0);
+    let n_int = op.n_interior();
+    let n_dofs = op.n_dofs();
+    let fac = op.factor_at(omega)?;
+    let b_int: Vec<c64> = match b_override {
+        Some(b) => {
+            if b.len() != n_int {
+                return Err(DrivenError::SourceDimMismatch {
+                    got: b.len(),
+                    want: n_int,
+                });
+            }
+            b.to_vec()
+        }
+        None => op.assemble_b_at(omega, problem.excited),
+    };
+    let mut x_int = vec![zero; n_int];
+    fac.back_solve(&b_int, &mut x_int)?;
+
+    // Residual health check ‖A x − b‖ / ‖b‖.
+    let mut ax = vec![zero; n_int];
+    fac.spmv_a(&x_int, &mut ax);
+    let (mut res2, mut b2) = (0.0_f64, 0.0_f64);
+    for i in 0..n_int {
+        res2 += (ax[i] - b_int[i]).norm_sqr();
+        b2 += b_int[i].norm_sqr();
+    }
+    let residual_rel = if b2 > 0.0 {
+        (res2 / b2).sqrt()
+    } else {
+        res2.sqrt()
+    };
+
+    let inv = op.interior_to_full();
+    let mut x_full = vec![zero; n_dofs];
+    for (i, &f) in inv.iter().enumerate() {
+        x_full[f] = x_int[i];
+    }
+    let (objective_value, dg_dx) = objective(&x_full);
+    if dg_dx.len() != n_dofs {
+        return Err(DrivenError::SparseAssembly(format!(
+            "objective cotangent length {} != DOF count {n_dofs}",
+            dg_dx.len()
+        )));
+    }
+    let g_int: Vec<c64> = inv.iter().map(|&f| dg_dx[f]).collect();
+    let mut lam_int = vec![zero; n_int];
+    fac.back_solve(&g_int, &mut lam_int)?;
+    let mut lam_full = vec![zero; n_dofs];
+    for (i, &f) in inv.iter().enumerate() {
+        lam_full[f] = lam_int[i];
+    }
+    Ok(P2ForwardAdjoint {
+        objective: objective_value,
+        x_full,
+        lam_full,
+        residual_rel,
+    })
+}
+
+/// The p=2 material-gradient core on an assembled operator (see
+/// [`p2_forward_adjoint`] for `b_override`).
+pub(crate) fn material_gradient_p2_core<G>(
+    problem: &DrivenGradientProblem<'_>,
+    op: &DrivenOperator,
+    b_override: Option<&[c64]>,
+    region_of_tet: &[usize],
+    n_regions: usize,
+    objective: G,
+) -> Result<DrivenComplexAdjointGradient, DrivenError>
+where
+    G: Fn(&[c64]) -> (f64, Vec<c64>),
+{
+    let n_tets = problem.mesh.n_tets();
     if region_of_tet.len() != n_tets {
         return Err(DrivenError::MaterialDimMismatch {
             got: region_of_tet.len(),
@@ -1101,118 +1363,39 @@ where
             want: n_regions,
         });
     }
-    let dofs = P2DofMap::build(mesh);
-    if interior_dof_mask.len() != dofs.n_dofs {
-        return Err(DrivenError::MaskDimMismatch {
-            got: interior_dof_mask.len(),
-            want: dofs.n_dofs,
-        });
-    }
-    if rhs_full.len() != dofs.n_dofs {
-        return Err(DrivenError::SourceDimMismatch {
-            got: rhs_full.len(),
-            want: dofs.n_dofs,
-        });
-    }
-
-    let (remap, n_interior, kept) = p2_interior_km(mesh, &dofs, eps_r, interior_dof_mask);
-    if n_interior == 0 {
-        return Err(DrivenError::EmptyInterior);
-    }
-
-    // Interior A(ω) = K − ω² M(ε) (duplicates summed).
-    let omega2 = omega * omega;
-    let triplets: Vec<Triplet<usize, usize, c64>> = kept
-        .iter()
-        .map(|&(r, c, k, m)| Triplet::new(r, c, c64::new(k - omega2 * m, 0.0)))
-        .collect();
-    let a_int =
-        SparseColMat::<usize, c64>::try_new_from_triplets(n_interior, n_interior, &triplets)
-            .map_err(|e| DrivenError::SparseAssembly(format!("{e:?}")))?;
-    let lu = a_int
-        .as_ref()
-        .sp_lu()
-        .map_err(|e| DrivenError::Factorization(format!("{e:?}")))?;
+    let omega = problem.omega;
+    let zero = c64::new(0.0, 0.0);
+    // One factorization serves the forward and the adjoint solve.
     let n_factorizations = 1;
+    let fa = p2_forward_adjoint(problem, op, b_override, objective)?;
 
-    // Interior RHS.
-    let mut b_int = vec![c64::new(0.0, 0.0); n_interior];
-    for (g, &ri) in remap.iter().enumerate() {
-        if ri >= 0 {
-            b_int[ri as usize] = rhs_full[g];
+    // z_k = λᵀ M_k x, one local sweep (unit-sign gather; PEC DOFs are zero).
+    let mut z = vec![zero; n_regions];
+    for t in 0..n_tets {
+        let dofs = problem.space.tet_dofs(t);
+        let lam_loc: [c64; TET_NEDELEC2_DOFS] =
+            std::array::from_fn(|i| fa.lam_full[dofs[i] as usize]);
+        if lam_loc.iter().all(|v| v.re == 0.0 && v.im == 0.0) {
+            continue;
         }
+        let x_loc: [c64; TET_NEDELEC2_DOFS] = std::array::from_fn(|i| fa.x_full[dofs[i] as usize]);
+        let coords = problem.space.tet_local_coords(problem.mesh, t);
+        let m = p2_unit_mass(problem.materials, t, &coords);
+        let mut acc = zero;
+        for i in 0..TET_NEDELEC2_DOFS {
+            for j in 0..TET_NEDELEC2_DOFS {
+                acc += lam_loc[i] * m[i][j] * x_loc[j];
+            }
+        }
+        z[region_of_tet[t]] += acc;
     }
-
-    // Forward solve.
-    let mut fwd: Mat<c64> = Mat::from_fn(n_interior, 1, |i, _| b_int[i]);
-    lu.solve_in_place(fwd.as_mut());
-    let x_int: Vec<c64> = (0..n_interior).map(|i| fwd[(i, 0)]).collect();
-
-    // Residual health check.
-    let residual_rel = {
-        let mut ax = vec![c64::new(0.0, 0.0); n_interior];
-        for &(r, c, k, m) in &kept {
-            ax[r] += c64::new(k - omega2 * m, 0.0) * x_int[c];
-        }
-        let mut res2 = 0.0_f64;
-        let mut b2 = 0.0_f64;
-        for i in 0..n_interior {
-            let d = ax[i] - b_int[i];
-            res2 += d.re * d.re + d.im * d.im;
-            b2 += b_int[i].re * b_int[i].re + b_int[i].im * b_int[i].im;
-        }
-        if b2 > 0.0 {
-            (res2 / b2).sqrt()
-        } else {
-            res2.sqrt()
-        }
-    };
-
-    // Scatter x to full length.
-    let mut x = vec![c64::new(0.0, 0.0); dofs.n_dofs];
-    for (g, &ri) in remap.iter().enumerate() {
-        if ri >= 0 {
-            x[g] = x_int[ri as usize];
-        }
-    }
-
-    // Objective and its Wirtinger cotangent.
-    let (objective_value, dg_dx) = objective(&x);
-    if dg_dx.len() != dofs.n_dofs {
-        return Err(DrivenError::SparseAssembly(format!(
-            "objective cotangent length {} != DOF count {}",
-            dg_dx.len(),
-            dofs.n_dofs
-        )));
-    }
-    let mut g_x_int = vec![c64::new(0.0, 0.0); n_interior];
-    for (g, &ri) in remap.iter().enumerate() {
-        if ri >= 0 {
-            g_x_int[ri as usize] = dg_dx[g];
-        }
-    }
-
-    // Adjoint solve Aᵀ λ = ∂g/∂x (A complex-symmetric → same factorization).
-    let mut adj: Mat<c64> = Mat::from_fn(n_interior, 1, |i, _| g_x_int[i]);
-    lu.solve_transpose_in_place(adj.as_mut());
-    let lambda_int: Vec<c64> = (0..n_interior).map(|i| adj[(i, 0)]).collect();
-
-    // Per-region gradient dg/dε_k = 2 ω² Re[ λᵀ M_k x ].
-    let mut grad = vec![0.0_f64; n_regions];
-    for (k, grad_k) in grad.iter_mut().enumerate() {
-        let mkx = p2_region_mass_action(mesh, &dofs, &remap, n_interior, region_of_tet, k, &x_int);
-        let mut contrib = c64::new(0.0, 0.0);
-        for i in 0..n_interior {
-            contrib += lambda_int[i] * mkx[i];
-        }
-        *grad_k = 2.0 * omega2 * contrib.re;
-    }
-
-    Ok(P2DrivenAdjointGradient {
-        objective: objective_value,
-        grad,
-        x,
-        residual_rel,
+    let omega2 = omega * omega;
+    Ok(DrivenComplexAdjointGradient {
+        objective: fa.objective,
+        grad_eps_prime: z.iter().map(|v| 2.0 * omega2 * v.re).collect(),
+        grad_eps_dprime: z.iter().map(|v| 2.0 * omega2 * v.im).collect(),
+        e_edges: fa.x_full,
+        residual_rel: fa.residual_rel,
         n_factorizations,
     })
 }

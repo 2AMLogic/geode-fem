@@ -1,0 +1,17 @@
+# Changelog: motor-gradient-optimization.23 → .24
+
+Input: geode-fem#1231, the v2 list after the Zenodo v1 release (motor items). `.23` is the published text and is not edited.
+
+- Validation-anchor symbol: the full-current mean of the initial design was written $\mu_0$ ("Common validation and credit"), the symbol of vacuum permeability in Appendix A. It is now $\bar T_{r,1}(\theta_0)$, the paper's own symbol for that mean, in both places (`optimization.tex`). The value 1.44084 N m is unchanged.
+- SLSQP's BFGS curvature estimate joins the sentence naming the search models that are fitted to coarse values (C's radial-basis surrogate, COBYQA's interpolation model).
+- Abstract: "all 45 of the 50 paired comparisons where both succeeded" now reads "in all 45 start-target pairs where both reached the target (5 of 50 are censored)" (nit 2 of the #1229 review). The abstract also drops "and only validated scores count" (the credit rule in Common validation and credit says it) and "single-threaded", to stay within the 250-word cap the verifier enforces.
+- Factor sets (nit 1): the abstract's "1.9 to 2.9 with 18" is a four-start figure, beside the five-start 1.71 and 2.70. The abstract now says "(four starts)", and the results paragraph that gives 2.68--4.10 and 1.91--2.92 says they cover the starts where COBYQA reaches the primary target (five in S8, four in S18) and that the abstract's 2.70 and 4.11 are the five-start S18 values. No number changed.
+- Verifiers: `verify_exp2*.py` assert the new wording and accept the `.23` corresponding-author footnote (they failed on `.23`); `verify_exp2b.py` and `verify_exp2c.py` accept a later revision directory beside the evidence package `.22` that the data statement links, and `verify_exp2c.py` checks `_progress.json` against the directory's own number.
+
+Already fixed in `.23`, so not changed: the $\mu_{r,1}$ versus $\mu_r = 1.05$ clash (the paper writes $\bar T_{r,1}$ for the mean) and the `verify_exp2b.py` success message that named only the zenodo-doi.
+
+Figure 4 (`figures/exp2-quality.pdf`; nit 4 of the #1229 review, which numbers it Fig. 3): the rotated "budget" label in the first panel was anchored just right of the 120-unit line with its text growing further right, across the panel's right frame and up to the next panel's frame. It now hangs from the same height as the "checkpoint" label, on the left of the 120-unit line. `render_exp2.py` asserts that both labels lie inside the first panel, so the earlier placement fails the render. With the label out of the gutter, `tight_layout` makes all ten panels a little wider. The figure was regenerated with NumPy 2.5.4 and Matplotlib 3.11.2, which first reproduced the committed PDF byte for byte from the unmodified script; the tables the script writes are unchanged. `evidence-manifest.json` lists data files only, so no hash in it changes.
+
+No number, claim, title, author, affiliation, reference, table or DOI changed; no computation run.
+
+Built: `main.pdf` (43 pages, as `.23`) comes from `papers/build-spot-job.sh` on the Spot batch fleet, with TeX Live 2026 (pdfTeX 1.40.29, LaTeX 2026-11-01) and cm-super, job `rs-20261206T074702Z-a4f4f137`. In the same job the `.23` sources rebuilt to pages that render identically in grayscale, at 100 dpi, to the committed `.23/main.pdf`, and BibTeX reproduced the committed `main.bbl` byte for byte. `verify.py` passes in full, including the checks after its `main.pdf` assertion, and a word-level diff of the extracted text against `.23` shows no wording change beyond the items above.

@@ -7,6 +7,8 @@ anonymous: false
 web_search: true
 ---
 
+> **Archived versions.** The current and published versions and their historical inputs stay in-tree. See the [archive guide](../README.md#archived-versions) for the retained inputs and how to recover other snapshots from `papers-archive-2026-11`.
+
 # v13 — published on Zenodo (v1), 2026-10-25 — CURRENT
 
 **Published.** `conformal-antenna-diffopt.13/` is the paper of record for Zenodo v1, 23 pages.

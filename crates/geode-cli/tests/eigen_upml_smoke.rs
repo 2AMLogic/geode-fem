@@ -38,46 +38,17 @@
 //!    opening the box adds radiation loss (measured `Q` ≈ 60 closed vs
 //!    ≈ 13 open).
 
+#[path = "support/cli.rs"]
+mod cli_support;
 #[path = "support/scratch.rs"]
 mod scratch_support;
 
-use scratch_support::ScratchFile;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use cli_support::{geode_spec, ok, spec_from};
+use scratch_support::Scratch;
+use std::path::PathBuf;
 
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/patch_eigen_upml_smoke.json")
-}
-
-/// The fixture with `edit` applied, written to a scratch file (mesh path
-/// made absolute).
-fn edited(name: &str, edit: impl FnOnce(&mut serde_json::Value)) -> ScratchFile {
-    let raw = std::fs::read_to_string(fixture()).unwrap();
-    let mut v: serde_json::Value = serde_json::from_str(&raw).unwrap();
-    let mesh = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../geode-core/tests/fixtures/patch_2g4_smoke.msh")
-        .canonicalize()
-        .expect("patch smoke mesh exists");
-    v["mesh"]["path"] = mesh.to_str().unwrap().into();
-    edit(&mut v);
-    let text = serde_json::to_string_pretty(&v).unwrap();
-    ScratchFile::write("geode-cli-eigen-upml-", name, "spec.json", text)
-}
-
-fn run_eigen(spec: &Path) -> serde_json::Value {
-    let out = Command::new(env!("CARGO_BIN_EXE_geode"))
-        .arg("eigen")
-        .arg(spec)
-        .output()
-        .expect("spawn geode");
-    assert!(
-        out.status.success(),
-        "geode eigen failed ({}):\nstderr: {}\nstdout: {}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr),
-        String::from_utf8_lossy(&out.stdout)
-    );
-    serde_json::from_slice(&out.stdout).expect("report is JSON")
 }
 
 /// `(Re k₀, Im k₀, Q)` per mode, after the per-mode contract checks.
@@ -113,16 +84,17 @@ fn highest_q(modes: &[(f64, f64, f64)]) -> (f64, f64, f64) {
 
 #[test]
 fn eigen_box_upml_open_cavity_smoke() {
-    let stronger = edited("s40", |v| {
+    let dir = Scratch::new("geode-cli-eigen-upml-", "edited");
+    let stronger = spec_from("patch_eigen_upml_smoke.json", &dir, "s40.json", |v| {
         v["absorbing_regions"][0]["sigma_0"] = 40.0.into()
     });
-    let closed = edited("closed", |v| {
+    let closed = spec_from("patch_eigen_upml_smoke.json", &dir, "closed.json", |v| {
         v.as_object_mut().unwrap().remove("absorbing_regions");
     });
     let (open, open40, shut) = std::thread::scope(|s| {
-        let a = s.spawn(|| run_eigen(&stronger));
-        let b = s.spawn(|| run_eigen(&closed));
-        let open = run_eigen(&fixture());
+        let a = s.spawn(|| ok(&geode_spec(&["eigen"], &stronger), "geode eigen (σ₀ = 40)"));
+        let b = s.spawn(|| ok(&geode_spec(&["eigen"], &closed), "geode eigen (closed)"));
+        let open = ok(&geode_spec(&["eigen"], &fixture()), "geode eigen (σ₀ = 25)");
         (open, a.join().unwrap(), b.join().unwrap())
     });
 

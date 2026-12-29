@@ -51,9 +51,12 @@
 //! provenance guard"): there is no blanket `cargo test -p geode-core` job,
 //! so a new `#[test]` here is only enforced because that step names it.
 
+mod common;
+use common::repo_root;
+
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Required provenance shape of one committed benchmark artifact.
 #[derive(Debug, Clone, Copy)]
@@ -153,6 +156,12 @@ const MANIFEST: &[Entry] = &[
         "benchmarks/tm_guard_955/long_guide_table.toml",
         "GEODE_BLESS_955=1 cargo test -p geode-core --release --test wave_port_p2 -- --ignored \
          tm_guard_p2_long_guide_table --nocapture (needs gmsh on PATH)",
+    ),
+    a(
+        "benchmarks/tm_guard_955/long_guide_table_4.15.2-git.toml",
+        "Archived long_guide_table.toml used by the excitation study. At its generated_at_commit, \
+         run GEODE_BLESS_955=1 cargo test -p geode-core --release --test wave_port_p2 -- --ignored \
+         tm_guard_p2_long_guide_table --nocapture with Gmsh 4.15.2-git on PATH.",
     ),
     a(
         "benchmarks/tm_guard_955/excitation_table.toml",
@@ -366,6 +375,11 @@ const MANIFEST: &[Entry] = &[
          reference/gmsh/patch_conformal_L1.yaml <dir>/patch_conformal_L1.msh && cargo run -p \
          geode-core --release --example patch_conformal_2g4_baseline -- \
          <dir>/patch_conformal_L1.msh",
+    ),
+    // #652 (epic #647 Phase 5): far-field realized-gain FD gate on the conformal smoke radiator.
+    a(
+        "benchmarks/patch_antenna_conformal/ntff_gain_results.toml",
+        "cargo run -p geode-core --release --example patch_conformal_ntff_diffopt",
     ),
     // #1085 (conformal v5 E2): per-level dip / FD artifacts of the mesh-refinement study.
     // L2 / L3 are regenerated from YAML (sha256 pinned in tests/patch_conformal_convergence.rs);
@@ -710,6 +724,82 @@ const MANIFEST: &[Entry] = &[
          benchmarks/patch_antenna_conformal/nested_dof/L2_combined_64_warm.toml \
          (issue #1103 gate G2 verification)",
     ),
+    a(
+        "benchmarks/tcda_baseline/results.toml",
+        "hand-recorded from a release run of the TestBackend (f64) baseline: cargo test --release \
+         -p geode-core --test tcda_baseline -- --include-ignored (issue #1536; the test asserts \
+         the recorded sub-grid points, see benchmarks/tcda_baseline/README.md)",
+    ),
+    a(
+        "benchmarks/tcda_design/results.toml",
+        "written by a release run of the TestBackend (f64) Design A min-max example: \
+         TCDA_DESIGN_MAX_ITER=30 TCDA_DESIGN_BUDGET_S=5400 TCDA_DESIGN_ACTIVE_MARGIN=0.15 \
+         cargo run --release -j2 -p geode-core --example tcda_design_run (issue #1579; the \
+         `the_recorded_design_run_reproduces_its_worst_case` pin in tests/tcda_design.rs \
+         re-solves three of its points, see benchmarks/tcda_design/README.md)",
+    ),
+    a(
+        "benchmarks/tcda_design/results_p2.toml",
+        "written by a release run of the TestBackend (f64) Design A example in its forward \
+         re-solve mode: TCDA_DESIGN_FORWARD_FROM=benchmarks/tcda_design/results.toml \
+         TCDA_DESIGN_ORDER=2 cargo run --release -j2 -p geode-core --example tcda_design_run \
+         (issue #1581; the p=2 re-solve of the #1579 design on its own grid, see \
+         benchmarks/tcda_design/README.md)",
+    ),
+    b(
+        "benchmarks/tcda_design/results_p2.points.toml",
+        "per-point journal of the bucket-A benchmarks/tcda_design/results_p2.toml: the same \
+         TestBackend (f64) run's raw output, appended as each grid point was solved (carries \
+         generated_at_commit; the record derived from it holds the trio, and \
+         tests/tcda_design.rs ties that record's tables to this journal)",
+    ),
+    a(
+        "benchmarks/tcda_design/cma/cmaes_n52.toml",
+        "python3 benchmarks/patch_antenna_conformal/scripts/cma_loop.py --exe \
+         <target>/release/examples/tcda_design_cma --budget 60 --sigma0 0.3 --seed 11 \
+         --label tcda_cmaes_n52 --problem tcda --bound 1.0 --rank-ref 0 --out <out> -- \
+         --grid reduced --n-edge 13 (issue #1580; the CMA-ES cell of the comparison at \
+         n_params = 52, see benchmarks/tcda_design/README.md)",
+    ),
+    a(
+        "benchmarks/tcda_design/cma/cmaes_n100.toml",
+        "python3 benchmarks/patch_antenna_conformal/scripts/cma_loop.py --exe \
+         <target>/release/examples/tcda_design_cma --budget 60 --sigma0 0.3 --seed 11 \
+         --label tcda_cmaes_n100 --problem tcda --bound 1.0 --rank-ref 0 --out <out> -- \
+         --grid reduced --n-edge 25 (issue #1580; the CMA-ES cell at n_params = 100)",
+    ),
+    a(
+        "benchmarks/tcda_design/cma/cmaes_n200.toml",
+        "python3 benchmarks/patch_antenna_conformal/scripts/cma_loop.py --exe \
+         <target>/release/examples/tcda_design_cma --budget 60 --sigma0 0.3 --seed 11 \
+         --label tcda_cmaes_n200 --problem tcda --bound 1.0 --rank-ref 0 --out <out> -- \
+         --grid reduced --n-edge 50 (issue #1580; the CMA-ES cell at n_params = 200)",
+    ),
+    a(
+        "benchmarks/tcda_design/cma/adjoint_n52/results.toml",
+        "TCDA_DESIGN_GRID=reduced TCDA_DESIGN_N_EDGE=13 TCDA_DESIGN_MAX_ITER=8 \
+         TCDA_DESIGN_BUDGET_S=1200 TCDA_DESIGN_ACTIVE_MARGIN=0.15 \
+         TCDA_DESIGN_DIR=benchmarks/tcda_design/cma/adjoint_n52 \
+         cargo run --release -j2 -p geode-core --example tcda_design_run (issue #1580; the \
+         adjoint cell of the comparison at n_params = 52 on the same reduced grid as the \
+         CMA-ES cell, see benchmarks/tcda_design/README.md)",
+    ),
+    a(
+        "benchmarks/tcda_design/cma/adjoint_n100/results.toml",
+        "TCDA_DESIGN_GRID=reduced TCDA_DESIGN_N_EDGE=25 TCDA_DESIGN_MAX_ITER=8 \
+         TCDA_DESIGN_BUDGET_S=1200 TCDA_DESIGN_ACTIVE_MARGIN=0.15 \
+         TCDA_DESIGN_DIR=benchmarks/tcda_design/cma/adjoint_n100 \
+         cargo run --release -j2 -p geode-core --example tcda_design_run (issue #1580; the \
+         adjoint cell at n_params = 100)",
+    ),
+    a(
+        "benchmarks/tcda_design/cma/adjoint_n200/results.toml",
+        "TCDA_DESIGN_GRID=reduced TCDA_DESIGN_N_EDGE=50 TCDA_DESIGN_MAX_ITER=8 \
+         TCDA_DESIGN_BUDGET_S=1200 TCDA_DESIGN_ACTIVE_MARGIN=0.15 \
+         TCDA_DESIGN_DIR=benchmarks/tcda_design/cma/adjoint_n200 \
+         cargo run --release -j2 -p geode-core --example tcda_design_run (issue #1580; the \
+         adjoint cell at n_params = 200)",
+    ),
     // ---- Bucket B: exempt, no Burn backend in the numeric path ----------
     b(
         "benchmarks/soi_waveguide/results.toml",
@@ -775,6 +865,13 @@ const MANIFEST: &[Entry] = &[
         "examples/transmon_multiparam_optimize.rs: scalar/tensor f64 electrostatic assembly + \
          faer LU (shape::transmon_remorph, quantum::diffopt::optimize_multiparam_bounded), no \
          Backend generic",
+    ),
+    b(
+        "benchmarks/transmon_diffopt/claw_beta.toml",
+        "examples/transmon_claw_beta.rs: scalar f64 electrostatic assembly + faer LU \
+         (shape::capacitance_matrix_shape_gradient with a fictitious claw electrode, \
+         shape::transmon_remorph::TransmonCSigmaProblem::new_with_claw, \
+         quantum::diffopt::optimize_multiparam_bounded), no Backend generic (issue #1037)",
     ),
     b(
         "benchmarks/transmon_diffopt/c_sigma_convergence.toml",
@@ -1549,13 +1646,6 @@ const MANIFEST: &[Entry] = &[
          #1148); no Burn backend",
     ),
 ];
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("repo root resolves")
-}
 
 /// Recursively collect repo-relative `*.toml` paths under `dir`.
 fn collect_tomls(root: &Path, dir: &Path, out: &mut BTreeSet<String>) {

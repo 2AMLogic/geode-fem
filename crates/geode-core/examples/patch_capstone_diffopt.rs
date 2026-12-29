@@ -52,7 +52,6 @@ use std::path::PathBuf;
 
 use faer::c64;
 
-use burn::tensor::backend::BackendTypes;
 use geode_core::constants::ETA_0_OHM as ETA_0;
 use geode_core::driven::extraction::{s11, s11_sq_and_dg_dv, s11_sq_objective};
 use geode_core::driven::ports::assemble_port_flux;
@@ -66,7 +65,8 @@ use geode_core::mesh::patch::{FR4_MATERIALS, PHYS_UPML};
 use geode_core::mesh::{
     PatchFixture, pec_interior_mask_from_triangles, read_patch_fixture, read_patch_smoke_fixture,
 };
-use geode_core::testing::TestBackend;
+use geode_core::shape::min_tet_volume_ratio;
+use geode_core::testing::{TestBackend, test_device as device};
 use geode_util::units::ghz_to_omega_mm as ghz_to_omega;
 
 type B = TestBackend;
@@ -99,19 +99,6 @@ const MAX_STEPS: usize = 10;
 /// `Dual::abs` det-kink regime the shape kernel assumes is bounded away from 0).
 const MIN_DET_RATIO: f64 = 0.25;
 
-fn device() -> <B as BackendTypes>::Device {
-    <B as BackendTypes>::Device::default()
-}
-
-/// Six-times the signed tet volume `det[v1−v0, v2−v0, v3−v0]` (sign = orientation).
-fn signed_det6(v: &[[f64; 3]; 4]) -> f64 {
-    let e1 = [v[1][0] - v[0][0], v[1][1] - v[0][1], v[1][2] - v[0][2]];
-    let e2 = [v[2][0] - v[0][0], v[2][1] - v[0][1], v[2][2] - v[0][2]];
-    let e3 = [v[3][0] - v[0][0], v[3][1] - v[0][1], v[3][2] - v[0][2]];
-    e1[0] * (e2[1] * e3[2] - e2[2] * e3[1]) - e1[1] * (e2[0] * e3[2] - e2[2] * e3[0])
-        + e1[2] * (e2[0] * e3[1] - e2[1] * e3[0])
-}
-
 /// One recorded descent step.
 struct Step {
     iter: usize,
@@ -130,7 +117,6 @@ struct Step {
 struct Model {
     base: PatchFixture,
     base_nodes: Vec<[f64; 3]>,
-    base_det6: Vec<f64>,
     eps_tensor: Vec<[[c64; 3]; 3]>,
     nu_tensor: Vec<[[c64; 3]; 3]>,
     mask: Vec<bool>,
@@ -171,15 +157,7 @@ impl Model {
     /// guard. A negative ratio (sign flip = inverted tet) is returned as-is so
     /// the caller can reject it.
     fn min_det_ratio(&self, mesh: &geode_core::mesh::TetMesh) -> f64 {
-        let mut worst = f64::INFINITY;
-        for (t, tet) in mesh.tets.iter().enumerate() {
-            let v: [[f64; 3]; 4] = std::array::from_fn(|k| mesh.nodes[tet[k] as usize]);
-            let d = signed_det6(&v);
-            let d0 = self.base_det6[t];
-            let ratio = if d0 != 0.0 { d / d0 } else { 1.0 };
-            worst = worst.min(ratio);
-        }
-        worst
+        min_tet_volume_ratio(&self.base.mesh, mesh)
     }
 
     fn objective(&self) -> impl Fn(&[c64]) -> (f64, Vec<c64>) {
@@ -329,22 +307,10 @@ fn build_model(base: PatchFixture, pml_thick: f64) -> Model {
         j_tet: vec![[c64::new(0.0, 0.0); 3]; base.mesh.n_tets()],
     };
 
-    // Base per-tet signed volumes for the distortion guard.
-    let base_det6: Vec<f64> = base
-        .mesh
-        .tets
-        .iter()
-        .map(|tet| {
-            let v: [[f64; 3]; 4] = std::array::from_fn(|k| base.mesh.nodes[tet[k] as usize]);
-            signed_det6(&v)
-        })
-        .collect();
-
     let base_nodes = base.mesh.nodes.clone();
     Model {
         base,
         base_nodes,
-        base_det6,
         eps_tensor,
         nu_tensor,
         mask,

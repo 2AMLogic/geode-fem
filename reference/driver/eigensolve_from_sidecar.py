@@ -31,16 +31,9 @@ the multi-backend reference set:
   of the pencil, agreed on by LAPACK ZGGEV and faer QZ — see the J.2
   fixture description in ``reference/fixtures/sphere_mie_small/``).
 
-This script consolidates four legacy entry points:
-
-* ``eigensolve_from_tfjava.py`` — now a shim that injects
-  ``--backend tfjava`` and delegates here.
-* ``eigensolve_from_onnx.py`` — likewise ``--backend onnx``.
-* ``eigensolve_sphere_pec_sidecar.py`` — now a shim that injects
-  ``--problem sphere-pec`` and delegates here.
-
-The legacy shims are preserved so existing CI workflows and external
-callers continue to work without invocation-line changes.
+This script is the single consolidated eigensolve entry point for all
+problems and backends (issues #127, #144): callers state their intent
+on the invocation line with ``--backend`` and ``--problem``.
 
 Usage
 =====
@@ -68,33 +61,18 @@ the JAX / NumPy baselines without language-specific code paths (see
 from __future__ import annotations
 
 import argparse
-import inspect
 import json
 import sys
 from pathlib import Path
 
 import numpy as np
 
-
-def _deterministic_arpack_kwargs(n, solver, complex_pencil=False):
-    """Deterministic ARPACK kwargs (issue #191).
-
-    Fixed-seed normalized start vector ``v0`` so near-degenerate
-    clusters converge reproducibly run-to-run; on scipy >= 1.17 also a
-    fixed-seed ``rng``, because the rewritten ARPACK wrapper draws its
-    internal *restart* vectors from OS entropy even when ``v0`` is
-    pinned (older Fortran-ARPACK scipy is deterministic given ``v0``).
-    """
-    rng = np.random.default_rng(0)
-    if complex_pencil:
-        v0 = rng.standard_normal(n) + 1j * rng.standard_normal(n)
-    else:
-        v0 = rng.standard_normal(n)
-    v0 = v0 / np.linalg.norm(v0)
-    kwargs = {"v0": v0}
-    if "rng" in inspect.signature(solver).parameters:
-        kwargs["rng"] = np.random.default_rng(0)
-    return kwargs
+# Repo root on sys.path: `reference.*` resolves as PEP 420 namespace
+# packages from the checkout, whatever directory the script is run from.
+_REPO_ROOT_STR = str(Path(__file__).resolve().parents[2])
+if _REPO_ROOT_STR not in sys.path:
+    sys.path.insert(0, _REPO_ROOT_STR)
+from reference.fixture_utils import _deterministic_arpack_kwargs  # noqa: E402
 
 
 # ---------------------------------------------------------------------------

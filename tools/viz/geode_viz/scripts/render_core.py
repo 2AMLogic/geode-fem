@@ -58,11 +58,6 @@ class ParaViewUnavailableError(RuntimeError):
     """
 
 
-def paraview_available() -> bool:
-    """Return ``True`` when ``paraview.simple`` imported successfully."""
-    return pvsimple is not None
-
-
 def require_paraview() -> None:
     """Fail with an actionable message if ``paraview.simple`` is missing."""
     if pvsimple is None:

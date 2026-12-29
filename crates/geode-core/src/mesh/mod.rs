@@ -15,38 +15,61 @@
 
 use std::collections::BTreeMap;
 
+#[cfg(feature = "tensor")]
+use faer::c64;
 use mshio::mshfile::ElementType;
 
+#[cfg(feature = "tensor")]
 pub mod design_remesh;
 pub mod electrostatic_fixtures;
+#[cfg(feature = "tensor")]
 pub mod extrude;
+#[cfg(feature = "tensor")]
 pub mod icem_controlpoints;
+#[cfg(feature = "tensor")]
 pub mod icem_domain;
+#[cfg(feature = "tensor")]
 pub mod icem_parametric;
+#[cfg(feature = "tensor")]
 pub mod magnetostatic_fixtures;
 pub mod msh_tags;
+#[cfg(feature = "tensor")]
+pub mod msh_write;
+#[cfg(feature = "tensor")]
 pub mod partition;
+#[cfg(feature = "tensor")]
 pub mod patch;
+#[cfg(feature = "tensor")]
 pub mod periodic;
+#[cfg(feature = "tensor")]
 pub mod polar_sector;
 pub mod red_refine;
+#[cfg(feature = "tensor")]
 pub mod sphere;
+#[cfg(feature = "tensor")]
 pub mod spiral;
+#[cfg(feature = "tensor")]
 pub mod tagged_tri;
+pub(crate) mod tet_split;
+#[cfg(feature = "tensor")]
 pub mod transmon;
 
+#[cfg(feature = "tensor")]
 pub use extrude::{ExtrudedEdge, ExtrudedTriMesh, extrude_tri_mesh, extrude_tri_mesh_layers};
-#[allow(deprecated)]
-pub use sphere::PHYS_VACUUM_BUFFER;
+#[cfg(feature = "tensor")]
+pub use msh_write::write_tagged_tet_mesh;
+#[cfg(feature = "tensor")]
 pub use sphere::{
     PHYS_OUTER_BOUNDARY, PHYS_PML_INTERFACE, PHYS_PML_SHELL, PHYS_SPHERE_INTERIOR,
     PHYS_SPHERE_SURFACE, PHYS_VACUUM_GAP, R_BUFFER, R_PML_INNER, R_SPHERE, SphereFixture,
     read_sphere_fine_fixture, read_sphere_fixture, read_sphere_fixture_from_bytes,
 };
+#[cfg(feature = "tensor")]
 pub use tagged_tri::{TaggedTriMesh, read_tagged_tri_mesh};
 // The spiral fixture's PHYS_* tag constants stay namespaced under
 // `mesh::spiral` — several names (e.g. `PHYS_OUTER_BOUNDARY`) would
 // collide with the sphere fixture's crate-root re-exports above.
+#[cfg(feature = "tensor")]
 pub use spiral::{
     GENERIC_MATERIALS, SLCFET_3HP_MATERIALS, SpiralFixture, SpiralMaterials, SpiralPort,
     pec_interior_mask_from_triangles, read_spiral_fixture, read_spiral_fixture_from_bytes,
@@ -56,6 +79,7 @@ pub use spiral::{
 // The patch fixture's PHYS_* tag constants stay namespaced under
 // `mesh::patch` — like the spiral, several names (e.g.
 // `PHYS_OUTER_BOUNDARY`) would collide with the sphere re-exports above.
+#[cfg(feature = "tensor")]
 pub use patch::{
     CURVED_SMOKE_BEND_RADIUS, CURVED_SMOKE_PML_THICK, FR4_MATERIALS, PatchFixture, PatchMaterials,
     PatchPort, read_patch_fixture, read_patch_fixture_from_bytes, read_patch_fixture_path,
@@ -64,9 +88,10 @@ pub use patch::{
 // The transmon fixture's PHYS_* tag constants stay namespaced under
 // `mesh::transmon` — several names (`PHYS_SUBSTRATE`, `PHYS_VACUUM`)
 // would collide with the spiral/patch re-exports.
+#[cfg(feature = "tensor")]
 pub use transmon::{
-    GroupTags, MetalComponent, MetalRole, TransmonFixture, TransmonPort,
-    read_transmon_fixture_from_bytes, read_transmon_smoke_fixture,
+    ClawResonatorSplit, ClawSplitSpec, GroupTags, MetalComponent, MetalRole, TransmonFixture,
+    TransmonPort, read_transmon_fixture_from_bytes, read_transmon_smoke_fixture,
 };
 
 /// CPU-side tetrahedral mesh produced by a `MeshReader`.
@@ -75,10 +100,11 @@ pub use transmon::{
 /// independent of the (possibly sparse, 1-based) tags in the source file.
 ///
 /// Not to be confused with the [`Mesh`](crate::traits::Mesh) trait in the crate
-/// root — that one is a placeholder for in-pipeline (potentially GPU-resident)
-/// mesh objects parameterized by a Burn backend. `TetMesh` is the raw CPU
-/// output of mesh I/O; a `Mesh`-implementing struct would typically wrap
-/// (or be constructed from) a `TetMesh` plus device-side tensors.
+/// root — that one is a reserved, currently unused trait for in-pipeline
+/// (potentially GPU-resident) mesh objects parameterized by a Burn backend.
+/// `TetMesh` is the raw CPU output of mesh I/O; a `Mesh`-implementing struct
+/// would typically wrap (or be constructed from) a `TetMesh` plus device-side
+/// tensors.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TetMesh {
     /// Node coordinates, `nodes[i] = [x, y, z]`.
@@ -156,6 +182,26 @@ impl TetMesh {
                 out
             })
             .collect()
+    }
+
+    /// Per-tet edge-index and orientation-sign tables, in
+    /// [`TET_LOCAL_EDGES`] order: the `(idx, sign)` split of
+    /// [`TetMesh::tet_edges`] that the Nédélec assemblers and sensitivity
+    /// kernels take.
+    ///
+    /// `idx[t][k]` is the global edge index of local edge `k` of tet `t`
+    /// and `sign[t][k]` its `+1`/`-1` orientation (see
+    /// [`TetMesh::tet_edges`]).
+    pub fn tet_edge_tables(&self) -> (Vec<[u32; 6]>, Vec<[i8; 6]>) {
+        let te = self.tet_edges();
+        (
+            te.iter()
+                .map(|row| std::array::from_fn(|i| row[i].0))
+                .collect(),
+            te.iter()
+                .map(|row| std::array::from_fn(|i| row[i].1))
+                .collect(),
+        )
     }
 
     /// Build the deduplicated, globally-oriented face list of this mesh.
@@ -475,22 +521,73 @@ impl TaggedTetMesh {
 
     /// Triangles carrying the given 2D physical tag.
     pub fn triangles_with_tag(&self, tag: i32) -> Vec<[u32; 3]> {
-        self.boundary_triangles
-            .iter()
-            .zip(self.triangle_physical_tags.iter())
-            .filter_map(|(tri, &t)| (t == tag).then_some(*tri))
-            .collect()
+        triangles_with_tag(&self.boundary_triangles, &self.triangle_physical_tags, tag)
     }
 
     /// 0-based tet indices (into `mesh.tets`) carrying the given 3D
     /// physical tag.
     pub fn tets_with_tag(&self, tag: i32) -> Vec<u32> {
-        self.tet_physical_tags
-            .iter()
-            .enumerate()
-            .filter_map(|(i, &t)| (t == tag).then_some(i as u32))
-            .collect()
+        tets_with_tag(&self.tet_physical_tags, tag)
     }
+}
+
+/// Triangles whose parallel tag equals `tag`, in file order — the one
+/// selector behind [`TaggedTetMesh::triangles_with_tag`] and the
+/// fixture `triangles_with_tag` methods (issue #1945).
+pub(crate) fn triangles_with_tag(tris: &[[u32; 3]], tags: &[i32], tag: i32) -> Vec<[u32; 3]> {
+    tris.iter()
+        .zip(tags.iter())
+        .filter_map(|(tri, &t)| (t == tag).then_some(*tri))
+        .collect()
+}
+
+/// 0-based indices whose parallel tag equals `tag` — the one selector
+/// behind [`TaggedTetMesh::tets_with_tag`] and the fixture
+/// `tets_with_tag` methods (issue #1945).
+pub(crate) fn tets_with_tag(tags: &[i32], tag: i32) -> Vec<u32> {
+    tags.iter()
+        .enumerate()
+        .filter_map(|(i, &t)| (t == tag).then_some(i as u32))
+        .collect()
+}
+
+/// Per-element value of a tag → ε map, parallel to `tags` — the body
+/// of every fixture's `epsilon_r_by_tag`.
+#[cfg(feature = "tensor")]
+pub(crate) fn permittivity_by_tag(tags: &[i32], f: impl Fn(i32) -> c64) -> Vec<c64> {
+    tags.iter().map(|&t| f(t)).collect()
+}
+
+/// Lumped-port gap `length` along `e_hat` (the extent of `faces`) and
+/// effective `width = area / length` (the summed triangle area over the
+/// gap) — the one routine behind every fixture's port recovery.
+///
+/// A port with no extent along `e_hat` falls back to an `EPSILON` gap so
+/// the width stays finite.
+#[cfg(feature = "tensor")]
+pub(crate) fn lumped_port_geometry(
+    mesh: &TetMesh,
+    faces: &[[u32; 3]],
+    e_hat: [f64; 3],
+) -> (f64, f64) {
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut area = 0.0_f64;
+    for tri in faces {
+        let v: [[f64; 3]; 3] = std::array::from_fn(|k| mesh.nodes[tri[k] as usize]);
+        for p in &v {
+            let along = p[0] * e_hat[0] + p[1] * e_hat[1] + p[2] * e_hat[2];
+            lo = lo.min(along);
+            hi = hi.max(along);
+        }
+        let e1 = [v[1][0] - v[0][0], v[1][1] - v[0][1], v[1][2] - v[0][2]];
+        let e2 = [v[2][0] - v[0][0], v[2][1] - v[0][1], v[2][2] - v[0][2]];
+        let cx = e1[1] * e2[2] - e1[2] * e2[1];
+        let cy = e1[2] * e2[0] - e1[0] * e2[2];
+        let cz = e1[0] * e2[1] - e1[1] * e2[0];
+        area += 0.5 * (cx * cx + cy * cy + cz * cz).sqrt();
+    }
+    let length = (hi - lo).max(f64::EPSILON);
+    (length, area / length)
 }
 
 /// Load a Gmsh MSH 4.1 ASCII tet mesh **with** its per-tet and
@@ -705,6 +802,23 @@ fn split_quoted_name(row: &str) -> Result<(&str, String), MeshError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `tet_edge_tables()` is exactly the per-tet `(idx, sign)` split of
+    /// [`TetMesh::tet_edges`], in [`TET_LOCAL_EDGES`] order.
+    #[test]
+    fn tet_edge_tables_split_matches_tet_edges() {
+        let mesh = cube_tet_mesh(2, 1.0);
+        let te = mesh.tet_edges();
+        let (idx, sign) = mesh.tet_edge_tables();
+        assert_eq!(idx.len(), mesh.n_tets());
+        assert_eq!(sign.len(), mesh.n_tets());
+        for t in 0..mesh.n_tets() {
+            for k in 0..TET_LOCAL_EDGES.len() {
+                assert_eq!(idx[t][k], te[t][k].0);
+                assert_eq!(sign[t][k], te[t][k].1);
+            }
+        }
+    }
 
     /// The generic tagged reader resolves groups by name and agrees
     /// exactly with the fixture loader built on it (issue #673).

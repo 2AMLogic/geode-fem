@@ -112,6 +112,7 @@
 //!
 //! The analytic oracle is [`crate::analytic::mie::mie_efficiencies`].
 
+use crate::vec3::{cross3 as cross, dot3 as dot, sorted3, sub3 as sub};
 use faer::c64;
 use faer::sparse::{SparseColMat, Triplet};
 
@@ -170,7 +171,7 @@ pub fn mie_polarization_source(
 ///
 /// Promoted to `pub(crate)` so the near-to-far-field transform
 /// ([`crate::postproc::ntff`]) reuses the verified Whitney evaluators
-/// ([`eval_field_at_bary`], [`eval_curl`]) instead of duplicating the
+/// ([`eval_field_at_bary`]) instead of duplicating the
 /// per-tet geometry math.
 pub(crate) struct TetGeometry {
     /// Vertex coordinates.
@@ -179,22 +180,6 @@ pub(crate) struct TetGeometry {
     pub(crate) grad: [[f64; 3]; 4],
     /// Unsigned volume.
     pub(crate) volume: f64,
-}
-
-pub(crate) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-pub(crate) fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
 pub(crate) fn tet_geometry(mesh: &TetMesh, tet: &[u32; 4]) -> TetGeometry {
@@ -257,6 +242,7 @@ pub(crate) fn eval_field_at_bary(
 }
 
 /// Piecewise-constant curl `∇×E = Σ_e d_e · 2 (∇λ_a × ∇λ_b)`.
+#[cfg(test)]
 pub(crate) fn eval_curl(geom: &TetGeometry, dofs: &[c64; 6]) -> [c64; 3] {
     let mut c = [c64::new(0.0, 0.0); 3];
     for (slot, &(a, b)) in TET_LOCAL_EDGES.iter().enumerate() {
@@ -368,6 +354,32 @@ pub fn e_norm_sq_integral(
     acc
 }
 
+/// Dielectric-loss power `½ ω |Im ε| ∫_{tag} |E|² dV` of the lowest-order
+/// Whitney field over the tets carrying `tag` in `tet_physical_tags`, in
+/// natural units (`ε₀ = 1`, `ω ≡ k₀`).
+///
+/// Under the codebase's `exp(+jωt)` time-harmonic convention, passive lossy
+/// media carry complex relative permittivity `ε = ε′(1 − j tan δ)` with
+/// `Im ε ≤ 0`. Taking `|Im ε|` yields a non-negative dissipated power
+/// directly comparable with the lumped-port power `½ Re(V I*)` and
+/// [`flux_power_box`]. The result is exact `0.0` when `eps_r.im == 0.0`.
+///
+/// # Panics
+///
+/// Panics if `tet_physical_tags` is not parallel to `mesh.tets` or if
+/// `e_edges.len()` does not match the mesh edge count (same preconditions as
+/// [`e_norm_sq_integral`]).
+pub fn dielectric_loss_power(
+    mesh: &TetMesh,
+    tet_physical_tags: &[i32],
+    tag: i32,
+    omega: f64,
+    eps_r: c64,
+    e_edges: &[c64],
+) -> f64 {
+    0.5 * omega * eps_r.im.abs() * e_norm_sq_integral(mesh, tet_physical_tags, tag, e_edges)
+}
+
 /// Scattered power via direct Poynting-flux integration of
 /// `½ Re(E_sca × H_sca*) · n̂` over the closed polyhedral surface
 /// bounding the union of tets with centroid radius `< r_obs`
@@ -380,11 +392,8 @@ pub fn e_norm_sq_integral(
 /// is linear over each face and integrated exactly by face-centroid
 /// quadrature. Fields are taken from the *inside* tet of each face.
 pub fn scattered_flux_power(mesh: &TetMesh, omega: f64, e_edges: &[c64], r_obs: f64) -> f64 {
-    use std::collections::HashMap;
-
     let edges = mesh.edges();
     assert_eq!(e_edges.len(), edges.len(), "one DOF per global edge");
-    let tet_edges = mesh.tet_edges();
     let centroids = crate::assembly::nedelec::tet_centroids(mesh);
 
     let inside: Vec<bool> = centroids
@@ -400,81 +409,10 @@ pub fn scattered_flux_power(mesh: &TetMesh, omega: f64, e_edges: &[c64], r_obs: 
         "all tets inside r_obs = {r_obs}; surface is empty"
     );
 
-    // Face key (sorted vertex triple) → how many *inside* and *total*
-    // adjacent tets.
-    let mut face_count: HashMap<(u32, u32, u32), (u8, u8)> = HashMap::new();
-    for (t, tet) in mesh.tets.iter().enumerate() {
-        for lf in &TET_LOCAL_FACES {
-            let mut tri = [tet[lf[0]], tet[lf[1]], tet[lf[2]]];
-            tri.sort_unstable();
-            let entry = face_count.entry((tri[0], tri[1], tri[2])).or_insert((0, 0));
-            if inside[t] {
-                entry.0 += 1;
-            }
-            entry.1 += 1;
-        }
-    }
-
-    let mut p_flux = 0.0_f64;
-    for (t, tet) in mesh.tets.iter().enumerate() {
-        if !inside[t] {
-            continue;
-        }
-        let geom = tet_geometry(mesh, tet);
-        let dofs = local_dofs(&tet_edges[t], e_edges);
-        let curl = eval_curl(&geom, &dofs);
-
-        for (local_face, lf) in TET_LOCAL_FACES.iter().enumerate() {
-            let mut tri = [tet[lf[0]], tet[lf[1]], tet[lf[2]]];
-            tri.sort_unstable();
-            let &(n_inside_adj, _n_total) = face_count
-                .get(&(tri[0], tri[1], tri[2]))
-                .expect("face derived from tet must be counted");
-            // Surface faces have exactly one inside tet adjacent. (An
-            // outer-boundary face owned by a single inside tet would
-            // also match, but r_obs < R_BUFFER makes that impossible.)
-            if n_inside_adj != 1 {
-                continue;
-            }
-
-            let p0 = mesh.nodes[tet[lf[0]] as usize];
-            let p1 = mesh.nodes[tet[lf[1]] as usize];
-            let p2 = mesh.nodes[tet[lf[2]] as usize];
-            let mut normal = cross(sub(p1, p0), sub(p2, p0));
-            let area = 0.5 * dot(normal, normal).sqrt();
-            // Orient outward: away from the opposite vertex (the local
-            // vertex not on this face, i.e. local index `local_face`).
-            let opposite = geom.verts[local_face];
-            let face_centroid: [f64; 3] = std::array::from_fn(|k| (p0[k] + p1[k] + p2[k]) / 3.0);
-            if dot(normal, sub(face_centroid, opposite)) < 0.0 {
-                normal = [-normal[0], -normal[1], -normal[2]];
-            }
-            let n_len = dot(normal, normal).sqrt();
-            let n_hat = [normal[0] / n_len, normal[1] / n_len, normal[2] / n_len];
-
-            // Barycentric coordinates of the face centroid: 1/3 on the
-            // three face vertices, 0 on the opposite one.
-            let mut lambda = [0.0_f64; 4];
-            for &lv in lf {
-                lambda[lv] = 1.0 / 3.0;
-            }
-            let e = eval_field_at_bary(&geom, &dofs, lambda);
-
-            // (E × C*) · n̂ with C = ∇×E.
-            let cc = [curl[0].conj(), curl[1].conj(), curl[2].conj()];
-            let exc = [
-                e[1] * cc[2] - e[2] * cc[1],
-                e[2] * cc[0] - e[0] * cc[2],
-                e[0] * cc[1] - e[1] * cc[0],
-            ];
-            let s_n = (exc[0] * c64::new(n_hat[0], 0.0)
-                + exc[1] * c64::new(n_hat[1], 0.0)
-                + exc[2] * c64::new(n_hat[2], 0.0))
-            .im / (2.0 * omega);
-            p_flux += area * s_n;
-        }
-    }
-    p_flux
+    // Surface faces have exactly one inside tet adjacent. (An
+    // outer-boundary face owned by a single inside tet would also
+    // match, but r_obs < R_BUFFER makes that impossible.)
+    poynting_flux_on_faces(&enclosed_surface_faces(mesh, &inside), omega, e_edges)
 }
 
 /// Radiated power via direct Poynting-flux integration of
@@ -515,91 +453,48 @@ pub fn flux_power_box(
     box_lo: [f64; 3],
     box_hi: [f64; 3],
 ) -> f64 {
-    use std::collections::HashMap;
-
     let edges = mesh.edges();
     assert_eq!(e_edges.len(), edges.len(), "one DOF per global edge");
-    let tet_edges = mesh.tet_edges();
-    let centroids = crate::assembly::nedelec::tet_centroids(mesh);
+    poynting_flux_on_faces(&box_surface_faces(mesh, box_lo, box_hi), omega, e_edges)
+}
 
-    let in_box = |c: &[f64; 3]| (0..3).all(|k| c[k] >= box_lo[k] && c[k] <= box_hi[k]);
-    let inside: Vec<bool> = centroids.iter().map(in_box).collect();
-    assert!(
-        inside.iter().any(|&b| b),
-        "no tets with centroid inside the box [{box_lo:?}, {box_hi:?}]"
-    );
-    assert!(
-        inside.iter().any(|&b| !b),
-        "all tets inside the box [{box_lo:?}, {box_hi:?}]; surface is empty"
-    );
-
-    // Face key (sorted vertex triple) → (#inside adjacent, #total).
-    let mut face_count: HashMap<(u32, u32, u32), (u8, u8)> = HashMap::new();
-    for (t, tet) in mesh.tets.iter().enumerate() {
-        for lf in &TET_LOCAL_FACES {
-            let mut tri = [tet[lf[0]], tet[lf[1]], tet[lf[2]]];
-            tri.sort_unstable();
-            let entry = face_count.entry((tri[0], tri[1], tri[2])).or_insert((0, 0));
-            if inside[t] {
-                entry.0 += 1;
-            }
-            entry.1 += 1;
+/// Tangential-field values at a surface face's centroid: `(E, ∇×E)` from
+/// the face's inside tet, contracting the sign-folded edge DOFs with the
+/// precomputed Whitney maps (`slot = 0..6`, `k = 0..3` — the same
+/// floating-point order as [`eval_field_at_bary`] / `eval_curl`).
+fn eval_face_fields(face: &BoxFaceBasis, e_edges: &[c64]) -> ([c64; 3], [c64; 3]) {
+    let dofs = local_dofs(&face.tet_edges, e_edges);
+    let mut e = [c64::new(0.0, 0.0); 3];
+    let mut curl = [c64::new(0.0, 0.0); 3];
+    for (slot, &d) in dofs.iter().enumerate() {
+        for k in 0..3 {
+            e[k] += d * c64::new(face.e_basis[slot][k], 0.0);
+            curl[k] += d * c64::new(face.curl_basis[slot][k], 0.0);
         }
     }
+    (e, curl)
+}
 
+/// `Σ_faces area · (1/2ω)·Im[(E × (∇×E)*) · n̂]` over a closed surface
+/// given as [`BoxFaceBasis`] faces — the shared Poynting-flux quadrature
+/// behind [`scattered_flux_power`] and [`flux_power_box`].
+fn poynting_flux_on_faces(faces: &[BoxFaceBasis], omega: f64, e_edges: &[c64]) -> f64 {
     let mut p_flux = 0.0_f64;
-    for (t, tet) in mesh.tets.iter().enumerate() {
-        if !inside[t] {
-            continue;
-        }
-        let geom = tet_geometry(mesh, tet);
-        let dofs = local_dofs(&tet_edges[t], e_edges);
-        let curl = eval_curl(&geom, &dofs);
-
-        for (local_face, lf) in TET_LOCAL_FACES.iter().enumerate() {
-            let mut tri = [tet[lf[0]], tet[lf[1]], tet[lf[2]]];
-            tri.sort_unstable();
-            let &(n_inside_adj, _n_total) = face_count
-                .get(&(tri[0], tri[1], tri[2]))
-                .expect("face derived from tet must be counted");
-            // A surface face has exactly one inside-tet neighbor.
-            if n_inside_adj != 1 {
-                continue;
-            }
-
-            let p0 = mesh.nodes[tet[lf[0]] as usize];
-            let p1 = mesh.nodes[tet[lf[1]] as usize];
-            let p2 = mesh.nodes[tet[lf[2]] as usize];
-            let mut normal = cross(sub(p1, p0), sub(p2, p0));
-            let area = 0.5 * dot(normal, normal).sqrt();
-            // Orient outward: away from the opposite vertex.
-            let opposite = geom.verts[local_face];
-            let face_centroid: [f64; 3] = std::array::from_fn(|k| (p0[k] + p1[k] + p2[k]) / 3.0);
-            if dot(normal, sub(face_centroid, opposite)) < 0.0 {
-                normal = [-normal[0], -normal[1], -normal[2]];
-            }
-            let n_len = dot(normal, normal).sqrt();
-            let n_hat = [normal[0] / n_len, normal[1] / n_len, normal[2] / n_len];
-
-            let mut lambda = [0.0_f64; 4];
-            for &lv in lf {
-                lambda[lv] = 1.0 / 3.0;
-            }
-            let e = eval_field_at_bary(&geom, &dofs, lambda);
-
-            // (E × C*) · n̂ with C = ∇×E; ½ Re(E×H*) = (1/2ω) Im[(E×C*)·n̂].
-            let cc = [curl[0].conj(), curl[1].conj(), curl[2].conj()];
-            let exc = [
-                e[1] * cc[2] - e[2] * cc[1],
-                e[2] * cc[0] - e[0] * cc[2],
-                e[0] * cc[1] - e[1] * cc[0],
-            ];
-            let s_n = (exc[0] * c64::new(n_hat[0], 0.0)
-                + exc[1] * c64::new(n_hat[1], 0.0)
-                + exc[2] * c64::new(n_hat[2], 0.0))
-            .im / (2.0 * omega);
-            p_flux += area * s_n;
-        }
+    for face in faces {
+        let (e, curl) = eval_face_fields(face, e_edges);
+        let n_hat = face.n_hat;
+        // (E × C*) · n̂ with C = ∇×E; ½ Re(E×H*) = (1/2ω) Im[(E×C*)·n̂].
+        let cc = [curl[0].conj(), curl[1].conj(), curl[2].conj()];
+        let exc = [
+            e[1] * cc[2] - e[2] * cc[1],
+            e[2] * cc[0] - e[0] * cc[2],
+            e[0] * cc[1] - e[1] * cc[0],
+        ];
+        let s_n = (exc[0] * c64::new(n_hat[0], 0.0)
+            + exc[1] * c64::new(n_hat[1], 0.0)
+            + exc[2] * c64::new(n_hat[2], 0.0))
+        .im / (2.0 * omega);
+        p_flux += face.area * s_n;
     }
     p_flux
 }
@@ -648,11 +543,67 @@ pub(crate) fn box_surface_samples(
     box_lo: [f64; 3],
     box_hi: [f64; 3],
 ) -> Vec<BoxFaceSample> {
-    use std::collections::HashMap;
-
     let edges = mesh.edges();
     assert_eq!(e_edges.len(), edges.len(), "one DOF per global edge");
-    let tet_edges = mesh.tet_edges();
+
+    // H = (i/ω)·∇×E.
+    let i_over_omega = c64::new(0.0, 1.0 / omega);
+    box_surface_faces(mesh, box_lo, box_hi)
+        .into_iter()
+        .map(|face| {
+            let (e, curl) = eval_face_fields(&face, e_edges);
+            BoxFaceSample {
+                n_hat: face.n_hat,
+                area: face.area,
+                centroid: face.centroid,
+                e,
+                h: [
+                    i_over_omega * curl[0],
+                    i_over_omega * curl[1],
+                    i_over_omega * curl[2],
+                ],
+            }
+        })
+        .collect()
+}
+
+/// One Huygens-box surface face together with the **linear field maps**
+/// that produce its [`BoxFaceSample`] fields from the edge DOFs: the
+/// tangential `E` and `∇×E` on the face are `Σ_slot d_slot · e_basis[slot]`
+/// and `Σ_slot d_slot · curl_basis[slot]`, with `d_slot = sign · e_edges[idx]`
+/// (see [`local_dofs`]). Exposing the maps (instead of only their values at
+/// one field) is what lets the far-field figure of merit build its
+/// edge-space cotangent without re-deriving any Whitney algebra.
+pub(crate) struct BoxFaceBasis {
+    /// Index of the inside tet the face belongs to.
+    pub(crate) tet: usize,
+    /// Global edge index and orientation sign of the inside tet's six edges.
+    pub(crate) tet_edges: [(u32, i8); 6],
+    /// Outward unit normal `n̂`.
+    pub(crate) n_hat: [f64; 3],
+    /// Face area.
+    pub(crate) area: f64,
+    /// Face centroid `r'`.
+    pub(crate) centroid: [f64; 3],
+    /// Whitney basis value `W_slot(r')` for each local edge slot.
+    pub(crate) e_basis: [[f64; 3]; 6],
+    /// Whitney curl `∇×W_slot` (constant per tet) for each local edge slot.
+    pub(crate) curl_basis: [[f64; 3]; 6],
+}
+
+/// Walk the closed Huygens-box surface (the **identical selector**
+/// [`flux_power_box`] uses: tets whose centroid is inside
+/// `[box_lo, box_hi]`, faces with exactly one inside-tet neighbour) and
+/// return one [`BoxFaceBasis`] per surface face.
+///
+/// # Panics
+///
+/// Panics on an empty box or an all-inside box (empty surface).
+pub(crate) fn box_surface_faces(
+    mesh: &TetMesh,
+    box_lo: [f64; 3],
+    box_hi: [f64; 3],
+) -> Vec<BoxFaceBasis> {
     let centroids = crate::assembly::nedelec::tet_centroids(mesh);
 
     let in_box = |c: &[f64; 3]| (0..3).all(|k| c[k] >= box_lo[k] && c[k] <= box_hi[k]);
@@ -665,41 +616,48 @@ pub(crate) fn box_surface_samples(
         inside.iter().any(|&b| !b),
         "all tets inside the box [{box_lo:?}, {box_hi:?}]; surface is empty"
     );
+    enclosed_surface_faces(mesh, &inside)
+}
 
-    let mut face_count: HashMap<(u32, u32, u32), (u8, u8)> = HashMap::new();
+/// Walk the closed polyhedral surface bounding the tets flagged in
+/// `inside` (faces with exactly one inside-tet neighbour) and return one
+/// [`BoxFaceBasis`] per surface face, in `mesh.tets` / [`TET_LOCAL_FACES`]
+/// order. The single surface walker behind [`box_surface_faces`],
+/// [`scattered_flux_power`] and [`flux_power_box`]. The caller validates
+/// that `inside` is neither empty nor all-true.
+fn enclosed_surface_faces(mesh: &TetMesh, inside: &[bool]) -> Vec<BoxFaceBasis> {
+    use std::collections::HashMap;
+
+    let tet_edges = mesh.tet_edges();
+
+    // Face key (sorted vertex triple) → number of *inside* adjacent tets.
+    let mut face_count: HashMap<[u32; 3], u8> = HashMap::new();
     for (t, tet) in mesh.tets.iter().enumerate() {
         for lf in &TET_LOCAL_FACES {
-            let mut tri = [tet[lf[0]], tet[lf[1]], tet[lf[2]]];
-            tri.sort_unstable();
-            let entry = face_count.entry((tri[0], tri[1], tri[2])).or_insert((0, 0));
+            let key = sorted3([tet[lf[0]], tet[lf[1]], tet[lf[2]]]);
+            let entry = face_count.entry(key).or_insert(0);
             if inside[t] {
-                entry.0 += 1;
+                *entry += 1;
             }
-            entry.1 += 1;
         }
     }
 
-    // H = (i/ω)·∇×E.
-    let i_over_omega = c64::new(0.0, 1.0 / omega);
-    let mut samples = Vec::new();
+    let mut faces = Vec::new();
     for (t, tet) in mesh.tets.iter().enumerate() {
         if !inside[t] {
             continue;
         }
         let geom = tet_geometry(mesh, tet);
-        let dofs = local_dofs(&tet_edges[t], e_edges);
-        let curl = eval_curl(&geom, &dofs);
-        let h = [
-            i_over_omega * curl[0],
-            i_over_omega * curl[1],
-            i_over_omega * curl[2],
-        ];
+        let curl_basis: [[f64; 3]; 6] = std::array::from_fn(|slot| {
+            let (a, b) = TET_LOCAL_EDGES[slot];
+            let w = cross(geom.grad[a], geom.grad[b]);
+            [2.0 * w[0], 2.0 * w[1], 2.0 * w[2]]
+        });
 
         for (local_face, lf) in TET_LOCAL_FACES.iter().enumerate() {
-            let mut tri = [tet[lf[0]], tet[lf[1]], tet[lf[2]]];
-            tri.sort_unstable();
-            let &(n_inside_adj, _n_total) = face_count
-                .get(&(tri[0], tri[1], tri[2]))
+            let key = sorted3([tet[lf[0]], tet[lf[1]], tet[lf[2]]]);
+            let n_inside_adj = *face_count
+                .get(&key)
                 .expect("face derived from tet must be counted");
             if n_inside_adj != 1 {
                 continue;
@@ -710,6 +668,8 @@ pub(crate) fn box_surface_samples(
             let p2 = mesh.nodes[tet[lf[2]] as usize];
             let mut normal = cross(sub(p1, p0), sub(p2, p0));
             let area = 0.5 * dot(normal, normal).sqrt();
+            // Orient outward: away from the opposite vertex (the local
+            // vertex not on this face, i.e. local index `local_face`).
             let opposite = geom.verts[local_face];
             let face_centroid: [f64; 3] = std::array::from_fn(|k| (p0[k] + p1[k] + p2[k]) / 3.0);
             if dot(normal, sub(face_centroid, opposite)) < 0.0 {
@@ -718,22 +678,48 @@ pub(crate) fn box_surface_samples(
             let n_len = dot(normal, normal).sqrt();
             let n_hat = [normal[0] / n_len, normal[1] / n_len, normal[2] / n_len];
 
+            // Barycentric coordinates of the face centroid: 1/3 on the
+            // three face vertices, 0 on the opposite one.
             let mut lambda = [0.0_f64; 4];
             for &lv in lf {
                 lambda[lv] = 1.0 / 3.0;
             }
-            let e = eval_field_at_bary(&geom, &dofs, lambda);
+            let e_basis: [[f64; 3]; 6] = std::array::from_fn(|slot| {
+                let (a, b) = TET_LOCAL_EDGES[slot];
+                std::array::from_fn(|k| lambda[a] * geom.grad[b][k] - lambda[b] * geom.grad[a][k])
+            });
 
-            samples.push(BoxFaceSample {
+            faces.push(BoxFaceBasis {
+                tet: t,
+                tet_edges: tet_edges[t],
                 n_hat,
                 area,
                 centroid: face_centroid,
-                e,
-                h,
+                e_basis,
+                curl_basis,
             });
         }
     }
-    samples
+    faces
+}
+
+/// Nodes of every Huygens-box **surface tet** (an inside tet owning at least
+/// one surface face), as a per-node mask.
+///
+/// The far-field transform reads `E`, `∇×E`, the face normal/area/centroid
+/// from exactly these tets, so holding these nodes fixed makes the whole
+/// near-to-far map geometry-constant (`∂NTFF/∂X|_x = 0`): the only dependence
+/// of the far field on a node motion is then through the solved edge DOFs,
+/// which the shape adjoint already differentiates. Pin them (e.g. in the
+/// mesh-morph `fixed_zero` set) alongside the PML shell.
+pub fn box_surface_tet_nodes(mesh: &TetMesh, box_lo: [f64; 3], box_hi: [f64; 3]) -> Vec<bool> {
+    let mut pinned = vec![false; mesh.n_nodes()];
+    for face in box_surface_faces(mesh, box_lo, box_hi) {
+        for &n in &mesh.tets[face.tet] {
+            pinned[n as usize] = true;
+        }
+    }
+    pinned
 }
 
 /// Normalize a power to a Mie efficiency:
@@ -902,7 +888,8 @@ pub fn solve_scattered_field_matched_upml(
     omega: f64,
     j_at: impl Fn(usize, [f64; 3]) -> [c64; 3],
 ) -> Result<DrivenSolution, DrivenError> {
-    use crate::eigen::complex::{solve_with_lu, spmv};
+    use crate::eigen::complex::spmv;
+    use crate::sparse_ops::lu_solve;
 
     let n_tets = mesh.n_tets();
     if tet_physical_tags.len() != n_tets {
@@ -1044,7 +1031,7 @@ pub fn solve_scattered_field_matched_upml(
         .sp_lu()
         .map_err(|e| DrivenError::Factorization(format!("{e:?}")))?;
     let mut x_int = vec![c64::new(0.0, 0.0); n_interior];
-    solve_with_lu(&lu, &b_int, &mut x_int).map_err(|e| DrivenError::Solve(format!("{e}")))?;
+    lu_solve(&lu, &b_int, &mut x_int);
 
     // Post-solve residual check (same health metric as driven_solve).
     let mut ax = vec![c64::new(0.0, 0.0); n_interior];
@@ -1178,6 +1165,81 @@ mod tests {
         let e_rot = dofs_of(&|r| [-r[1], r[0], 0.0]);
         let got = e_norm_sq_integral(&mesh, &tags, 7, &e_rot);
         assert!((got - 2.0 / 3.0).abs() < 1e-12, "rotational: {got}");
+    }
+
+    /// `dielectric_loss_power` is exact `0.0` for a real `eps_r` and a
+    /// nonzero field, matches `½ ω |Im ε| ∫|E|² dV`, and scales linearly
+    /// in `omega` and `|Im ε|`.
+    #[test]
+    fn dielectric_loss_power_is_zero_lossless_and_linear_in_omega_and_im_eps() {
+        let mesh = cube_tet_mesh(2, 1.0);
+        let tags = vec![7_i32; mesh.n_tets()];
+        let edges = mesh.edges();
+        let e0 = [0.3_f64, -1.1, 0.7];
+        let e_const: Vec<c64> = edges
+            .iter()
+            .map(|e| {
+                let p = mesh.nodes[e[0] as usize];
+                let q = mesh.nodes[e[1] as usize];
+                c64::new(dot(e0, sub(q, p)), 0.0)
+            })
+            .collect();
+        let e_norm_sq = dot(e0, e0);
+
+        // Lossless control: exact 0.0 for real eps_r (both +0.0 and -0.0).
+        let omega = 1.25;
+        assert_eq!(
+            dielectric_loss_power(&mesh, &tags, 7, omega, c64::new(2.2, 0.0), &e_const),
+            0.0
+        );
+        assert_eq!(
+            dielectric_loss_power(&mesh, &tags, 7, omega, c64::new(2.2, -0.0), &e_const),
+            0.0
+        );
+
+        // Lossy baseline with passive sign convention ε = ε′(1 − j tan δ).
+        let eps_im = 2.2 * 0.02;
+        let eps = c64::new(2.2, -eps_im);
+        let p_base = dielectric_loss_power(&mesh, &tags, 7, omega, eps, &e_const);
+        let p_want = 0.5 * omega * eps_im * e_norm_sq;
+        assert!(
+            (p_base - p_want).abs() < 1e-12 * p_want,
+            "baseline: got {p_base}, want {p_want}"
+        );
+
+        // Unmatched tag gives 0.0.
+        assert_eq!(
+            dielectric_loss_power(&mesh, &tags, 8, omega, eps, &e_const),
+            0.0
+        );
+
+        // Linear scaling in omega.
+        let alpha = 2.7;
+        let p_omega = dielectric_loss_power(&mesh, &tags, 7, alpha * omega, eps, &e_const);
+        assert!(
+            (p_omega - alpha * p_base).abs() < 1e-12 * p_omega,
+            "omega scaling: got {p_omega}, want {}",
+            alpha * p_base
+        );
+
+        // Linear scaling in |Im ε|, invariant to Re ε and sign of Im ε.
+        let beta = 3.5;
+        let p_im = dielectric_loss_power(
+            &mesh,
+            &tags,
+            7,
+            omega,
+            c64::new(4.4, -beta * eps_im),
+            &e_const,
+        );
+        assert!(
+            (p_im - beta * p_base).abs() < 1e-12 * p_im,
+            "|Im eps| scaling: got {p_im}, want {}",
+            beta * p_base
+        );
+        let p_pos_im =
+            dielectric_loss_power(&mesh, &tags, 7, omega, c64::new(2.2, eps_im), &e_const);
+        assert_eq!(p_pos_im, p_base);
     }
 
     /// Barycentric gradients sum to zero and satisfy

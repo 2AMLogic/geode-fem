@@ -49,13 +49,13 @@
 //! Spec validation (unsupported analyses / kinds / combinations) is at the
 //! bottom.
 
+#[path = "support/msh.rs"]
+mod msh;
 #[path = "support/scratch.rs"]
 mod scratch_support;
 
 use scratch_support::{Scratch, ScratchFile};
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
 
 use geode_core::assembly::electrostatic::EPS_0;
 use geode_core::driven::ports::extruded_rect_waveguide_mesh;
@@ -71,39 +71,20 @@ fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
 
-fn geode(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_geode"))
-        .args(args)
-        .output()
-        .expect("spawn geode")
-}
+#[path = "support/cli.rs"]
+mod cli_support;
+use cli_support::{f64_at, geode, ok, sensitivity_error_of};
 
+/// Run `geode <sub>` on `spec` and require a successful report.
 fn run_ok(sub: &str, spec: &Path) -> Value {
     let out = geode(&[sub, spec.to_str().unwrap()]);
-    assert!(
-        out.status.success(),
-        "geode {sub} failed ({}):\nstderr: {}\nstdout: {}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr),
-        String::from_utf8_lossy(&out.stdout)
-    );
-    serde_json::from_slice(&out.stdout).expect("report is JSON")
+    ok(&out, &format!("geode {sub}"))
 }
 
-/// Run and require a failure with `code`; return the message.
+/// Run `geode <sub>` on `spec`, require a failure with `code`; return the
+/// message.
 fn run_err(sub: &str, spec: &Path, code: &str) -> String {
-    let out = geode(&[sub, spec.to_str().unwrap()]);
-    assert!(!out.status.success(), "geode {sub} unexpectedly succeeded");
-    let v: Value = serde_json::from_slice(&out.stdout).expect("error report is JSON");
-    assert_eq!(v["kind"], "error");
-    assert_eq!(v["error"]["code"], code, "{v:#}");
-    let msg = v["error"]["message"].as_str().unwrap().to_string();
-    assert!(!msg.contains("  "), "stray whitespace: {msg:?}");
-    msg
-}
-
-fn f(v: &Value) -> f64 {
-    v.as_f64().unwrap_or_else(|| panic!("not a number: {v}"))
+    sensitivity_error_of(&geode(&[sub, spec.to_str().unwrap()]), code)
 }
 
 fn rel(a: f64, b: f64) -> f64 {
@@ -145,14 +126,14 @@ fn checked_sensitivities(report: &Value) -> &Value {
     let s = &report["sensitivities"];
     assert!(s.is_object(), "no sensitivities block: {report:#}");
     let fd = &s["fd_check"];
-    assert_eq!(f(&fd["relative_step"]), 1e-4);
-    assert_eq!(f(&fd["tolerance"]), FD_REL_TOL);
-    assert!(f(&fd["max_rel_error"]) <= FD_REL_TOL);
+    assert_eq!(f64_at(&fd["relative_step"]), 1e-4);
+    assert_eq!(f64_at(&fd["tolerance"]), FD_REL_TOL);
+    assert!(f64_at(&fd["max_rel_error"]) <= FD_REL_TOL);
     let n_params = s["parameters"].as_array().unwrap().len();
     assert_eq!(fd["n_forward_solves"], 2 * n_params);
     for e in s["entries"].as_array().unwrap() {
-        let (g, g_fd) = (f(&e["gradient"]), f(&e["fd_gradient"]));
-        let r = f(&e["fd_rel_error"]);
+        let (g, g_fd) = (f64_at(&e["gradient"]), f64_at(&e["fd_gradient"]));
+        let r = f64_at(&e["fd_rel_error"]);
         assert!(r <= FD_REL_TOL, "entry {e}: adjoint {g:e} vs FD {g_fd:e}");
         eprintln!(
             "  param {} {:?}: gradient {g:.6e}, FD {g_fd:.6e}, rel {r:.2e}",
@@ -170,7 +151,7 @@ fn entry(s: &Value, parameter: usize, index: &[usize]) -> (f64, f64) {
         .iter()
         .find(|e| e["parameter"] == parameter && e["index"] == json!(index))
         .unwrap_or_else(|| panic!("no entry ({parameter}, {index:?})"));
-    (f(&e["value"]), f(&e["gradient"]))
+    (f64_at(&e["value"]), f64_at(&e["gradient"]))
 }
 
 // ---------------------------------------------------------------------
@@ -190,8 +171,8 @@ fn capacitance_gradient_matches_fd_euler_and_closed_form() {
     let params = s["parameters"].as_array().unwrap();
     assert_eq!(params[0]["physical_group"], "dielectric_inner");
     assert_eq!(params[0]["kind"], "eps_r");
-    assert_eq!(f(&params[0]["value"]), 2.0);
-    assert_eq!(f(&params[1]["value"]), 1.0);
+    assert_eq!(f64_at(&params[0]["value"]), 2.0);
+    assert_eq!(f64_at(&params[1]["value"]), 1.0);
     assert_eq!(s["entries"].as_array().unwrap().len(), 2);
 
     let (c, g_in) = entry(s, 0, &[]);
@@ -219,7 +200,67 @@ fn capacitance_gradient_matches_fd_euler_and_closed_form() {
     assert!(rel(g_in, dc1) < 0.02);
     assert!(rel(g_out, dc2) < 0.02);
     // The P2 observable sits next to the P1 matrix the report carries.
-    assert!(rel(c, f(&r["c_farad"][0][0])) < 0.02);
+    assert!(rel(c, f64_at(&r["c_farad"][0][0])) < 0.02);
+}
+
+#[test]
+fn triax_p2_capacitance_matrix_gradient_matches_fd_and_shielding() {
+    let spec = edited("capacitance_coax_sensitivity_smoke.json", "triax", |v| {
+        v["capacitance"]["terminals"] = json!(["inner", "shield"]);
+        v["sensitivity"].as_object_mut().unwrap().remove("fd_check");
+        v["materials"].as_array_mut().unwrap().push(json!({
+            "physical_group": "dielectric_outer", "eps_r": [3.0, 0.0]
+        }));
+    });
+    let report = ok(
+        &geode(&["capacitance", spec.to_str().unwrap(), "--check-gradient"]),
+        "triax gradient",
+    );
+    let s = checked_sensitivities(&report);
+    assert_eq!(s["observable"], "c_farad_p2");
+    assert_eq!(s["entries"].as_array().unwrap().len(), 8);
+    let (c00, _) = entry(s, 0, &[0, 0]);
+    assert!(c00 > 0.0);
+    for i in 0..2 {
+        for j in 0..2 {
+            let (c, inner) = entry(s, 0, &[i, j]);
+            let (_, outer) = entry(s, 1, &[i, j]);
+            assert_eq!((c, inner), entry(s, 0, &[j, i]));
+            assert_eq!((c, outer), entry(s, 1, &[j, i]));
+            assert!(rel(2.0 * inner + 3.0 * outer, c) < EULER_REL_TOL);
+            if (i, j) == (1, 1) {
+                assert!(outer > 0.0);
+                assert!(c > c00);
+            } else {
+                assert!(outer.abs() < EULER_REL_TOL * c00);
+            }
+        }
+    }
+    // A closed shield isolates the inner conductor from the outer ground.
+    let (mutual, _) = entry(s, 0, &[0, 1]);
+    assert!(rel(mutual, -c00) < EULER_REL_TOL);
+    // Only the outer dielectric changes the shield-to-ground row sum.
+    let (_, inner_mutual) = entry(s, 0, &[1, 0]);
+    let (_, inner_self) = entry(s, 0, &[1, 1]);
+    assert!((inner_mutual + inner_self).abs() < EULER_REL_TOL * c00);
+    let (_, outer_mutual) = entry(s, 1, &[1, 0]);
+    let (_, outer_self) = entry(s, 1, &[1, 1]);
+    let outer_coax = 2.0 * std::f64::consts::PI * EPS_0 * 1e-3 / (2.5_f64 / 1.6).ln();
+    assert!(rel(outer_mutual + outer_self, outer_coax) < 0.02);
+}
+
+#[test]
+fn capacitance_rejects_unrepresentable_si_gradient_without_fd_check() {
+    let spec = edited(
+        "capacitance_coax_sensitivity_smoke.json",
+        "underflow",
+        |v| {
+            v["mesh"]["length_unit_m"] = json!(1e-300);
+            v["sensitivity"].as_object_mut().unwrap().remove("fd_check");
+        },
+    );
+    let message = run_err("capacitance", &spec, "solve_failed");
+    assert!(message.contains("energy underflow in SI"), "{message}");
 }
 
 // ---------------------------------------------------------------------
@@ -237,13 +278,13 @@ fn inductance_gradient_matches_fd_and_euler() {
     assert_eq!(s["observable_unit"], "H");
     assert_eq!(s["method"], "self_adjoint_energy");
     let params = s["parameters"].as_array().unwrap();
-    let nu: Vec<f64> = params.iter().map(|p| f(&p["value"])).collect();
+    let nu: Vec<f64> = params.iter().map(|p| f64_at(&p["value"])).collect();
     assert_eq!(nu, [0.5, 1.0, 1.0], "core mu_r = 2 → nu_r = 0.5");
     assert_eq!(s["entries"].as_array().unwrap().len(), 3 * 4);
 
     for i in 0..2 {
         for j in 0..2 {
-            let l_report = f(&r["l_henry"][i][j]);
+            let l_report = f64_at(&r["l_henry"][i][j]);
             let mut euler = 0.0;
             for (k, nu_k) in nu.iter().enumerate() {
                 let (value, g) = entry(s, k, &[i, j]);
@@ -261,7 +302,7 @@ fn inductance_gradient_matches_fd_and_euler() {
     // Physics: −ν_k ∂L_00/∂ν_k / L_00 is region k's share of the core
     // path's magnetic energy — all positive, the external field in the
     // gaps carrying more than the core's internal field.
-    let share = |k: usize| -nu[k] * entry(s, k, &[0, 0]).1 / f(&r["l_henry"][0][0]);
+    let share = |k: usize| -nu[k] * entry(s, k, &[0, 0]).1 / f64_at(&r["l_henry"][0][0]);
     assert!((0..3).all(|k| share(k) > 0.0));
     assert!(
         share(2) > share(0),
@@ -282,7 +323,7 @@ fn inductance_mu_r_parameter_is_the_nu_r_chain_rule() {
     let mu = run_ok("inductance", &spec);
     let s_mu = checked_sensitivities(&mu);
     assert_eq!(s_mu["parameters"][0]["kind"], "mu_r");
-    assert_eq!(f(&s_mu["parameters"][0]["value"]), 2.0);
+    assert_eq!(f64_at(&s_mu["parameters"][0]["value"]), 2.0);
     let nu = run_ok(
         "inductance",
         &fixtures().join("inductance_triax_sensitivity_smoke.toml"),
@@ -311,64 +352,14 @@ fn write_msh(
     region_of: &[usize],
     surfaces: &[(i32, &str, &[[u32; 3]])],
 ) -> String {
-    let mut s = String::from("$MeshFormat\n4.1 0 8\n$EndMeshFormat\n$PhysicalNames\n");
-    let _ = writeln!(s, "{}", surfaces.len() + 2);
-    for (tag, name, _) in surfaces {
-        let _ = writeln!(s, "2 {tag} \"{name}\"");
-    }
-    s.push_str("3 1 \"front\"\n3 2 \"back\"\n$EndPhysicalNames\n");
-    let _ = writeln!(s, "$Entities\n0 0 {} 2", surfaces.len());
-    for (i, (tag, _, _)) in surfaces.iter().enumerate() {
-        let _ = writeln!(s, "{} 0 0 0 1 1 1 1 {tag} 0", i + 1);
-    }
-    for vol in 1..=2 {
-        let _ = writeln!(s, "{vol} 0 0 0 1 1 1 1 {vol} 0");
-    }
-    s.push_str("$EndEntities\n");
-    let n = nodes.len();
-    let _ = writeln!(s, "$Nodes\n1 {n} 1 {n}\n3 1 0 {n}");
-    for i in 1..=n {
-        let _ = writeln!(s, "{i}");
-    }
-    for p in nodes {
-        let _ = writeln!(s, "{:.17e} {:.17e} {:.17e}", p[0], p[1], p[2]);
-    }
-    let n_tris: usize = surfaces.iter().map(|(_, _, t)| t.len()).sum();
-    let n_el = n_tris + tets.len();
-    let _ = writeln!(
-        s,
-        "$EndNodes\n$Elements\n{} {n_el} 1 {n_el}",
-        surfaces.len() + 2
-    );
-    let mut id = 1;
-    for (i, (_, _, tris)) in surfaces.iter().enumerate() {
-        let _ = writeln!(s, "2 {} 2 {}", i + 1, tris.len());
-        for t in *tris {
-            let _ = writeln!(s, "{id} {} {} {}", t[0] + 1, t[1] + 1, t[2] + 1);
-            id += 1;
-        }
-    }
-    for vol in 0..2 {
-        let block: Vec<&[u32; 4]> = tets
-            .iter()
+    let block = |vol: usize| -> Vec<[u32; 4]> {
+        tets.iter()
             .zip(region_of)
-            .filter_map(|(t, &r)| (r == vol).then_some(t))
-            .collect();
-        let _ = writeln!(s, "3 {} 4 {}", vol + 1, block.len());
-        for t in block {
-            let _ = writeln!(
-                s,
-                "{id} {} {} {} {}",
-                t[0] + 1,
-                t[1] + 1,
-                t[2] + 1,
-                t[3] + 1
-            );
-            id += 1;
-        }
-    }
-    s.push_str("$EndElements\n");
-    s
+            .filter_map(|(t, &r)| (r == vol).then_some(*t))
+            .collect()
+    };
+    let (front, back) = (block(0), block(1));
+    msh::write_msh_volumes(nodes, &[(1, "front", &front), (2, "back", &back)], surfaces)
 }
 
 /// A closed PEC box cavity `[0,a]×[0,b]×[0,len]` (hex grid `nx×ny×nz`,
@@ -433,7 +424,7 @@ fn eigen_frequency_gradient_matches_fd_and_euler() {
     assert_eq!(s["method"], "hellmann_feynman");
     assert_eq!(s["entries"].as_array().unwrap().len(), 2 * 2);
     for m in 0..2 {
-        let f_report = f(&r["modes"][m]["frequency_hz"]);
+        let f_report = f64_at(&r["modes"][m]["frequency_hz"]);
         let (f0, g_front) = entry(s, 0, &[m]);
         let (_, g_back) = entry(s, 1, &[m]);
         assert!(rel(f0, f_report) < 1e-12, "mode {m}: value vs report");
@@ -446,6 +437,74 @@ fn eigen_frequency_gradient_matches_fd_and_euler() {
             "mode {m}: Σ ε ∂f/∂ε {euler:e} vs −f/2 {:e}",
             -0.5 * f0
         );
+    }
+}
+
+/// Lossy / open eigen (issue #1329): the same PEC box with lossy fills in
+/// both halves. `∂f/∂Re ε` and `∂Q/∂Re ε` from the unconjugated
+/// Hellmann–Feynman on the complex-symmetric pencil, each held to the
+/// shipped forward's central FD (`fd_check`: f in the generic check, Q in
+/// the lossy path's own check on the cached re-solves).
+#[test]
+fn lossy_eigen_frequency_and_q_gradients_match_fd() {
+    let spec = box_cavity_spec("eigen-lossy", 2.0, 1.0, [8, 4, 6], &[0, 1]);
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&*spec).unwrap()).unwrap();
+    v["materials"] = json!([
+        {"physical_group": "front", "eps_r": [2.0, -0.05]},
+        {"physical_group": "back", "eps_r": [1.0, -0.02]}
+    ]);
+    std::fs::write(&*spec, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+    let r = run_ok("eigen", &spec);
+    assert_eq!(r["solver"]["pencil"], "complex_symmetric");
+    let s = checked_sensitivities(&r);
+    assert_eq!(s["observable"], "frequency_hz");
+    assert_eq!(s["method"], "hellmann_feynman_unconjugated");
+    assert_eq!(s["entries"].as_array().unwrap().len(), 2 * 2);
+    for e in s["entries"].as_array().unwrap() {
+        let m = e["index"][0].as_u64().unwrap() as usize;
+        let mode = &r["modes"][m];
+        assert!(
+            rel(f64_at(&e["value"]), f64_at(&mode["frequency_hz"])) < 1e-12,
+            "{e}"
+        );
+        assert!(
+            rel(f64_at(&e["q_value"]), f64_at(&mode["q"])) < 1e-12,
+            "{e}"
+        );
+        let (dq, dq_fd) = (f64_at(&e["q_gradient"]), f64_at(&e["q_fd_gradient"]));
+        let q_err = f64_at(&e["q_fd_rel_error"]);
+        eprintln!(
+            "  Q param {} mode {m}: {dq:.6e} vs FD {dq_fd:.6e} (rel {q_err:.2e})",
+            e["parameter"]
+        );
+        assert!(q_err <= FD_REL_TOL, "entry {e}");
+        // More real permittivity lowers the resonance.
+        assert!(f64_at(&e["gradient"]) < 0.0, "{e}");
+    }
+}
+
+/// Open eigen with a box UPML frozen at the shift (fixed `Λ`, issue
+/// #1329): `ε_tensor = ε Λ` is linear in the substrate's scalar `ε`, so the
+/// same unconjugated Hellmann–Feynman applies. `∂f/∂ε` and `∂Q/∂ε` of the
+/// three open quasi-modes against the shipped forward's FD (each FD solve
+/// re-uses the frozen `Λ`).
+#[test]
+fn open_upml_eigen_frequency_and_q_gradients_match_fd() {
+    let spec = edited("patch_eigen_upml_smoke.json", "upml-sens", |v| {
+        v["sensitivity"] = json!({
+            "parameters": [{"kind": "eps_r", "physical_group": "substrate"}],
+            "modes": [0, 1, 2],
+            "fd_check": {}
+        });
+    });
+    let r = run_ok("eigen", &spec);
+    assert!(r["solver"]["upml_reference_k0"].is_number(), "{r:#}");
+    let s = checked_sensitivities(&r);
+    for e in s["entries"].as_array().unwrap() {
+        let m = e["index"][0].as_u64().unwrap() as usize;
+        assert!(rel(f64_at(&e["value"]), f64_at(&r["modes"][m]["frequency_hz"])) < 1e-12);
+        assert!(rel(f64_at(&e["q_value"]), f64_at(&r["modes"][m]["q"])) < 1e-12);
+        assert!(f64_at(&e["q_fd_rel_error"]) <= FD_REL_TOL, "{e}");
     }
 }
 
@@ -480,14 +539,14 @@ fn driven_s11_gradient_matches_fd_and_report() {
     assert_eq!(s["method"], "adjoint_port_loaded");
     let params = s["parameters"].as_array().unwrap();
     assert_eq!(params[0]["physical_group"], "substrate");
-    assert_eq!(f(&params[0]["value"]), 11.9);
-    assert_eq!(f(&params[1]["value"]), 4.0);
+    assert_eq!(f64_at(&params[0]["value"]), 11.9);
+    assert_eq!(f64_at(&params[1]["value"]), 4.0);
     let results = r["results"].as_array().unwrap();
     assert_eq!(results.len(), 2);
     assert_eq!(s["entries"].as_array().unwrap().len(), 2 * 2);
     for (i, row) in results.iter().enumerate() {
         let s11 = &row["s"][0][0];
-        let s11_sq = f(&s11[0]).powi(2) + f(&s11[1]).powi(2);
+        let s11_sq = f64_at(&s11[0]).powi(2) + f64_at(&s11[1]).powi(2);
         assert!(s11_sq > 0.0 && s11_sq < 1.0, "row {i}: |S11|² = {s11_sq}");
         for k in 0..2 {
             let (value, g) = entry(s, k, &[i]);
@@ -502,7 +561,7 @@ fn driven_s11_gradient_matches_fd_and_report() {
                 .iter()
                 .find(|e| e["parameter"] == k && e["index"] == json!([i]))
                 .unwrap();
-            let fd = f(&e["fd_gradient"]);
+            let fd = f64_at(&e["fd_gradient"]);
             assert!(g != 0.0 && fd != 0.0, "row {i} param {k}: zero gradient");
             // Unfloored: the plain relative adjoint-vs-FD disagreement.
             assert!(
@@ -529,12 +588,6 @@ fn check_err(spec: &Path) -> String {
 #[test]
 fn unsupported_combinations_are_rejected_naming_the_gap() {
     let cap = "capacitance_coax_sensitivity_smoke.json";
-    // N-terminal capacitance matrix: library gap.
-    let msg = check_err(&edited(cap, "nterm", |v| {
-        v["capacitance"]["terminals"] = json!(["inner", "shield"]);
-    }));
-    assert!(msg.contains("exactly one terminal"), "{msg}");
-    assert!(msg.contains("N-terminal"), "{msg}");
     // Wrong parameter kind for the analysis.
     let msg = check_err(&edited(cap, "kind", |v| {
         v["sensitivity"]["parameters"][0]["kind"] = json!("nu_r");
@@ -573,7 +626,7 @@ fn unsupported_combinations_are_rejected_naming_the_gap() {
 }
 
 #[test]
-fn unsupported_driven_extract_and_lossy_eigen_sensitivity_are_rejected() {
+fn unsupported_driven_and_extract_sensitivity_are_rejected() {
     let drv = "driven_spiral_sensitivity_smoke.json";
     // The supported combination passes `geode check` (Leontovich walls
     // included: their term is ε-independent).
@@ -594,10 +647,32 @@ fn unsupported_driven_extract_and_lossy_eigen_sensitivity_are_rejected() {
         msg.contains("does not support `absorbing_regions`"),
         "{msg}"
     );
-    // Adaptive sweep (ROM-interpolated rows).
-    let msg = check_err(&edited(drv, "adaptive", |v| {
-        v["sweep"] = json!({"adaptive": {}});
-    }));
+    // Lumped + adaptive + sensitivity now runs: the Phase 4 bypass
+    // (issue #1627) reports the ROM sweep rows next to full-order
+    // gradients (run through in `adaptive_sweep_golden.rs`).
+    let ok = geode(&[
+        "check",
+        edited(drv, "adaptive-bypass", |v| {
+            v["sweep"] = json!({"adaptive": {}});
+        })
+        .to_str()
+        .unwrap(),
+    ]);
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stdout)
+    );
+    // Wave / hybrid ports keep the Phase 4 rejection (their PROM is
+    // non-affine, #804): message unchanged.
+    let msg = check_err(&edited(
+        "waveguide_mixed_smoke.json",
+        "adaptive-wave",
+        |v| {
+            v["sensitivity"] = json!({"parameters": [{"kind": "eps_r", "physical_group": "x"}]});
+            v["sweep"] = json!({"adaptive": {}});
+        },
+    ));
     assert!(msg.contains("does not support `sweep.adaptive`"), "{msg}");
     // Iterative solver.
     let msg = check_err(&edited(drv, "iterative", |v| {
@@ -614,13 +689,23 @@ fn unsupported_driven_extract_and_lossy_eigen_sensitivity_are_rejected() {
         v["sensitivity"] = json!({"parameters": [{"kind": "eps_r", "physical_group": "x"}]});
     }));
     assert!(msg.contains("not supported for an `extract` spec"), "{msg}");
-    // Lossy eigen: no complex-eigenvalue (Q) gradient.
-    let msg = check_err(&edited("sphere_lossy_pec_golden.json", "lossy", |v| {
-        v["sensitivity"] = json!({
-            "parameters": [{"kind": "eps_r", "physical_group": "sphere_interior"}]
-        });
-    }));
-    assert!(msg.contains("lossless pencil"), "{msg}");
+    // Lossy / open eigen now differentiates (issue #1329): the spec passes
+    // `geode check`.
+    let ok = geode(&[
+        "check",
+        edited("sphere_lossy_pec_golden.json", "lossy", |v| {
+            v["sensitivity"] = json!({
+                "parameters": [{"kind": "eps_r", "physical_group": "sphere_interior"}]
+            });
+        })
+        .to_str()
+        .unwrap(),
+    ]);
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stdout)
+    );
     // Eigen needs ≥ 2 modes and in-range mode indices.
     let msg = check_err(&edited("sphere_pec_golden.json", "one-mode", |v| {
         v["eigen"]["n_modes"] = json!(1);

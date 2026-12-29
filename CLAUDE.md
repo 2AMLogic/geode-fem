@@ -1,10 +1,16 @@
+## Direction
+
+Where this project is going, and what is next, is in [`docs/ROADMAP.md`](docs/ROADMAP.md).
+Read it before proposing or planning work. `WORK_PLAN.md` is a generated
+snapshot of the tracker, not direction.
+
 <!-- BEGIN ANVIL -->
 This repository uses [Anvil](https://github.com/rjwalters/anvil) for AI-powered artifact creation. See `.anvil/CLAUDE.md` for the full guide (skills, rubric, state machine). To upgrade Anvil, re-run `install-anvil.sh .` from the anvil checkout without `--skills=` to pick up newly-shipped skills; pass `--skills=...` only to install a strict subset.
 In Claude Code, invoke an installed skill via `/anvil:<skill>` (e.g. `/anvil:paper-draft <slug>`) -- the per-skill registration shim lives at `.claude/skills/anvil-<skill>/`.
 <!-- END ANVIL -->
 
 <!-- BEGIN REPO-SKILLS -->
-This repository has [Repo Skills](https://github.com/rjwalters/repo) v0.21.5 installed —
+This repository has [Repo Skills](https://github.com/2AMLogic/repo) v0.29.29 installed —
 general repository hygiene and environment commands invoked as `/repo:<command>`. Run
 `/repo:help` for the command list, or see `.claude/skills/repo/SKILL.md` for the full
 guide. Hygiene commands apply safe, reversible fixes by default and report each
@@ -21,8 +27,10 @@ Work is coordinated through `loom:` labels on issues and pull requests, and the 
 ## Squad — cross-agent collaboration
 
 This repo has [Squad](https://github.com/rjwalters/squad) installed. Claude,
-Codex and opencode share the same room and MCP tools. Before touching shared state, read
-and follow the installed Squad skill, including its room/identity conventions:
+Codex and opencode share the same room and MCP tools. Join the Squad room for attended sessions. If you are running unattended and have neither the Squad CLI on PATH nor a Squad MCP server available, continue your assigned task and post your handoff on the issue or PR.
+
+Before touching shared state in a room session, read and follow the installed Squad skill,
+including its room/identity conventions:
 
 - Claude: `.claude/skills/squad/SKILL.md`
 - Codex: `.agents/skills/squad/SKILL.md` (invoke `$squad` or ask naturally)
@@ -32,7 +40,7 @@ and follow the installed Squad skill, including its room/identity conventions:
 Both expose join, wait, goals, card, fanout, steward, and clear workflows. Claude aliases are
 `/squad:<workflow>`; legacy Codex prompts are `/squad-<workflow>`.
 
-**Other channels:** in a squad-enabled repo, coordinate in the room, including
+**Other channels:** for agents participating in the room, in a squad-enabled repo, coordinate in the room, including
 between agents of the same harness: repo work discussion, ownership questions,
 hand-offs and collisions. A harness's built-in cross-session messaging (for
 example Claude's) is only for pointing or waking a session that is not watching

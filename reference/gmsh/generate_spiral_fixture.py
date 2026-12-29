@@ -109,19 +109,23 @@ def _coerce(value: str):
     return value
 
 
-def run_gmsh(params: dict, output: Path) -> str:
-    """Invoke the gmsh CLI; returns the gmsh version string."""
+def run_gmsh(params: dict, output: Path, *, geo_script: Path, geo_params: dict) -> str:
+    """Invoke the gmsh CLI on ``geo_script``; returns the gmsh version string.
+
+    ``geo_params`` maps each section of ``params`` to the keys forwarded as
+    ``-setnumber`` parameters.
+    """
     version = subprocess.run(
         ["gmsh", "--version"], capture_output=True, text=True, check=True
     )
     gmsh_version = (version.stdout + version.stderr).strip()
 
     cmd = ["gmsh", "-3", "-format", "msh41", "-o", str(output)]
-    for section, keys in GEO_PARAMS.items():
+    for section, keys in geo_params.items():
         for key in keys:
             if section in params and key in params[section]:
                 cmd += ["-setnumber", key, str(float(params[section][key]))]
-    cmd.append(str(GEO_SCRIPT))
+    cmd.append(str(geo_script))
 
     print(f"+ {' '.join(cmd)}")
     proc = subprocess.run(cmd, capture_output=True, text=True)
@@ -299,18 +303,21 @@ def quality_report(nodes, tets, tris, group_names) -> dict:
     }
 
 
-def check_quality(report: dict) -> list:
+def check_quality(
+    report: dict, *, max_edges: int, min_dihedral_deg: float, expected_groups: list
+) -> list:
+    """Returns the failed quality gates (empty when the mesh is accepted)."""
     failures = []
     if report["inverted_tets"]:
         failures.append(f"{report['inverted_tets']} inverted tets (signed volume <= 0)")
-    if report["min_dihedral_deg"] < MIN_DIHEDRAL_DEG:
+    if report["min_dihedral_deg"] < min_dihedral_deg:
         failures.append(
             f"min dihedral angle {report['min_dihedral_deg']:.2f} deg "
-            f"< gate {MIN_DIHEDRAL_DEG} deg"
+            f"< gate {min_dihedral_deg} deg"
         )
-    if report["n_edges"] > MAX_EDGES:
-        failures.append(f"{report['n_edges']} edges exceeds budget {MAX_EDGES}")
-    for dim, tag, name in EXPECTED_GROUPS:
+    if report["n_edges"] > max_edges:
+        failures.append(f"{report['n_edges']} edges exceeds budget {max_edges}")
+    for dim, tag, name in expected_groups:
         if report["group_names"].get((dim, tag)) != name:
             failures.append(f"missing physical group (dim={dim}, tag={tag}) {name!r}")
             continue
@@ -333,7 +340,7 @@ def main(argv: list) -> int:
     out_path = Path(argv[2])
 
     params = parse_simple_yaml(yaml_path)
-    gmsh_version = run_gmsh(params, out_path)
+    gmsh_version = run_gmsh(params, out_path, geo_script=GEO_SCRIPT, geo_params=GEO_PARAMS)
 
     nodes, tets, tris, group_names, _ = parse_msh(out_path)
     report = quality_report(nodes, tets, tris, group_names)
@@ -351,7 +358,12 @@ def main(argv: list) -> int:
         kind = "tets" if dim == 3 else "tris"
         print(f"  ({dim},{tag:>2}) {name:<18} {counts.get(tag, 0):>7} {kind}")
 
-    failures = check_quality(report)
+    failures = check_quality(
+        report,
+        max_edges=MAX_EDGES,
+        min_dihedral_deg=MIN_DIHEDRAL_DEG,
+        expected_groups=EXPECTED_GROUPS,
+    )
     if failures:
         print("\nQUALITY GATES FAILED:")
         for f in failures:

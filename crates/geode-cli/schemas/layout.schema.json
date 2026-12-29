@@ -64,6 +64,14 @@
       "additionalProperties": false,
       "description": "One conductor layer: rectilinear polygons at one z-extent.",
       "properties": {
+        "conductivity_s_m": {
+          "description": "Finite conductivity σ in S/m (`> 0`). When set, the layer's group\nis a Leontovich surface-impedance wall in the driven starter spec\n(`boundary_conditions.leontovich`) instead of PEC. Omit for PEC.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "mesh_size": {
           "default": null,
           "description": "Target element size on this layer's surfaces (default\n[`MeshControls::size_conductor`]).",
@@ -131,6 +139,14 @@
       "additionalProperties": false,
       "description": "One dielectric slab of the layer stack.",
       "properties": {
+        "conductivity_s_m": {
+          "description": "Volumetric electrical conductivity σ in S/m (`> 0`), e.g. a\nsemiconductor substrate (additive in v1, issue #1288). Omit (or\n`null`) for an insulator. The driven starter spec passes it to the\nslab's material (`materials[].conductivity_s_m`); the static and\neigen analyses have no conduction term and leave it out, as they\ndo the imaginary part of `eps_r`.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "eps_r": {
           "default": [
             1.0,
@@ -217,11 +233,16 @@
     },
     "Polygon": {
       "additionalProperties": false,
-      "description": "A simple rectilinear polygon (every edge parallel to x or y).",
+      "description": "A simple polygon whose edges are parallel to x or y or at ±45°, with\noptional holes.",
       "properties": {
+        "edge_radius": {
+          "description": "Optional edge radius (`≥ 0`, default `0` = sharp corners): every\n**convex** corner of the outer ring is replaced by a tangent\ncircular arc of this radius (in the layer plane, extruded through\nthe layer thickness). Reflex corners and hole rings stay sharp.\nOnly axis-parallel outer rings can be rounded, and the radius must\nnot exceed half the shortest outer edge.",
+          "format": "double",
+          "type": "number"
+        },
         "holes": {
           "default": [],
-          "description": "Interior rings. Accepted by the schema, but v1 rejects non-empty\nholes.",
+          "description": "Interior rings (same rules as `outer`, either orientation): each\nmust lie strictly inside the outer ring and must not touch another\nhole.",
           "items": {
             "items": {
               "items": {
@@ -253,7 +274,7 @@
           ]
         },
         "outer": {
-          "description": "Outer ring `[[x, y], …]` (`≥ 4` vertices, either orientation,\nclosing vertex optional).",
+          "description": "Outer ring `[[x, y], …]` (`≥ 3` vertices, either orientation,\nclosing vertex optional). Every edge is axis-parallel or at ±45°.",
           "items": {
             "items": {
               "format": "double",
@@ -414,6 +435,13 @@
     "mesh": {
       "$ref": "#/$defs/MeshControls",
       "description": "Mesh-size controls."
+    },
+    "periodic": {
+      "description": "Lateral axes along which the unit cell is periodic (`\"x\"`, `\"y\"`;\nadditive in v1, Epic #837 Phase 4a). Each listed axis replaces its\ntwo PEC walls by the groups `<axis>_lo` / `<axis>_hi`, emitted\nwith a Gmsh `Periodic Surface` constraint so the two faces mesh\nidentically, and the starter spec wires them as\n`boundary_conditions.periodic` pairs of an `eigen.bloch` spec at Γ.\nNeeds `--analysis eigen` (ports are not meshed) or, with both axes\nperiodic and no lumped `ports`, `--analysis driven` (the z walls\nbecome the Floquet-port groups `z_lo` / `z_hi`); and a PEC\n`boundary`.",
+      "items": {
+        "$ref": "#/$defs/Axis"
+      },
+      "type": "array"
     },
     "ports": {
       "default": [],

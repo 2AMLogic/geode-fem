@@ -35,18 +35,32 @@
 //!   (modes, tracking, line impedances, warnings) without the 3-D solve, for
 //!   front ends that preview a port before solving (Phase 5, issue #807).
 //! - [`ImpedanceAccuracy`] — the per-channel line-impedance accuracy
-//!   estimate (observed-rate Richardson on the `h/2` face; #807 review).
+//!   estimate (observed-rate Richardson on the `h/2` face; #807 review), and
+//!   [`impedance_local_indicator`] — where that error lives on the coarse
+//!   face, per triangle (Epic #835 Phase 5b, issue #1898).
 //! - [`PortFaceProjection::wave_port_on_space`] and the `*_on_space` sweeps
 //!   ([`solve_wave_port_sweep_on_space`], [`solve_mixed_port_sweep_on_space`],
 //!   [`solve_wave_port_spec_sweep_on_space`],
 //!   [`solve_mixed_port_spec_sweep_on_space`]) — geometric wave ports on an
 //!   order-pluggable H(curl) space, including p=2 (Epic #836 Phase 3a, issue
-//!   #884); the TE-only TM guard takes its P2 face estimate from
+//!   #884), and since issue #1908 the **hybrid** ones at p=2 too, through the
+//!   p=2 hybrid face pencil with the Phase 2 tracking, reports and warnings;
+//!   the TE-only TM guard takes its P2 face estimate from
 //!   [`PortFaceProjection::tm_cutoff_estimate_at_order`] and the same margin
 //!   law at every order ([`tm_guard_margin`], issue #905).
+//!
+//! The hybrid-port concern is itself spread over one leaf per job, so no
+//! single file carries the whole path: `hybrid` holds the port-face
+//! construction and the spec-sweep drivers, `hybrid_report` the pure-data
+//! report / warning model those sweeps return, `hybrid_state` the real
+//! mode-tracking and degeneracy state machine, `hybrid_lossy` the complex
+//! pencil of a lossy or dispersive face, `hybrid_z` the per-channel line
+//! impedances, and `mode_gauge` the canonical mode sign.
 
 mod hybrid;
 mod hybrid_lossy;
+mod hybrid_report;
+mod hybrid_state;
 mod hybrid_z;
 mod lumped;
 pub(crate) mod mixed;
@@ -57,19 +71,24 @@ mod wave_face;
 pub(crate) mod wave_p2;
 mod wave_tm_guide;
 
-pub(crate) use hybrid::{ChanAt, ChanOrigin, FaceModeSet, hybrid_port_channel_sweep};
+pub(crate) use hybrid::hybrid_port_channel_sweep;
 pub use hybrid::{
-    DEFAULT_MIN_TRACK_OVERLAP, DispersiveEps, FaceConductor, HybridChannelReport,
-    HybridComplexLineReport, HybridFaceSweep, HybridLineReport, HybridModalFlux, HybridPortFace,
-    HybridPortPointReport, HybridPortReport, HybridWavePort, HybridWavePortOpts,
-    MixedPortSpecSweep, PortAccuracyOpts, PortWarning, PortWarningKind, WavePortSpec,
-    WavePortSpecSweep, solve_hybrid_port_face_sweep,
-    solve_mixed_port_spec_sweep_dispersive_with_mode, solve_mixed_port_spec_sweep_with_mode,
-    solve_wave_port_spec_sweep_dispersive_with_mode, solve_wave_port_spec_sweep_with_mode,
+    DEFAULT_MIN_TRACK_OVERLAP, DispersiveEps, FaceConductor, HybridFaceSweep, HybridModalFlux,
+    HybridPortFace, HybridWavePort, WavePortSpec, solve_hybrid_port_face_sweep,
+    solve_hybrid_port_face_sweep_on_space, solve_mixed_port_spec_sweep_dispersive_with_mode,
+    solve_mixed_port_spec_sweep_with_mode, solve_wave_port_spec_sweep_dispersive_with_mode,
+    solve_wave_port_spec_sweep_with_mode,
 };
+pub use hybrid_report::{
+    HybridChannelReport, HybridComplexLineReport, HybridLineReport, HybridPortPointReport,
+    HybridPortReport, HybridWavePortOpts, MixedPortSpecSweep, PortAccuracyOpts, PortWarning,
+    PortWarningKind, WavePortSpecSweep,
+};
+pub(crate) use hybrid_state::{ChanAt, ChanOrigin, FaceModeSet};
 pub use hybrid_z::{
-    DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD, ImpedanceAccuracy, ImpedanceEstimate, LineImpedance,
-    MAX_IMPEDANCE_RATE, MIN_IMPEDANCE_RATE, SINGULAR_IMPEDANCE_RATE,
+    DEFAULT_IMPEDANCE_ACCURACY_THRESHOLD, ImpedanceAccuracy, ImpedanceEstimate,
+    ImpedanceLocalisation, LineImpedance, MAX_IMPEDANCE_RATE, MIN_IMPEDANCE_RATE,
+    SINGULAR_IMPEDANCE_RATE, impedance_local_indicator,
 };
 pub(crate) use hybrid_z::{line_complex, line_real};
 pub use lumped::{
@@ -88,8 +107,8 @@ pub(crate) use wave::assemble_modal_flux;
 pub use wave::{
     ExtrudedHeightStepMesh, ExtrudedWaveguideMesh, PortMedium, PortMode, WavePort,
     WavePortSweepPoint, extruded_height_step_waveguide_mesh, extruded_rect_waveguide_mesh,
-    map_mode_profile_to_full_mesh, solve_wave_port_sweep, solve_wave_port_sweep_with_mode,
-    waveguide_mode_reduce,
+    invert_complex_dense, map_mode_profile_to_full_mesh, solve_wave_port_sweep,
+    solve_wave_port_sweep_with_mode, waveguide_mode_reduce,
 };
 pub use wave_face::{
     CandidateConfirmation, DegenerateCandidate, FaceSolveCounts, GuideAxialMesh, GuideScan,
@@ -104,6 +123,8 @@ pub use wave_p2::{
     wave_port_from_faces_on_space, waveguide_mode_reduce_on_space,
 };
 pub use wave_tm_guide::{
-    GuideTmGuard, ShareFreeCutoff, ShareFreeError, TM_GUIDE_SHALLOW_FRACTION, TM_LIKE_AXIAL_SHARE,
-    TmCutoffSource, TmMarginLawReason, share_free_tm_cutoff,
+    GuideSectionTm, GuideTmGuard, MAX_SECTION_MODES, SectionTmFallback, SectionTmMode,
+    SectionTmSource, ShareFreeCutoff, ShareFreeError, TM_GUIDE_SHALLOW_FRACTION,
+    TM_LIKE_AXIAL_SHARE, TM_SECTION_MARGIN, TmCutoffSource, TmMarginLawReason,
+    guide_section_tm_cutoff, share_free_tm_cutoff,
 };

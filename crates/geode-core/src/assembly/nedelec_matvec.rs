@@ -211,17 +211,10 @@ impl<B: Backend> MatrixFreeNedelecOperator<B> {
             .unsqueeze_dim::<3>(2); // [n_elem, 1, 1]
         let m_local_scaled = local.m_local.mul(eps_3d);
 
-        // Orientation-sign outer product `s_i s_j`, `[n_elem, 6, 6]` — same
-        // arithmetic (f32 upload, broadcast multiply) as the assembler, so the
+        // Orientation-sign outer product `s_i s_j`, `[n_elem, 6, 6]` — the
+        // assembler's shared helper (f32 upload, broadcast multiply), so the
         // signed locals agree bit-for-bit with the assembled path.
-        let sign_flat: Vec<f32> = tet_edge_sign
-            .iter()
-            .flat_map(|row| row.iter().map(|&s| s as f32))
-            .collect();
-        let sign_2d = Tensor::<B, 2>::from_data(TensorData::new(sign_flat, [n_elem, 6]), &device);
-        let sign_row = sign_2d.clone().unsqueeze_dim::<3>(2); // [n_elem, 6, 1]
-        let sign_col = sign_2d.unsqueeze_dim::<3>(1); // [n_elem, 1, 6]
-        let sign_outer = sign_row.mul(sign_col); // [n_elem, 6, 6]
+        let sign_outer = super::nedelec::sign_outer_tensor::<B>(tet_edge_sign, &device);
 
         let k_signed = local.k_local.mul(sign_outer.clone());
         let m_signed = m_local_scaled.mul(sign_outer);

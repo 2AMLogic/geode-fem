@@ -23,6 +23,8 @@
 //! [`geode_core::driven::scattering::solve_scattered_field_matched_upml`]) live next to
 //! the benchmark in `tests/mie_driven_scattering.rs`.
 
+mod common;
+
 use burn::tensor::backend::BackendTypes;
 use burn::tensor::{Int, Tensor, TensorData};
 use faer::c64;
@@ -41,30 +43,12 @@ use geode_core::mesh::{
     PHYS_PML_SHELL, PHYS_SPHERE_INTERIOR, PHYS_VACUUM_GAP, R_PML_INNER, R_SPHERE, TetMesh,
     cube_tet_mesh,
 };
-use geode_core::testing::TestBackend;
+use geode_core::testing::{TestBackend, test_device as device};
 
 type B = TestBackend;
 
-fn device() -> <B as BackendTypes>::Device {
-    <B as BackendTypes>::Device::default()
-}
-
 fn readback_f64<const D: usize>(t: Tensor<B, D>) -> Vec<f64> {
     t.into_data().iter::<f64>().collect()
-}
-
-/// Per-tet edge index/sign tables in the form the assemblers take.
-fn edge_tables(mesh: &TetMesh) -> (Vec<[u32; 6]>, Vec<[i8; 6]>) {
-    let tet_edges = mesh.tet_edges();
-    let idx = tet_edges
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].0))
-        .collect();
-    let sign = tet_edges
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].1))
-        .collect();
-    (idx, sign)
 }
 
 fn identity_tensor() -> [[c64; 3]; 3] {
@@ -122,7 +106,7 @@ fn radial_tags(mesh: &TetMesh) -> Vec<i32> {
 fn full_tensor_assembly_reduces_to_scalar_path_for_identity_weights() {
     let mesh = cube_tet_mesh(2, 1.0);
     let n_edges = mesh.edges().len();
-    let (tet_idx, tet_sign) = edge_tables(&mesh);
+    let (tet_idx, tet_sign) = mesh.tet_edge_tables();
     let dev = device();
     let (nodes_t, tets_t) = upload_mesh::<B>(&mesh, &dev);
 
@@ -199,7 +183,7 @@ fn full_tensor_assembly_reduces_to_scalar_path_for_identity_weights() {
 fn full_tensor_mass_reduces_to_diag_kernel_for_diagonal_weight() {
     let mesh = cube_tet_mesh(2, 1.0);
     let n_edges = mesh.edges().len();
-    let (tet_idx, tet_sign) = edge_tables(&mesh);
+    let (tet_idx, tet_sign) = mesh.tet_edge_tables();
     let dev = device();
     let (nodes_t, tets_t) = upload_mesh::<B>(&mesh, &dev);
 
@@ -269,7 +253,7 @@ fn lambda_weighted_pencil_stays_complex_symmetric() {
     // full (off-diagonal) Λ stretch.
     let mesh = cube_tet_mesh(2, 2.0);
     let n_edges = mesh.edges().len();
-    let (tet_idx, tet_sign) = edge_tables(&mesh);
+    let (tet_idx, tet_sign) = mesh.tet_edge_tables();
     let dev = device();
     let (nodes_t, tets_t) = upload_mesh::<B>(&mesh, &dev);
 
@@ -363,7 +347,7 @@ fn full_tensor_assembly_preserves_autodiff() {
 
     let mesh = cube_tet_mesh(2, 2.0);
     let n_edges = mesh.edges().len();
-    let (tet_idx, tet_sign) = edge_tables(&mesh);
+    let (tet_idx, tet_sign) = mesh.tet_edge_tables();
     let tags = radial_tags(&mesh);
     let (eps_tensor, nu_tensor) =
         build_matched_upml_materials(&mesh, &tags, PHYS_SPHERE_INTERIOR, 1.5, 25.0, 1.7);

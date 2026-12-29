@@ -15,8 +15,6 @@
 //! `transmon_smoke.provenance.txt` and the adapter itself is numbering-
 //! agnostic.
 
-use burn::tensor::backend::BackendTypes;
-
 use geode_core::assembly::nedelec::assemble_global_nedelec_with_epsilon;
 use geode_core::assembly::p1::upload_mesh;
 use geode_core::eigen::dense::{
@@ -29,13 +27,9 @@ use geode_core::mesh::transmon::{
     PORT_E_HAT, PORT_RESISTANCE_OHM, sapphire_eps_lab, sapphire_eps_scalar,
 };
 use geode_core::mesh::{TransmonFixture, read_transmon_smoke_fixture};
-use geode_core::testing::TestBackend;
+use geode_core::testing::{TestBackend, test_device as device};
 
 type B = TestBackend;
-
-fn device() -> <B as BackendTypes>::Device {
-    <B as BackendTypes>::Device::default()
-}
 
 // ---- Exact per-group counts from `transmon_smoke.provenance.txt`. -------
 // REAL DeviceLayout.jl v1.15.0 `SingleTransmon` mesh (generated 2026-07-14).
@@ -312,15 +306,7 @@ fn smoke_eigenmode_solve_runs() {
     // 2. Edge tables + sign convention — scales linearly.
     let edges = f.mesh.edges();
     let n_edges = edges.len();
-    let tet_edges = f.mesh.tet_edges();
-    let tet_idx: Vec<[u32; 6]> = tet_edges
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].0))
-        .collect();
-    let tet_sign: Vec<[i8; 6]> = tet_edges
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].1))
-        .collect();
+    let (tet_idx, tet_sign) = f.mesh.tet_edge_tables();
     eprintln!("global edges (Nédélec DOFs): {n_edges}");
 
     // 3. PEC edge mask: metal + exterior boundary are PEC (Phase A) —

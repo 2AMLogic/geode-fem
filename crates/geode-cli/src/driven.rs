@@ -117,16 +117,16 @@ use geode_core::driven::extraction::{
 };
 use geode_core::driven::ports::{
     CandidateConfirmation, DegenerateCandidate, LumpedPort, MixedPortSweepPoint, PortFaceError,
-    PortFaceProjection, WavePort, WavePortSweepPoint, solve_mixed_port_sweep_with_mode,
-    solve_wave_port_sweep_with_mode,
+    PortFaceProjection, WavePort, WavePortSweepPoint, invert_complex_dense,
+    solve_mixed_port_sweep_with_mode, solve_wave_port_sweep_with_mode,
 };
 use geode_core::driven::rom::{
     DrivenRom, RomDrive, RomError, RomExcitationPoint, RomScatteringPoint, RomSettings,
 };
 use geode_core::driven::scattering::flux_power_box;
 use geode_core::driven::solve::{
-    CurrentSource, DrivenBcs, DrivenMaterials, DrivenOperator, ElementOrder, IterativeSettings,
-    SolverMode, SurfaceImpedanceBc, SurfaceImpedanceModel,
+    CurrentSource, DrivenBcs, DrivenMaterials, DrivenOperator, DrivenSource, ElementOrder,
+    IterativeSettings, SolverMode, SurfaceImpedanceBc, SurfaceImpedanceModel,
 };
 use geode_core::postproc::ntff::{
     broadside_directivity, directivity, gain, ntff_far_field, principal_plane_cuts, to_db,
@@ -140,8 +140,9 @@ use crate::port_solves::PortSolves;
 use crate::problem::{self, Problem, UpmlRegion};
 use crate::progress::{Progress, SweepOptions, par_map};
 use crate::report::{
-    AdaptiveSweepStats, Complex, DrivenReport, FarFieldResult, FrequencyResult, MaterialEpsResult,
-    PortResult, Provenance, RoughnessKResult, SolverStats, WarningResult, WaveChannelResult,
+    AdaptiveSweepStats, Complex, DrivenAccuracy, DrivenOrderEstimate, DrivenOrderEstimatePoint,
+    DrivenReport, FarFieldResult, FrequencyResult, MaterialEpsResult, PortResult, Provenance,
+    RoughnessKResult, SensitivityReport, SolverStats, WarningResult, WaveChannelResult,
     WaveModeSummary, WavePortSummary,
 };
 use crate::spec::{AdaptiveSweepSpec, Analysis, SolverSpec};
@@ -213,29 +214,46 @@ pub fn run(
     touchstone: Option<&Path>,
     opts: SweepOptions,
     check_gradient: bool,
+    dataset: Option<&Path>,
 ) -> Result<DrivenReport, CliError> {
-    let mut p = problem::load(spec_path, Some(Analysis::Driven))?;
+    let (mut p, adaptive_mesh) = crate::adaptive::load(spec_path, Analysis::Driven)?;
     // `--check-gradient` (issue #883): the FD self-check, with the spec's
     // `fd_check` settings or the defaults.
     if check_gradient {
-        let Some(sens) = &mut p.sensitivity else {
-            return Err(CliError::InvalidSpec(
-                "--check-gradient needs a `sensitivity` section in the spec (the gradients it \
-                 verifies)"
-                    .to_string(),
-            ));
-        };
-        sens.fd_check.get_or_insert((
-            crate::spec::default_fd_relative_step(),
-            crate::spec::default_fd_tolerance(),
-        ));
+        p.enable_gradient_check()?;
     }
     let p = p;
+    if p.floquet.is_some() {
+        if dataset.is_some() || check_gradient {
+            return Err(CliError::InvalidSpec(
+                "`--dataset` / `--check-gradient` are not supported with `floquet_ports`".into(),
+            ));
+        }
+        if outdir.is_some() {
+            eprintln!("note: --outdir: field export is not supported for Floquet-port specs");
+        }
+        p.print_load_warnings();
+        return crate::floquet::run(&p, provenance, touchstone, opts);
+    }
+    if dataset.is_some() {
+        validate_dataset(&p)?;
+    }
     p.print_load_warnings();
     // Every port-face solve of the run, made once on first use and shared
     // by the Touchstone classification, the `z0` precheck, the degeneracy
-    // notes, the sweep and the sensitivity (issue #952).
+    // notes, the sweep and the sensitivity (issue #952). All p=1 face
+    // solves: the order-2 sweep builds its own port modes (issue #2007).
     let solves = PortSolves::new(&p);
+    if touchstone.is_some() && p.hcurl_space.is_some() && !p.wave_ports.is_empty() {
+        return Err(CliError::InvalidSpec(
+            "element_order = 2 is not supported with --touchstone on a wave-port spec: the \
+             file's channel classification (and a geometric wave port's renormalization) run \
+             on the order-1 port-face modes, whose cutoffs would be mixed into an order-2 \
+             file — use element_order = 1 for --touchstone, or the JSON report's modal \
+             results[].s"
+                .into(),
+        ));
+    }
     let plan = touchstone
         .map(|path| crate::touchstone::validate(&p, path, &solves))
         .transpose()?;
@@ -244,6 +262,12 @@ pub fn run(
     // face sweep, before the 3-D solve.
     if let Some(sens) = p.sensitivity.as_ref().filter(|s| s.n_port) {
         crate::s_sensitivity::line_impedance_error(&p, sens, &solves)?;
+    }
+    if outdir.is_some() && p.hcurl_space.is_some() && !p.wave_ports.is_empty() {
+        return Err(CliError::InvalidSpec(
+            "element_order = 2 is not supported with --outdir on a wave-port spec; drop --outdir"
+                .into(),
+        ));
     }
     // Wave-port specs export nothing, so there is nothing to validate.
     if outdir.is_some() && p.wave_ports.is_empty() {
@@ -282,11 +306,16 @@ pub fn run(
         (results, solver, wave_ports, warnings)
     };
     warnings.splice(0..0, preconditioner_warnings);
+    // The order-2 TM guard is warn-only: its notes are report warnings
+    // (issue #2007; empty at order 1).
+    warnings.extend(p.tm_guard_warnings());
     // `∂|S11|²/∂ε_r` per frequency (issue #739); `problem::load` admitted
-    // the `sensitivity` section only for a one-lumped-port direct dense
-    // sweep without UPML.
+    // the `sensitivity` section only for a one-lumped-port direct sweep
+    // without UPML — dense, or under the `sweep.adaptive` bypass with
+    // full-order gradients (Epic #841 Phase 4, issue #1627).
     // The N-port S-matrix sensitivity (issue #883) differentiates the
-    // forward just reported (it checks its own S against `results`).
+    // forward just reported (it checks its own S against `results`; under
+    // the bypass, against a freshly solved dense reference instead).
     let sensitivities = p
         .sensitivity
         .as_ref()
@@ -298,6 +327,9 @@ pub fn run(
             }
         })
         .transpose()?;
+    if let (Some(dir), Some(sens)) = (dataset, sensitivities.as_ref()) {
+        write_dataset(&p, &provenance, dir, &results, sens)?;
+    }
     let ports = port_summaries(&p);
     let touchstone_file = touchstone
         .zip(plan.as_ref())
@@ -310,6 +342,17 @@ pub fn run(
             }
         })
         .transpose()?;
+    let accuracy = if p.hcurl_space.is_some() && p.wave_ports.is_empty() {
+        let est = order_estimate(&p, &results, opts)?;
+        if let Some(w) = &est.warning {
+            eprintln!("warning: {w}");
+        }
+        Some(DrivenAccuracy {
+            order_estimate: est,
+        })
+    } else {
+        None
+    };
     Ok(DrivenReport {
         provenance,
         kind: "driven",
@@ -324,7 +367,148 @@ pub fn run(
         touchstone_file,
         sensitivities,
         warnings,
+        adaptive_mesh,
+        accuracy,
+        floquet: None,
     })
+}
+
+/// Warning threshold on the same-mesh p=1 vs p=2 S-matrix difference
+/// `max |ΔS|` (`accuracy.order_estimate`, issue #1265).
+const ORDER_ESTIMATE_S_THRESHOLD: f64 = 0.02;
+
+/// Re-solve the lumped-port sweep at order 1 on the same mesh
+/// (`p.pec_mask_p1`) and compare S with the order-2 `results`.
+fn order_estimate(
+    p: &Problem,
+    results: &[FrequencyResult],
+    opts: SweepOptions,
+) -> Result<DrivenOrderEstimate, CliError> {
+    type B = CompiledBackend;
+    let lumped = lumped_ports(p);
+    let surfaces = impedance_walls(p);
+    let bcs = DrivenBcs {
+        pec_interior_mask: &p.pec_mask_p1,
+    };
+    let binding = FrequencyMaterials::constant(p);
+    let device = <B as BackendTypes>::Device::default();
+    let op = s_parameter_operator::<B>(
+        &p.tagged.mesh,
+        binding.materials(),
+        p.sigma(),
+        &bcs,
+        &lumped,
+        &surfaces,
+        &device,
+    )?;
+    let mode = solver_mode(p);
+    let n = p.ports.len();
+    let points = par_map(results.len(), opts.jobs, |index| {
+        let device = <B as BackendTypes>::Device::default();
+        let pt = s_parameter_point::<B>(&op, p.frequencies[index].k0, mode, &device)?;
+        let diff = |i: usize, j: usize| {
+            let [re, im] = results[index].s[i][j];
+            (c64::new(re, im) - pt.s.entry(i, j)).norm()
+        };
+        let delta_s_max = (0..n)
+            .flat_map(|i| (0..n).map(move |j| (i, j)))
+            .map(|(i, j)| diff(i, j))
+            .fold(0.0, f64::max);
+        Ok::<_, CliError>(DrivenOrderEstimatePoint {
+            index,
+            frequency_hz: p.frequencies[index].hz,
+            delta_s_max,
+            delta_s11: diff(0, 0),
+        })
+    })?;
+    Ok(order_estimate_from(points, ORDER_ESTIMATE_S_THRESHOLD))
+}
+
+fn order_estimate_from(
+    points: Vec<DrivenOrderEstimatePoint>,
+    threshold: f64,
+) -> DrivenOrderEstimate {
+    let delta_s_max = points.iter().map(|q| q.delta_s_max).fold(0.0, f64::max);
+    let above_threshold = delta_s_max > threshold;
+    let warning = above_threshold.then(|| {
+        format!(
+            "order-1 and order-2 S-matrices differ by up to {delta_s_max:.4} (> {threshold}) on \
+             this mesh: the order-1 discretization error is large here (the order-2 result is \
+             presumed closer, not certified); refine the mesh to confirm"
+        )
+    });
+    DrivenOrderEstimate {
+        reference_order: 1,
+        points,
+        delta_s_max,
+        threshold,
+        above_threshold,
+        warning,
+    }
+}
+
+/// `--dataset` preconditions, checked before any solve: a `sensitivity`
+/// section (the sample's gradient labels), all-lumped ports and a dense
+/// sweep (every row needs a full-order field).
+fn validate_dataset(p: &Problem) -> Result<(), CliError> {
+    if p.sensitivity.is_none() {
+        return Err(CliError::InvalidSpec(
+            "--dataset needs a `sensitivity` section in the spec (a sample is gradient-labelled; \
+             it would otherwise carry no gradients)"
+                .to_string(),
+        ));
+    }
+    if !p.wave_ports.is_empty() {
+        return Err(CliError::InvalidSpec(
+            "--dataset: wave-port specs have no exportable edge-DOF field yet; use an all-lumped \
+             spec"
+                .to_string(),
+        ));
+    }
+    if p.spec.sweep.as_ref().and_then(|s| s.adaptive).is_some() {
+        return Err(CliError::InvalidSpec(
+            "--dataset: an adaptive sweep interpolates some rows (no full-order field); use a \
+             dense sweep"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Write the `--dataset` sample of a finished lumped-port run: one extra
+/// solve per row (every port driven at its `v_inc`, like `--outdir`) for
+/// the field, the report's own S and gradients for the labels.
+fn write_dataset(
+    p: &Problem,
+    provenance: &Provenance,
+    dir: &Path,
+    results: &[FrequencyResult],
+    sens: &SensitivityReport,
+) -> Result<(), CliError> {
+    type B = CompiledBackend;
+    let lumped = lumped_ports(p);
+    let surfaces = impedance_walls(p);
+    let device = <B as BackendTypes>::Device::default();
+    let exporter = Exporter::<B>::new(p, &lumped, &surfaces, solver_mode(p), &device)?;
+    let e_edges = p
+        .frequencies
+        .iter()
+        .enumerate()
+        .map(|(index, f)| exporter.solve_edges(index, f))
+        .collect::<Result<Vec<_>, _>>()?;
+    let sample = crate::dataset::build(
+        p,
+        crate::dataset::SampleInputs {
+            kind: "driven",
+            provenance,
+            sensitivities: sens,
+            e_edges: &e_edges,
+            frequency_hz: results.iter().map(|r| r.frequency_hz).collect(),
+            s: Some(results.iter().map(|r| r.s.clone()).collect()),
+            q: None,
+        },
+    )?;
+    crate::dataset::write(dir, &sample)
 }
 
 /// The spec's lumped ports as library [`LumpedPort`]s (resistance in
@@ -532,6 +716,13 @@ pub fn sweep(
     command: &'static str,
     opts: SweepOptions,
 ) -> Result<(Vec<FrequencyResult>, SolverStats), CliError> {
+    if p.element_order == ElementOrder::P2 && out.is_some() {
+        return Err(CliError::InvalidSpec(
+            "element_order = 2 is not supported with --outdir: the VTU field export is \
+             edge-based (order 1); drop --outdir or use element_order = 1"
+                .into(),
+        ));
+    }
     let lumped = lumped_ports(p);
     let surfaces = impedance_walls(p);
     let mode = solver_mode(p);
@@ -606,7 +797,7 @@ pub fn sweep(
             solved: pt.solved,
             iterations: pt.iters_per_rhs.clone(),
             z_ohm: matrix(&z, n),
-            y_s: invert(&z, n).map(|y| matrix(&y, n)),
+            y_s: invert_complex_dense(&z, n).map(|y| matrix(&y, n)),
             s: matrix(&pt.s.s, n),
             ports,
             sigma_max: None,
@@ -677,6 +868,63 @@ fn emit_point(progress: &Progress, p: &Problem, index: usize, row: &LumpedRow) {
     );
 }
 
+/// The purely port-driven operator of a lumped-port sweep at the spec's
+/// `element_order` (issue #1265). Order 1 is exactly
+/// [`s_parameter_operator`]; order 2 assembles on `p.hcurl_space` with the
+/// same all-zero volume source and the same port validation.
+/// `validate_element_order` has already rejected UPML / dispersive
+/// materials at order 2, so `FrequencyMaterials::constant` is the full
+/// material set.
+fn lumped_operator<B: burn::tensor::backend::Backend>(
+    p: &Problem,
+    bcs: &DrivenBcs<'_>,
+    lumped: &[LumpedPort<'_>],
+    surfaces: &[SurfaceImpedanceBc<'_>],
+    device: &<B as BackendTypes>::Device,
+) -> Result<DrivenOperator, CliError> {
+    let mesh = &p.tagged.mesh;
+    let binding = FrequencyMaterials::constant(p);
+    let materials = binding.materials();
+    let Some(space) = p.hcurl_space.as_ref() else {
+        return Ok(s_parameter_operator::<B>(
+            mesh,
+            materials,
+            p.sigma(),
+            bcs,
+            lumped,
+            surfaces,
+            device,
+        )?);
+    };
+    if lumped.is_empty() {
+        return Err(CliError::InvalidSpec(
+            "element_order = 2: a lumped-port sweep needs at least one lumped port".into(),
+        ));
+    }
+    if let Some(i) = lumped
+        .iter()
+        .position(|port| port.v_inc == c64::new(0.0, 0.0))
+    {
+        return Err(CliError::InvalidSpec(format!(
+            "element_order = 2: ports[{i}] needs a non-zero v_inc"
+        )));
+    }
+    let zero_source = CurrentSource {
+        j_tet: vec![[c64::new(0.0, 0.0); 3]; mesh.n_tets()],
+    };
+    Ok(DrivenOperator::assemble_with_space::<B>(
+        space,
+        mesh,
+        materials,
+        p.sigma(),
+        bcs,
+        lumped,
+        surfaces,
+        DrivenSource::Constant(&zero_source),
+        device,
+    )?)
+}
+
 /// Dense sweep: every frequency solved full-order, up to `opts.jobs`
 /// concurrently ([`crate::progress::par_map`]; rows in frequency order).
 /// Without UPML or dispersive materials the operator is assembled once
@@ -703,23 +951,22 @@ fn dense_sweep<B: burn::tensor::backend::Backend>(
     };
     if !p.is_frequency_dependent() {
         let device = <B as BackendTypes>::Device::default();
-        let op = s_parameter_operator::<B>(
-            mesh,
-            FrequencyMaterials::constant(p).materials(),
-            None,
-            bcs,
-            lumped,
-            surfaces,
-            &device,
-        )?;
+        let op = lumped_operator::<B>(p, bcs, lumped, surfaces, &device)?;
         return par_map(n, opts.jobs, |index| solve_row(index, &op));
     }
     let centroids = tet_centroids(mesh);
     par_map(n, opts.jobs, |index| {
         let device = <B as BackendTypes>::Device::default();
         let m = FrequencyMaterials::at(p, &centroids, &p.frequencies[index]);
-        let op =
-            s_parameter_operator::<B>(mesh, m.materials(), None, bcs, lumped, surfaces, &device)?;
+        let op = s_parameter_operator::<B>(
+            mesh,
+            m.materials(),
+            p.sigma(),
+            bcs,
+            lumped,
+            surfaces,
+            &device,
+        )?;
         solve_row(index, &op)
     })
 }
@@ -747,7 +994,7 @@ fn adaptive_sweep<B: burn::tensor::backend::Backend>(
     let op = s_parameter_operator::<B>(
         &p.tagged.mesh,
         FrequencyMaterials::constant(p).materials(),
-        None,
+        p.sigma(),
         bcs,
         lumped,
         surfaces,
@@ -874,10 +1121,12 @@ fn reduced_z(
 /// follow the library sweep (all at once without UPML, per frequency
 /// with it). With `sweep.adaptive` it runs [`adaptive_wave_sweep`]
 /// instead (issue #774).
-/// A spec with a **hybrid** wave port (issue #807) runs
-/// [`crate::hybrid::sweep`] instead (the spec sweeps that re-solve and
-/// track its modes per frequency); geometric-only specs take the path
-/// below, unchanged. The fourth element is the report-level warnings.
+/// A spec with a **hybrid** wave port (issue #807), or any wave-port spec
+/// at `element_order = 2` (issue #2007), runs [`crate::hybrid::sweep`]
+/// instead (the spec sweeps: the order-pluggable `*_on_space` entry points
+/// at order 2, and the hybrid ports' modes re-solved and tracked per
+/// frequency); geometric-only specs at order 1 take the path below,
+/// unchanged. The fourth element is the report-level warnings.
 #[allow(clippy::type_complexity)]
 pub fn wave_sweep(
     p: &Problem,
@@ -892,7 +1141,7 @@ pub fn wave_sweep(
     ),
     CliError,
 > {
-    if p.wave_ports.iter().any(|w| w.hybrid.is_some()) {
+    if p.wave_ports.iter().any(|w| w.hybrid.is_some()) || p.hcurl_space.is_some() {
         return crate::hybrid::sweep(p, opts, solves);
     }
     if opts.jobs > 1 {
@@ -1112,12 +1361,17 @@ pub(crate) fn normalization(beta: c64) -> &'static str {
 }
 
 /// Whether some wave port is lossy at `hz` (issue #807): a geometric
-/// port's fill has `Im ε_t ≠ 0` there, or a hybrid port's face is lossy /
-/// dispersive. Its rows then report the measured `σ_max(S)`.
+/// port's fill has `Im ε_t ≠ 0` there or conducts (`σ > 0`: its `ε_t −
+/// jσ/ω` is lossy at every frequency, issue #2024), or a hybrid port's
+/// face is lossy / dispersive. Its rows then report the measured
+/// `σ_max(S)`.
 fn lossy_wave_ports(p: &Problem, hz: f64) -> bool {
     p.wave_ports.iter().any(|w| match &w.hybrid {
         Some(h) => h.lossy,
-        None => p.port_medium_at(w, hz).eps_t.im != 0.0,
+        None => {
+            let m = p.port_medium_at(w, hz);
+            m.eps_t.im != 0.0 || m.sigma != 0.0
+        }
     })
 }
 
@@ -1170,16 +1424,6 @@ pub(crate) fn passivity_warnings(results: &[FrequencyResult]) -> Vec<WarningResu
     eprintln!("warning: {}", w.message);
     vec![w]
 }
-
-/// Element order of the CLI's geometric wave-port face solves: `geode driven`
-/// has no element-order field yet (Epic #836 Phase 5a), so every geometric
-/// port's modes are the p=1 ones of [`PortFaceProjection::wave_port`]. The
-/// degeneracy notes (issue #923) are computed at this order, so the gap they
-/// quote is the gap of the modes the report carries (`wave_ports[].modes`).
-/// The decision itself compares the face's p=1 and p=2 solves whichever
-/// order the port runs at, so a p=2 port of the same face gets the same
-/// kinds for the same pairs (`degeneracy_kinds_do_not_depend_on_the_order`).
-pub(crate) const GEOMETRIC_PORT_ORDER: ElementOrder = ElementOrder::P1;
 
 /// Report `kind` of the ambiguous-ratio degeneracy note (issue #923).
 pub(crate) const DEGENERACY_AMBIGUOUS: &str = "wave_port_degeneracy_ambiguous";
@@ -1288,7 +1532,9 @@ fn candidate_warnings(
 /// Called once per `geode driven` run, by [`run`], which is the one place
 /// every output of the run (report, `--touchstone`, sensitivities) hangs
 /// from, and once per `geode check` run (issue #959), which reports the same
-/// warnings without the sweep. Warnings only: the cluster decision is the
+/// warnings without the sweep. The candidates are those of the run's element
+/// order (issue #2007): the p=2 face modes of an order-2 run can flag a pair
+/// the p=1 modes do not. Warnings only: the cluster decision is the
 /// library's, and nothing reads these to change S, the Touchstone file or
 /// the exit status.
 ///
@@ -1312,7 +1558,7 @@ pub(crate) fn wave_port_degeneracy_warnings(
         }
         // The shared solves are the ports' own, at p=1.
         let shared = solves
-            .filter(|_| GEOMETRIC_PORT_ORDER == ElementOrder::P1)
+            .filter(|_| p.element_order == ElementOrder::P1)
             .and_then(|s| s.candidates(index).ok());
         let ws = match shared {
             Some(candidates) => {
@@ -1323,7 +1569,7 @@ pub(crate) fn wave_port_degeneracy_warnings(
                 &w.surface.name,
                 &w.projection,
                 w.a_inc.len(),
-                GEOMETRIC_PORT_ORDER,
+                p.element_order,
             ),
         };
         match ws {
@@ -1376,7 +1622,7 @@ fn dense_channel_points<B: burn::tensor::backend::Backend>(
         solve_wave_port_sweep_with_mode::<B>(
             &p.tagged.mesh,
             materials,
-            None,
+            p.sigma(),
             bcs,
             ports,
             surfaces,
@@ -1391,7 +1637,7 @@ fn dense_channel_points<B: burn::tensor::backend::Backend>(
         solve_mixed_port_sweep_with_mode::<B>(
             &p.tagged.mesh,
             materials,
-            None,
+            p.sigma(),
             bcs,
             lumped,
             ports,
@@ -1435,7 +1681,7 @@ fn adaptive_wave_sweep<B: burn::tensor::backend::Backend>(
     let op = DrivenOperator::assemble::<B>(
         mesh,
         materials.materials(),
-        None,
+        p.sigma(),
         bcs,
         lumped,
         surfaces,
@@ -1652,7 +1898,7 @@ impl<'a, B: burn::tensor::backend::Backend> Exporter<'a, B> {
         Ok(DrivenOperator::assemble::<B>(
             &self.p.tagged.mesh,
             materials,
-            None,
+            self.p.sigma(),
             &DrivenBcs {
                 pec_interior_mask: &self.p.pec_mask,
             },
@@ -1661,6 +1907,32 @@ impl<'a, B: burn::tensor::backend::Backend> Exporter<'a, B> {
             &self.source,
             self.device,
         )?)
+    }
+
+    /// The edge-DOF field of row `index` (every port driven at its
+    /// `v_inc`), `mesh.edges()` order; a non-finite solution is an error.
+    fn solve_edges(
+        &self,
+        index: usize,
+        f: &crate::problem::Frequency,
+    ) -> Result<Vec<c64>, CliError> {
+        let row_op;
+        let op = match &self.scalar_op {
+            Some(op) => op,
+            None => {
+                let m = FrequencyMaterials::at(self.p, &self.centroids, f);
+                row_op = self.assemble(m.materials())?;
+                &row_op
+            }
+        };
+        let (sol, _) = op.prepare_at::<B>(f.k0, self.mode, self.device)?.solve()?;
+        if !sol.residual_rel.is_finite() {
+            return Err(CliError::NonFinite {
+                index,
+                what: format!("--dataset field (residual_rel = {})", sol.residual_rel),
+            });
+        }
+        Ok(sol.e_edges)
     }
 
     /// One extra solve at row `index` (every port driven at its `v_inc`),
@@ -1707,8 +1979,14 @@ impl<'a, B: burn::tensor::backend::Backend> Exporter<'a, B> {
                 ),
             });
         }
-        row.field_file =
-            Some(out.write_field(&field_file_name(index), mesh, &sol.e_edges, true, eps_nodes)?);
+        row.field_file = Some(out.write_field(
+            &field_file_name(index),
+            mesh,
+            &sol.e_edges,
+            true,
+            eps_nodes,
+            self.p.adaptive_eta.as_deref(),
+        )?);
 
         let Some((lo, hi)) = self.ntff_box else {
             return Ok(());
@@ -1768,54 +2046,26 @@ fn matrix(m: &[c64], n: usize) -> Vec<Vec<Complex>> {
         .collect()
 }
 
-/// Inverse of a row-major `n × n` complex matrix by Gauss–Jordan with
-/// partial pivoting; `None` if (numerically) singular.
-pub(crate) fn invert(a: &[c64], n: usize) -> Option<Vec<c64>> {
-    let zero = c64::new(0.0, 0.0);
-    let one = c64::new(1.0, 0.0);
-    let mut m = a.to_vec();
-    let mut inv = vec![zero; n * n];
-    for i in 0..n {
-        inv[i * n + i] = one;
-    }
-    let scale = a.iter().map(|z| z.norm()).fold(0.0, f64::max);
-    for col in 0..n {
-        let piv = (col..n)
-            .max_by(|&r1, &r2| m[r1 * n + col].norm().total_cmp(&m[r2 * n + col].norm()))?;
-        if m[piv * n + col].norm() <= 1e-14 * scale {
-            return None;
-        }
-        if piv != col {
-            for c in 0..n {
-                m.swap(piv * n + c, col * n + c);
-                inv.swap(piv * n + c, col * n + c);
-            }
-        }
-        let d = one / m[col * n + col];
-        for c in 0..n {
-            m[col * n + c] *= d;
-            inv[col * n + c] *= d;
-        }
-        for r in 0..n {
-            if r != col {
-                let f = m[r * n + col];
-                if f != zero {
-                    for c in 0..n {
-                        let (mc, ic) = (m[col * n + c], inv[col * n + c]);
-                        m[r * n + c] -= f * mc;
-                        inv[r * n + c] -= f * ic;
-                    }
-                }
-            }
-        }
-    }
-    Some(inv)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use geode_core::driven::extraction::PortCircuit;
+
+    #[test]
+    fn driven_order_estimate_trips_the_threshold_warning() {
+        let pt = |index, d| DrivenOrderEstimatePoint {
+            index,
+            frequency_hz: 1.0e9,
+            delta_s_max: d,
+            delta_s11: d,
+        };
+        let est = order_estimate_from(vec![pt(0, 0.001), pt(1, 0.05)], 0.02);
+        assert!(est.above_threshold);
+        assert_eq!(est.delta_s_max, 0.05);
+        assert!(est.warning.is_some());
+        let calm = order_estimate_from(vec![pt(0, 0.001)], 0.02);
+        assert!(!calm.above_threshold && calm.warning.is_none());
+    }
 
     fn circuit(v: f64, i: f64) -> PortCircuit {
         let (v, i) = (c64::new(v, 0.0), c64::new(i, 0.0));
@@ -1925,16 +2175,14 @@ mod tests {
         }
     }
 
-    /// Issue #923, the order choice ([`GEOMETRIC_PORT_ORDER`]): the CLI's
-    /// ports are p=1, and the notes of a p=2 solve of the same face are of
-    /// the same kinds for the same pair — the decision compares the p=1 and
-    /// p=2 gaps whichever order asks. Only the quoted gap is the asking
-    /// order's. Measured kinds on the Gmsh `2 × 0.9` faces: ambiguous at
+    /// Issue #923: on these faces the notes of a p=1 and a p=2 solve are of
+    /// the same kinds for the same pair; the quoted gap is the asking
+    /// order's. That is a property of these fixtures, not of every face, so
+    /// the CLI asks at the run's element order (issue #2007). Measured kinds on the Gmsh `2 × 0.9` faces: ambiguous at
     /// `lc` 0.30, ambiguous and near-degenerate at 0.22, near-degenerate at
     /// 0.18.
     #[test]
-    fn degeneracy_kinds_do_not_depend_on_the_order() {
-        assert_eq!(GEOMETRIC_PORT_ORDER, ElementOrder::P1);
+    fn degeneracy_kinds_agree_across_orders_on_the_guide_fixtures() {
         for (fixture, want) in [
             ("guide_box_lc030.msh", vec![DEGENERACY_AMBIGUOUS]),
             (
@@ -2047,7 +2295,7 @@ mod tests {
             c64::new(0.5, 0.0),
             c64::new(3.0, -1.0),
         ];
-        let inv = invert(&a, 2).unwrap();
+        let inv = invert_complex_dense(&a, 2).unwrap();
         for r in 0..2 {
             for c in 0..2 {
                 let mut acc = c64::new(0.0, 0.0);
@@ -2058,7 +2306,17 @@ mod tests {
                 assert!((acc - c64::new(want, 0.0)).norm() < 1e-12);
             }
         }
-        assert!(invert(&[c64::new(0.0, 0.0)], 1).is_none());
+        // One test per singularity case (issue #1791): exactly singular
+        // (all-zero) and near-singular relative to max|a| — the relative
+        // rule that keeps `y_s: None` for near-singular port Z.
+        assert!(invert_complex_dense(&[c64::new(0.0, 0.0)], 1).is_none());
+        let near_singular = [
+            c64::new(1.0, 0.0),
+            c64::new(0.0, 0.0),
+            c64::new(0.0, 0.0),
+            c64::new(1e-15, 0.0),
+        ];
+        assert!(invert_complex_dense(&near_singular, 2).is_none());
     }
 
     /// A shell whose inner wall is the box `[-10, 10]³`.
@@ -2182,6 +2440,7 @@ mod tests {
             touchstone.then_some(ts.as_path()),
             SweepOptions::default(),
             false,
+            None,
         )
         .unwrap();
         (

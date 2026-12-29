@@ -153,6 +153,7 @@
 //! matches the value type of the rest of the sparse pipeline
 //! ([`crate::assembly::sparse::SparseSystem`]).
 
+use faer::Mat;
 use faer::sparse::{SparseColMat, Triplet};
 
 use crate::mesh::TetMesh;
@@ -218,6 +219,132 @@ pub fn apply_gradient(mesh: &TetMesh, nodal: &[f64]) -> Vec<f64> {
         .collect()
 }
 
+/// Relative threshold for "near-zero singular value" used by the
+/// [`rank_via_svd`] rank counter on the de-Rham `d⁰_interior` operator.
+///
+/// With `σ_max = O(1)` for an incidence matrix (Poincaré spectral floor
+/// `σ ≳ O(1)` set by mesh connectivity), this puts the absolute cutoff
+/// at ~1e-12 — three orders below the smallest non-kernel σ observed on
+/// the bundled cube and sphere fixtures and two orders above the f64
+/// SVD-noise floor (~1e-14 · σ_max). Matches the constant the
+/// `tests/derham_kernel_dim.rs` precedent uses.
+pub const DERHAM_RANK_THRESHOLD_REL: f64 = 1e-12;
+
+/// Build the dense interior×interior restriction of the de-Rham `d⁰`
+/// operator directly from an edge list.
+///
+/// `edges` is a lower-tag-first edge list (each entry `[a, b]` with
+/// `a < b`, as [`TetMesh::edges`] returns for a tetrahedral mesh and the
+/// 2-D waveguide mesh does for a triangular one) over `n_nodes` nodes.
+/// Nothing here depends on the element type: the builder reads only the
+/// edge list and the node count.
+///
+/// Each edge contributes exactly two `±1.0` entries (lower-tag endpoint
+/// `= -1`, higher-tag `= +1`), filtered to
+/// `edge_mask[i] && node_mask[a] && node_mask[b]` per the de-Rham
+/// Phase 1 convention (see [`gradient_map`] for the sign convention and
+/// the underlying sparse operator).
+///
+/// Returns the dense matrix in `faer::Mat` (column-major) layout —
+/// `nrows = #interior_edges`, `ncols = #interior_nodes`. Equivalent to
+/// taking [`gradient_map`] (sparse) and slicing rows by `edge_mask`,
+/// columns by `node_mask`, but avoids the sparse-to-dense densify step
+/// that faer 0.24 does not directly expose.
+///
+/// `edge_mask.len()` must equal `edges.len()` and
+/// `node_mask.len()` must equal `n_nodes`.
+///
+/// This was originally lifted from
+/// `crates/geode-core/tests/derham_kernel_dim.rs` (Issue #81) so it can
+/// be reused by integration tests, the geode-validation cross-checks,
+/// and downstream callers without copy-pasting the dense materialisation.
+pub fn restrict_gradient_dense(
+    edges: &[[u32; 2]],
+    n_nodes: usize,
+    edge_mask: &[bool],
+    node_mask: &[bool],
+) -> Mat<f64> {
+    // Map global node index → interior column (None if boundary).
+    let mut node_to_interior: Vec<Option<usize>> = Vec::with_capacity(node_mask.len());
+    let mut n_interior_nodes = 0usize;
+    for &b in node_mask {
+        if b {
+            node_to_interior.push(Some(n_interior_nodes));
+            n_interior_nodes += 1;
+        } else {
+            node_to_interior.push(None);
+        }
+    }
+
+    // Map global edge index → interior row (None if boundary edge).
+    let mut edge_to_interior: Vec<Option<usize>> = Vec::with_capacity(edge_mask.len());
+    let mut n_interior_edges = 0usize;
+    for &b in edge_mask {
+        if b {
+            edge_to_interior.push(Some(n_interior_edges));
+            n_interior_edges += 1;
+        } else {
+            edge_to_interior.push(None);
+        }
+    }
+
+    assert_eq!(
+        edges.len(),
+        edge_mask.len(),
+        "edge_mask must align with the edge list"
+    );
+    assert_eq!(
+        node_mask.len(),
+        n_nodes,
+        "node_mask must align with n_nodes"
+    );
+
+    // Start with a zero matrix and stamp ±1.0 at the two endpoint
+    // columns (when both endpoints survive the node mask). Boundary
+    // endpoints simply produce zero-column entries — this matches
+    // "drop column k" in the matrix sense.
+    let mut d0 = Mat::<f64>::zeros(n_interior_edges, n_interior_nodes);
+    for (edge_idx, &[a, b]) in edges.iter().enumerate() {
+        let Some(row) = edge_to_interior[edge_idx] else {
+            continue;
+        };
+        if let Some(col) = node_to_interior[a as usize] {
+            d0[(row, col)] = -1.0;
+        }
+        if let Some(col) = node_to_interior[b as usize] {
+            d0[(row, col)] = 1.0;
+        }
+    }
+    d0
+}
+
+/// Count singular values above `threshold_rel · σ_max` for the dense
+/// `d⁰_interior` operator built by [`restrict_gradient_dense`].
+///
+/// Returns the rank (= number of singular values above the cutoff).
+/// The full-rank case for `d⁰_interior` (the discrete gradient) has a
+/// very clean spectral gap: the smallest σ above the kernel is set by
+/// the mesh connectivity (a discrete Poincaré constant ~`O(1)`), while
+/// the kernel σ's are mathematically zero. With
+/// `threshold_rel = `[`DERHAM_RANK_THRESHOLD_REL`] (`1e-12`), the cutoff
+/// sits well above the f64 SVD-noise floor (~1e-14 · σ_max) and well
+/// below the smallest non-kernel σ on either fixture.
+///
+/// # Panics
+///
+/// Panics if `faer::Mat::singular_values()` returns `None` (an internal
+/// SVD failure — should not happen on a finite incidence matrix).
+pub fn rank_via_svd(d0: &Mat<f64>, threshold_rel: f64) -> usize {
+    let sigmas = d0
+        .as_ref()
+        .singular_values()
+        .expect("dense SVD of d⁰_interior failed");
+    // Sorted descending per faer docs.
+    let sigma_max = sigmas.first().copied().unwrap_or(0.0);
+    let threshold = threshold_rel * sigma_max;
+    sigmas.iter().filter(|&&s| s > threshold).count()
+}
+
 /// Build the **interior-restricted** discrete gradient
 /// `G = d⁰_interior` for the PEC-reduced eigen path (issue #509).
 ///
@@ -228,8 +355,7 @@ pub fn apply_gradient(mesh: &TetMesh, nodal: &[f64]) -> Vec<f64> {
 /// are the **free** (non-grounded) interior nodes. A node is grounded iff
 /// it is an endpoint of any PEC (excluded, `interior_mask == false`) edge;
 /// grounded columns are dropped, exactly as the dense diagnostic
-/// [`crate::assembly::nedelec::restrict_gradient_dense`] drops boundary
-/// columns. The result is the sparse (`faer::SparseColMat`) analogue of
+/// [`restrict_gradient_dense`] drops boundary columns. The result is the sparse (`faer::SparseColMat`) analogue of
 /// that dense operator, scaled to the 133k-DOF transmon mesh.
 ///
 /// Returns `(G, node_dim)` where `G` is `edge_dim × node_dim` and

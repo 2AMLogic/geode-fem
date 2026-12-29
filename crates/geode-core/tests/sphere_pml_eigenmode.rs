@@ -59,8 +59,6 @@
 //! the same ~3300-DOF pencil. The old faer 0.24 `qz_real` overflow panic is
 //! fixed in the `faier` fork (#920).
 
-use burn::tensor::backend::BackendTypes;
-
 use geode_core::assembly::nedelec::{
     assemble_global_nedelec_with_complex_epsilon, build_complex_epsilon_r_pml,
     burn_complex_mass_to_faer, sphere_n_interior_nodes, sphere_pec_interior_edges,
@@ -70,13 +68,9 @@ use geode_core::assembly::p1::upload_mesh;
 use geode_core::eigen::complex::{ComplexEigenSolver, FaerComplexEigensolver};
 use geode_core::eigen::dense::{apply_dirichlet_bc, burn_matrix_to_faer};
 use geode_core::mesh::{R_BUFFER, R_PML_INNER, R_SPHERE, read_sphere_fixture};
-use geode_core::testing::TestBackend;
+use geode_core::testing::{TestBackend, test_device as device};
 
 type B = TestBackend;
-
-fn device() -> <B as BackendTypes>::Device {
-    <B as BackendTypes>::Device::default()
-}
 
 #[test]
 fn pml_profile_is_real_inside_imag_in_buffer() {
@@ -215,15 +209,7 @@ fn sphere_pml_eigenmode_spectrum() {
     // 3. Edge tables and sign convention.
     let edges = f.mesh.edges();
     let n_edges = edges.len();
-    let tet_edges = f.mesh.tet_edges();
-    let tet_idx: Vec<[u32; 6]> = tet_edges
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].0))
-        .collect();
-    let tet_sign: Vec<[i8; 6]> = tet_edges
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].1))
-        .collect();
+    let (tet_idx, tet_sign) = f.mesh.tet_edge_tables();
     eprintln!("global edges: {n_edges}");
 
     // 4. Upload + assemble K (real) and complex M.
@@ -453,16 +439,8 @@ fn sphere_pml_eigenmode_sigma_zero_is_real() {
         );
     }
 
-    let tet_edges = f.mesh.tet_edges();
+    let (tet_idx, tet_sign) = f.mesh.tet_edge_tables();
     let n_edges = f.mesh.edges().len();
-    let tet_idx: Vec<[u32; 6]> = tet_edges
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].0))
-        .collect();
-    let tet_sign: Vec<[i8; 6]> = tet_edges
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].1))
-        .collect();
 
     let (nodes_t, tets_t) = upload_mesh::<B>(&f.mesh, &device());
     let sys = assemble_global_nedelec_with_complex_epsilon(

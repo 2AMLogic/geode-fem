@@ -11,7 +11,9 @@
 //! (`8 × 4 × 4` cells; the height step is `8 × (4|2) × (3+3)`), a dielectric
 //! block (centroid `z ∈ (0.3, 0.9)`) as the material design region, and
 //! node-motion columns that move PEC walls (or interior nodes) with the
-//! port faces and impedance walls pinned.
+//! port faces and impedance walls pinned. The diagonal permeability
+//! (Phase 2a, #1259) ships the same block as a magnetic, unstretched
+//! diagonal `DrivenMaterials::MatchedUpml` material.
 //!
 //! Every gate prints an `FD |` line (parameter × spec: relative error) and
 //! every tripwire a `MUTATION |` line, which the PR's agreement table
@@ -23,31 +25,31 @@
 //! cargo test -p geode-core --release --test s_matrix_sensitivity -- --nocapture
 //! ```
 
-use burn::tensor::backend::BackendTypes;
+mod common;
+use common::wave_port::rect_wave_port;
 use faer::c64;
-use geode_core::analytic::waveguide::{rect_tri_mesh, solve_rect_waveguide_modes};
 use geode_core::assembly::hcurl_space::HcurlSpace;
+use geode_core::assembly::nedelec::tet_centroid as centroid;
 use geode_core::driven::adjoint::driven_material_adjoint_gradient_ports;
 use geode_core::driven::extraction::{s_parameter_frequency_sweep_with_mode, s11_sq_objective};
 use geode_core::driven::ports::{
     ExtrudedWaveguideMesh, HybridPortFace, HybridWavePort, HybridWavePortOpts, LumpedPort,
-    PortMedium, PortMode, WavePort, WavePortSpec, assemble_port_flux,
-    extruded_height_step_waveguide_mesh, extruded_rect_waveguide_mesh,
-    map_mode_profile_to_full_mesh, solve_mixed_port_sweep_with_mode,
+    PortMedium, WavePort, WavePortSpec, assemble_port_flux, extruded_height_step_waveguide_mesh,
+    extruded_rect_waveguide_mesh, solve_mixed_port_sweep_with_mode,
     solve_wave_port_spec_sweep_with_mode, solve_wave_port_sweep_with_mode,
 };
 use geode_core::driven::s_sensitivity::{
-    MaterialDesign, OperatorSymmetry, SDesign, SNetwork, SParam, SSensitivityError,
-    SSensitivityOptions, SSensitivitySweep, SensitivityFault, ShapeDesign,
+    EpsDirection, MaterialDesign, MuDirection, OperatorSymmetry, SDesign, SNetwork, SParam,
+    SSensitivityError, SSensitivityOptions, SSensitivitySweep, SensitivityFault, ShapeDesign,
     s_matrix_sensitivity_sweep, s_matrix_vjp,
 };
 use geode_core::driven::solve::{
     CurrentSource, DrivenBcs, DrivenError, DrivenMaterials, ElementOrder, IterativeSettings,
-    SolverMode, SurfaceImpedanceBc, SurfaceImpedanceModel,
+    SolverMode, SurfaceImpedanceBc, SurfaceImpedanceModel, SurfaceRoughness, WallParam,
 };
 use geode_core::mesh::{TetMesh, pec_interior_mask_from_triangles};
 use geode_core::shape::apply_node_motion;
-use geode_core::testing::TestBackend;
+use geode_core::testing::{TestBackend, test_device as device};
 
 type B = TestBackend;
 
@@ -62,22 +64,8 @@ const TOL: f64 = 1e-4;
 /// Central-difference step (relative to O(1) parameters).
 const H: f64 = 1e-5;
 
-fn device() -> <B as BackendTypes>::Device {
-    <B as BackendTypes>::Device::default()
-}
-
 fn guide() -> ExtrudedWaveguideMesh {
     extruded_rect_waveguide_mesh(NX, NY, NZ, A, B_DIM, LEN)
-}
-
-fn centroid(mesh: &TetMesh, t: usize) -> [f64; 3] {
-    let mut c = [0.0; 3];
-    for &v in &mesh.tets[t] {
-        for (ci, x) in c.iter_mut().zip(mesh.nodes[v as usize]) {
-            *ci += 0.25 * x;
-        }
-    }
-    c
 }
 
 /// The design block: tets with centroid `z ∈ (0.3, 0.9)` (off both port
@@ -100,8 +88,7 @@ fn region_eps(regions: &[Option<usize>], inside: c64, outside: c64) -> Vec<c64> 
 }
 
 /// The lowest `n_modes` TE port modes of an `a × b` (`nx × ny`) face at
-/// `z = z_plane`, on the 3-D edge table (the `tests/mixed_port.rs`
-/// construction).
+/// `z = z_plane`, on the 3-D edge table.
 #[allow(clippy::too_many_arguments)]
 fn wave_port_ab(
     mesh: &TetMesh,
@@ -113,42 +100,15 @@ fn wave_port_ab(
     b: f64,
     n_modes: usize,
 ) -> WavePort {
-    let port_mesh = rect_tri_mesh(nx, ny, a, b);
-    let node_3d = |x: f64, y: f64| -> u32 {
-        mesh.nodes
-            .iter()
-            .position(|p| {
-                (p[0] - x).abs() < 1e-9 && (p[1] - y).abs() < 1e-9 && (p[2] - z_plane).abs() < 1e-9
-            })
-            .expect("port-face node in the 3-D mesh") as u32
-    };
-    let map: Vec<u32> = port_mesh
-        .nodes
-        .iter()
-        .map(|p| node_3d(p[0], p[1]))
-        .collect();
-    let edges_2d: Vec<[u32; 2]> = port_mesh
-        .edges()
-        .iter()
-        .map(|e| {
-            let (a, b) = (map[e[0] as usize], map[e[1] as usize]);
-            if a < b { [a, b] } else { [b, a] }
-        })
-        .collect();
-    let edges_3d = mesh.edges();
-    let modes = solve_rect_waveguide_modes(&port_mesh, a, b, n_modes).expect("modal solve");
-    WavePort {
-        faces: faces.to_vec(),
-        modes: modes
-            .iter()
-            .map(|m| PortMode {
-                mode: map_mode_profile_to_full_mesh(&edges_2d, &m.e_edges, &edges_3d),
-                k_c: m.k_c,
-                a_inc: c64::new(1.0, 0.0),
-            })
-            .collect(),
-        medium: PortMedium::VACUUM,
-    }
+    rect_wave_port(
+        mesh,
+        faces,
+        z_plane,
+        [nx, ny],
+        [a, b],
+        n_modes,
+        c64::new(1.0, 0.0),
+    )
 }
 
 fn wave_port(mesh: &TetMesh, faces: &[[u32; 3]], z_plane: f64, n_modes: usize) -> WavePort {
@@ -182,7 +142,11 @@ fn label(sw: &SSensitivitySweep, i: usize) -> String {
     match sw.params[i] {
         SParam::EpsPrime { region } => format!("eps'[{region}]"),
         SParam::EpsDoublePrime { region } => format!("eps''[{region}]"),
+        SParam::Sigma { region } => format!("sigma[{region}]"),
+        SParam::EpsDirection { column } => format!("dir[{column}]"),
+        SParam::MuDirection { column } => format!("mu[{column}]"),
         SParam::Shape { column } => format!("shape[{column}]"),
+        SParam::Wall { wall, param } => format!("wall[{wall}].{param:?}"),
     }
 }
 
@@ -243,12 +207,16 @@ where
 }
 
 /// `eps` with parameter `prm` (a material one) shifted by `h`
-/// (`ε = ε′ − jε″`); shape parameters leave it unchanged.
+/// (`ε = ε′ − jε″`); shape, σ, wall and `μ` parameters leave it unchanged.
 fn shift_eps(eps: &[c64], regions: &[Option<usize>], prm: SParam, h: f64) -> Vec<c64> {
     let (region, d) = match prm {
         SParam::EpsPrime { region } => (region, c64::new(h, 0.0)),
         SParam::EpsDoublePrime { region } => (region, c64::new(0.0, -h)),
-        SParam::Shape { .. } => return eps.to_vec(),
+        SParam::Shape { .. }
+        | SParam::Sigma { .. }
+        | SParam::Wall { .. }
+        | SParam::MuDirection { .. } => return eps.to_vec(),
+        SParam::EpsDirection { .. } => unreachable!("direction parameters shift ε in their test"),
     };
     eps.iter()
         .zip(regions)
@@ -378,6 +346,7 @@ fn mixed_design(m: &Mixed) -> SDesign {
         ),
         shape: Some(m.shape.clone()),
         port_fill: vec![None],
+        wall_params: vec![],
     }
 }
 
@@ -550,6 +519,7 @@ fn two_lumped_ports_full_table_matches_fd() {
         ),
         shape: Some(shape.clone()),
         port_fill: vec![],
+        wall_params: vec![],
     };
     let omegas = [2.0, 2.7];
     let net = SNetwork {
@@ -868,6 +838,7 @@ fn filled_sens(f: &Filled, o: &SSensitivityOptions) -> SSensitivitySweep {
         ),
         shape: None,
         port_fill: vec![Some(0), None],
+        wall_params: vec![],
     };
     s_matrix_sensitivity_sweep::<B>(&net, &[1.9, 2.3], &design, o, &device()).unwrap()
 }
@@ -897,6 +868,510 @@ fn filled_port_material_matches_fd() {
         assert!(e <= TOL, "rel_err {e}");
     }
     assert!(gradient_reciprocity(&sw) < 1e-8);
+}
+
+/// **Phase 2a (#1259): `tan δ` and complex directions.** The filled-port
+/// fixture with only complex-direction parameters: `tan δ` at fixed `ε′`
+/// (`∂ε = −jε′`), `ε′` at fixed `tan δ` (`∂ε = 1 − j tan δ`, including the
+/// `tan δ·∂/∂ε″` term a bare `ε′` column omits), both against a central FD
+/// of the forward; and an ω-dependent direction `c(ω) = ω` against its
+/// exact linearity identity `∂S/∂θ = ω·∂S/∂ε′`.
+#[test]
+fn tan_delta_and_complex_directions_match_fd() {
+    let f = filled_fixture();
+    let (ep, tand) = (FILLED_EPS.re, -FILLED_EPS.im / FILLED_EPS.re);
+    let mat = || MaterialDesign::from_regions(f.regions.clone(), vec!["fill".into()]).unwrap();
+    let mask = f.g.pec_interior_mask();
+    let bcs = DrivenBcs {
+        pec_interior_mask: &mask,
+    };
+    let space = HcurlSpace::build(&f.g.mesh, ElementOrder::P1);
+    let specs: Vec<WavePortSpec> = f.ports.iter().cloned().map(WavePortSpec::from).collect();
+    let net = SNetwork {
+        space: &space,
+        mesh: &f.g.mesh,
+        materials: DrivenMaterials::Scalar(&f.eps),
+        sigma_tet: None,
+        bcs: &bcs,
+        lumped: &[],
+        wave: &specs,
+        surfaces: &[],
+    };
+    let run = |m: MaterialDesign| {
+        let design = SDesign {
+            material: Some(m),
+            shape: None,
+            port_fill: vec![Some(0), None],
+            wall_params: vec![],
+        };
+        s_matrix_sensitivity_sweep::<B>(&net, &[1.9, 2.3], &design, &opts(), &device()).unwrap()
+    };
+    let dirs = mat()
+        .with_components(false, false)
+        .with_directions(vec![
+            EpsDirection::tan_delta(0, "tan_delta", ep),
+            EpsDirection::eps_prime_at_fixed_tan_delta(0, "eps_prime|tand", tand),
+        ])
+        .unwrap();
+    let sw = run(dirs);
+    assert_eq!(sw.params.len(), 2);
+    let errs = fd_check("tan δ / ε′|tanδ (filled port)", &sw, |prm, h| {
+        let d = match prm {
+            SParam::EpsDirection { column: 0 } => c64::new(0.0, -ep * h),
+            SParam::EpsDirection { column: 1 } => c64::new(h, -tand * h),
+            other => panic!("unexpected {other:?}"),
+        };
+        let e: Vec<c64> = f
+            .eps
+            .iter()
+            .zip(&f.regions)
+            .map(|(&e, r)| if r.is_some() { e + d } else { e })
+            .collect();
+        let fill = e[f.regions.iter().position(Option::is_some).unwrap()];
+        let ports = [
+            f.ports[0]
+                .clone()
+                .with_medium(PortMedium::isotropic(fill, 1.0)),
+            f.ports[1].clone(),
+        ];
+        wave_forward(&f.g, &e, &ports, &[1.9, 2.3], &[], None, &f.g.mesh)
+    });
+    for e in errs {
+        assert!(e <= TOL, "rel_err {e}");
+    }
+    // Linearity: tan δ column = ε′·(ε″ column); ω-dependent direction = ω·(ε′ column).
+    let base = run(mat());
+    let w_dir = run(mat()
+        .with_components(false, false)
+        .with_directions(vec![EpsDirection::new(0, "omega_eps", |w| {
+            c64::new(w, 0.0)
+        })])
+        .unwrap());
+    for ((pt, pw), ps) in base.points.iter().zip(&w_dir.points).zip(&sw.points) {
+        let scaled: Vec<c64> = pt.ds[0].iter().map(|v| v * pt.omega).collect();
+        assert!(rel_err(&pw.ds[0], &scaled) < 1e-12);
+        // ∂/∂tan δ = ε′ · ∂/∂ε″ (the issue's identity).
+        let chain: Vec<c64> = pt.ds[1].iter().map(|v| v * ep).collect();
+        assert!(rel_err(&ps.ds[0], &chain) < 1e-9);
+        // ∂/∂ε′|tanδ = ∂/∂ε′ + tanδ·∂/∂ε″ (the easy-to-forget second term).
+        let comb: Vec<c64> = pt.ds[0]
+            .iter()
+            .zip(&pt.ds[1])
+            .map(|(a, b)| a + b * tand)
+            .collect();
+        assert!(rel_err(&ps.ds[1], &comb) < 1e-9);
+    }
+}
+
+/// **Phase 2a (#1259): anisotropic diagonal `ε_xx/yy/zz`.** The mixed
+/// fixture (lumped sheet + two-mode lossy wave port) on a genuinely
+/// anisotropic [`DrivenMaterials::DiagTensor`] block: the per-component
+/// direction columns, the isotropic `ε′`/`ε″` columns (sum of the three
+/// components) and both shape columns (the tensor Dual kernel) against a
+/// central FD of the public mixed forward with the same DiagTensor.
+#[test]
+fn anisotropic_diagonal_components_match_fd() {
+    let m = mixed_fixture();
+    let aniso = [c64::new(0.0, 0.0), c64::new(0.4, 0.0), c64::new(-0.3, 0.0)];
+    let diag0: Vec<[c64; 3]> = m
+        .eps
+        .iter()
+        .zip(&m.regions)
+        .map(|(&e, r)| {
+            if r.is_some() {
+                [e + aniso[0], e + aniso[1], e + aniso[2]]
+            } else {
+                [e; 3]
+            }
+        })
+        .collect();
+    let mask = m.g.pec_interior_mask();
+    let bcs = DrivenBcs {
+        pec_interior_mask: &mask,
+    };
+    let space = HcurlSpace::build(&m.g.mesh, ElementOrder::P1);
+    let lumped = [sheet(&m.g.port2_faces, 0.3, c64::new(0.5, 0.5))];
+    let wave = [WavePortSpec::from(m.wave.clone())];
+    let net = SNetwork {
+        space: &space,
+        mesh: &m.g.mesh,
+        materials: DrivenMaterials::DiagTensor(&diag0),
+        sigma_tet: None,
+        bcs: &bcs,
+        lumped: &lumped,
+        wave: &wave,
+        surfaces: &[],
+    };
+    let dirs = vec![
+        EpsDirection::axis(0, "eps_xx", 0, |_| c64::new(1.0, 0.0)),
+        EpsDirection::axis(0, "eps_yy", 1, |_| c64::new(1.0, 0.0)),
+        EpsDirection::axis(0, "eps_zz", 2, |_| c64::new(1.0, 0.0)),
+        EpsDirection::axis(0, "eps_zz_loss", 2, |_| c64::new(0.0, -1.0)),
+    ];
+    let design = SDesign {
+        material: Some(
+            MaterialDesign::from_regions(m.regions.clone(), vec!["block".into()])
+                .unwrap()
+                .with_directions(dirs)
+                .unwrap(),
+        ),
+        shape: Some(m.shape.clone()),
+        port_fill: vec![None],
+        wall_params: vec![],
+    };
+    let omegas = [2.1, 2.5];
+    let sw = s_matrix_sensitivity_sweep::<B>(&net, &omegas, &design, &opts(), &device())
+        .expect("anisotropic sensitivity");
+    assert_eq!(sw.params.len(), 2 + 4 + 2);
+    let errs = fd_check("anisotropic DiagTensor block", &sw, |prm, h| {
+        let mesh = shift_mesh(&m.g.mesh, Some(&m.shape), prm, h);
+        let d: [c64; 3] = match prm {
+            SParam::EpsPrime { .. } => [c64::new(h, 0.0); 3],
+            SParam::EpsDoublePrime { .. } => [c64::new(0.0, -h); 3],
+            SParam::EpsDirection { column } => {
+                let mut d = [c64::new(0.0, 0.0); 3];
+                match column {
+                    0 => d[0] = c64::new(h, 0.0),
+                    1 => d[1] = c64::new(h, 0.0),
+                    2 => d[2] = c64::new(h, 0.0),
+                    _ => d[2] = c64::new(0.0, -h),
+                }
+                d
+            }
+            _ => [c64::new(0.0, 0.0); 3],
+        };
+        let diag: Vec<[c64; 3]> = diag0
+            .iter()
+            .zip(&m.regions)
+            .map(|(&e, r)| {
+                if r.is_some() {
+                    [e[0] + d[0], e[1] + d[1], e[2] + d[2]]
+                } else {
+                    e
+                }
+            })
+            .collect();
+        solve_mixed_port_sweep_with_mode::<B>(
+            &mesh,
+            DrivenMaterials::DiagTensor(&diag),
+            None,
+            &DrivenBcs {
+                pec_interior_mask: &mask,
+            },
+            &lumped,
+            std::slice::from_ref(&m.wave),
+            &[],
+            &omegas,
+            SolverMode::Direct,
+            &device(),
+        )
+        .expect("anisotropic forward")
+        .into_iter()
+        .map(|p| p.s)
+        .collect()
+    });
+    for e in errs {
+        assert!(e <= TOL, "rel_err {e}");
+    }
+    // The isotropic ε′ column is the sum of the three component columns.
+    for pt in &sw.points {
+        let sum: Vec<c64> = (0..pt.ds[0].len())
+            .map(|k| pt.ds[2][k] + pt.ds[3][k] + pt.ds[4][k])
+            .collect();
+        assert!(rel_err(&pt.ds[0], &sum) < 1e-9);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6b. Diagonal permeability (Phase 2a, issue #1259)
+// ---------------------------------------------------------------------------
+
+/// A per-tet 3×3 tensor.
+type Tensor3 = [[c64; 3]; 3];
+
+/// Per-tet tensors of an **unstretched diagonal** material: the scalar `ε`
+/// of each tet on the diagonal, and `ν = μ⁻¹` componentwise of `mu[t]`.
+fn diagonal_tensors(eps: &[c64], mu: &[[f64; 3]]) -> (Vec<Tensor3>, Vec<Tensor3>) {
+    let zero = c64::new(0.0, 0.0);
+    let tensor = |d: [c64; 3]| [[d[0], zero, zero], [zero, d[1], zero], [zero, zero, d[2]]];
+    let epsilon_tensor = eps.iter().map(|&e| tensor([e; 3])).collect();
+    let nu_tensor = mu
+        .iter()
+        .map(|m| tensor(std::array::from_fn(|a| c64::new(1.0 / m[a], 0.0))))
+        .collect();
+    (epsilon_tensor, nu_tensor)
+}
+
+/// Three **unequal** permeability components of the magnetic block.
+const MU_BLOCK: [f64; 3] = [2.3, 0.7, 1.6];
+
+/// The magnetic fixture with permeability `mu_block` on the block: the
+/// two-lumped-sheet guide with a magnetic, lossy dielectric block shipped as
+/// an unstretched diagonal [`DrivenMaterials::MatchedUpml`] material, and
+/// the PEC-wall bulge as the shape column.
+struct Magnetic {
+    g: ExtrudedWaveguideMesh,
+    regions: Vec<Option<usize>>,
+    eps: Vec<c64>,
+    mu: Vec<[f64; 3]>,
+    shape: ShapeDesign,
+}
+
+fn magnetic_fixture_with_mu(mu_block: [f64; 3]) -> Magnetic {
+    let g = guide();
+    let regions = block_regions(&g.mesh);
+    let eps = region_eps(&regions, BLOCK, FILL);
+    let mu = regions
+        .iter()
+        .map(|r| if r.is_some() { mu_block } else { [1.0; 3] })
+        .collect();
+    let shape =
+        ShapeDesign::from_columns(vec![wall_bulge(&g.mesh, false)], vec!["bulge".into()]).unwrap();
+    Magnetic {
+        g,
+        regions,
+        eps,
+        mu,
+        shape,
+    }
+}
+
+/// `μ_xx`, `μ_yy`, `μ_zz` of region 0 as parameters.
+fn mu_directions() -> Vec<MuDirection> {
+    vec![
+        MuDirection::new(0, "mu_xx", 0),
+        MuDirection::new(0, "mu_yy", 1),
+        MuDirection::new(0, "mu_zz", 2),
+    ]
+}
+
+fn magnetic_lumped(g: &ExtrudedWaveguideMesh) -> [LumpedPort<'_>; 2] {
+    [
+        sheet(&g.port1_faces, 0.4, c64::new(1.0, 0.0)),
+        sheet(&g.port2_faces, 0.9, c64::new(2.0, -0.5)),
+    ]
+}
+
+fn magnetic_sens(
+    m: &Magnetic,
+    omegas: &[f64],
+    materials: DrivenMaterials<'_>,
+    design: &SDesign,
+    o: &SSensitivityOptions,
+) -> SSensitivitySweep {
+    let mask = m.g.pec_interior_mask();
+    let bcs = DrivenBcs {
+        pec_interior_mask: &mask,
+    };
+    let space = HcurlSpace::build(&m.g.mesh, ElementOrder::P1);
+    let lumped = magnetic_lumped(&m.g);
+    let net = SNetwork {
+        space: &space,
+        mesh: &m.g.mesh,
+        materials,
+        sigma_tet: None,
+        bcs: &bcs,
+        lumped: &lumped,
+        wave: &[],
+        surfaces: &[],
+    };
+    s_matrix_sensitivity_sweep::<B>(&net, omegas, design, o, &device())
+        .expect("magnetic sensitivity")
+}
+
+/// The public pure-lumped forward with parameter `prm` shifted by `h`
+/// (`μ_aa + h` on the block for a `μ_aa` column, `ε′ + h` / `ε″ + h`, the
+/// moved mesh for the shape column).
+fn magnetic_forward(m: &Magnetic, omegas: &[f64], prm: SParam, h: f64) -> Vec<Vec<c64>> {
+    let mesh = shift_mesh(&m.g.mesh, Some(&m.shape), prm, h);
+    let eps = shift_eps(&m.eps, &m.regions, prm, h);
+    let mut mu = m.mu.clone();
+    if let SParam::MuDirection { column } = prm {
+        for (mu_t, r) in mu.iter_mut().zip(&m.regions) {
+            if r.is_some() {
+                mu_t[column] += h;
+            }
+        }
+    }
+    let (epsilon_tensor, nu_tensor) = diagonal_tensors(&eps, &mu);
+    let mask = m.g.pec_interior_mask();
+    let lumped = magnetic_lumped(&m.g);
+    s_parameter_frequency_sweep_with_mode::<B>(
+        &mesh,
+        DrivenMaterials::MatchedUpml {
+            epsilon_tensor: &epsilon_tensor,
+            nu_tensor: &nu_tensor,
+        },
+        None,
+        &DrivenBcs {
+            pec_interior_mask: &mask,
+        },
+        &lumped,
+        &[],
+        omegas,
+        SolverMode::Direct,
+        &device(),
+    )
+    .expect("magnetic forward")
+    .into_iter()
+    .map(|p| p.s.s)
+    .collect()
+}
+
+/// **Phase 2a (#1259): diagonal permeability `μ_xx/yy/zz`.** Two lumped
+/// sheets on a magnetic block shipped as an unstretched diagonal
+/// [`DrivenMaterials::MatchedUpml`] material (`ν = μ⁻¹`, three unequal
+/// components): the three `μ_aa` columns — `∂A/∂μ_aa = −ν_aa² K^{aa}`, one
+/// curl-weight contraction each — with the `ε′`/`ε″` columns and the
+/// wall-bulge shape column (the tensor Dual kernel at the tet's own `ν`),
+/// against a central FD of the public pure-lumped forward.
+#[test]
+fn diagonal_permeability_components_match_fd() {
+    let m = magnetic_fixture_with_mu(MU_BLOCK);
+    let omegas = [2.0, 2.7];
+    let (epsilon_tensor, nu_tensor) = diagonal_tensors(&m.eps, &m.mu);
+    let design = SDesign {
+        material: Some(
+            MaterialDesign::from_regions(m.regions.clone(), vec!["block".into()])
+                .unwrap()
+                .with_mu_directions(mu_directions())
+                .unwrap(),
+        ),
+        shape: Some(m.shape.clone()),
+        port_fill: vec![],
+        wall_params: vec![],
+    };
+    let sw = magnetic_sens(
+        &m,
+        &omegas,
+        DrivenMaterials::MatchedUpml {
+            epsilon_tensor: &epsilon_tensor,
+            nu_tensor: &nu_tensor,
+        },
+        &design,
+        &opts(),
+    );
+    assert_eq!(sw.params.len(), 2 + 3 + 1);
+    let errs = fd_check("magnetic block (2 lumped)", &sw, |prm, h| {
+        magnetic_forward(&m, &omegas, prm, h)
+    });
+    for e in errs {
+        assert!(e <= TOL, "rel_err {e}");
+    }
+    // Three independent, live columns: no two are the same direction.
+    for pt in &sw.points {
+        for a in 0..3 {
+            let col = &pt.ds[2 + a];
+            assert!(col.iter().any(|v| v.norm() > 1e-6), "μ column {a} is dead");
+            for b in a + 1..3 {
+                assert!(
+                    rel_err(col, &pt.ds[2 + b]) > 1e-3,
+                    "μ columns {a} and {b} are not independent"
+                );
+            }
+        }
+    }
+    assert!(gradient_reciprocity(&sw) < 1e-8);
+}
+
+/// Mutation tripwire: flipping the sign of `∂A/∂μ_aa = −ν_aa² K^{aa}` must
+/// miss FD by at least 10× the tolerance.
+#[test]
+fn flipping_the_permeability_sign_is_caught_by_fd() {
+    let m = magnetic_fixture_with_mu(MU_BLOCK);
+    let omegas = [2.0, 2.7];
+    let (epsilon_tensor, nu_tensor) = diagonal_tensors(&m.eps, &m.mu);
+    let design = SDesign {
+        material: Some(
+            MaterialDesign::from_regions(m.regions.clone(), vec!["block".into()])
+                .unwrap()
+                .with_mu_directions(mu_directions())
+                .unwrap(),
+        ),
+        ..SDesign::default()
+    };
+    let sw = magnetic_sens(
+        &m,
+        &omegas,
+        DrivenMaterials::MatchedUpml {
+            epsilon_tensor: &epsilon_tensor,
+            nu_tensor: &nu_tensor,
+        },
+        &design,
+        &faulted(SensitivityFault::FlipMuSign),
+    );
+    let worst = fd_check("magnetic block, mutant", &sw, |prm, h| {
+        magnetic_forward(&m, &omegas, prm, h)
+    })
+    .into_iter()
+    .fold(0.0, f64::max);
+    eprintln!("MUTATION | flip μ sign | worst rel_err = {worst:.3e}");
+    assert!(worst >= 10.0 * TOL, "mutant not caught: {worst}");
+}
+
+/// The `μ = 1` point and the forward variants: an identity-tensor
+/// [`DrivenMaterials::MatchedUpml`] forward is admitted, gives the same
+/// `ε′`/`ε″` columns as the [`DrivenMaterials::Scalar`] forward to
+/// round-off, and the `μ_aa` columns of either forward (the curl weight at
+/// `ν = I`) match a central FD of the public forward built with `μ_aa = 1
+/// ± h`.
+#[test]
+fn mu_columns_at_unit_permeability_match_fd_on_either_forward() {
+    let m = magnetic_fixture_with_mu([1.0; 3]);
+    let omegas = [2.3];
+    let (epsilon_tensor, nu_tensor) = diagonal_tensors(&m.eps, &m.mu);
+    let design = SDesign {
+        material: Some(
+            MaterialDesign::from_regions(m.regions.clone(), vec!["block".into()])
+                .unwrap()
+                .with_mu_directions(mu_directions())
+                .unwrap(),
+        ),
+        ..SDesign::default()
+    };
+    let scalar = magnetic_sens(
+        &m,
+        &omegas,
+        DrivenMaterials::Scalar(&m.eps),
+        &design,
+        &opts(),
+    );
+    let tensor = magnetic_sens(
+        &m,
+        &omegas,
+        DrivenMaterials::MatchedUpml {
+            epsilon_tensor: &epsilon_tensor,
+            nu_tensor: &nu_tensor,
+        },
+        &design,
+        &opts(),
+    );
+    for (pt_s, pt_t) in scalar.points.iter().zip(&tensor.points) {
+        assert!(
+            rel_err(&pt_s.s, &pt_t.s) < 1e-11,
+            "S: Scalar vs identity tensor"
+        );
+        for i in 0..scalar.params.len() {
+            assert!(
+                rel_err(&pt_s.ds[i], &pt_t.ds[i]) < 1e-9,
+                "{}: Scalar vs identity tensor",
+                label(&scalar, i)
+            );
+        }
+    }
+    // FD through the public tensor forward with `μ_aa = 1 ± h`, against
+    // both sweeps' columns.
+    for (spec, sw) in [
+        ("Scalar forward", &scalar),
+        ("identity tensor forward", &tensor),
+    ] {
+        let errs = fd_check(&format!("μ = 1 ({spec}, tensor FD)"), sw, |prm, h| {
+            magnetic_forward(&m, &omegas, prm, h)
+        });
+        for e in errs {
+            assert!(e <= TOL, "rel_err {e}");
+        }
+    }
 }
 
 /// Mutation tripwires (a) drop `∂y_c`, (c) drop `∂d_p`, (d) drop `∂w_qp`:
@@ -1027,6 +1502,7 @@ fn walled_wave_ports_material_and_shape_match_fd() {
         ),
         shape: Some(shape.clone()),
         port_fill: vec![],
+        wall_params: vec![],
     };
     let space = HcurlSpace::build(mesh, ElementOrder::P1);
     let net = SNetwork {
@@ -1064,6 +1540,165 @@ fn walled_wave_ports_material_and_shape_match_fd() {
         assert!(e <= TOL, "rel_err {e}");
     }
     assert!(gradient_reciprocity(&sw) < 1e-8);
+}
+
+/// Epic #841 Phase 2b (issue #1328): a Leontovich top wall (`y = b`) whose
+/// nodes MOVE — the strip-width case. The shape column displaces the wall
+/// IN ITS PLANE, along `x` (`sin(2πx/a)·sin(πz/L)`, ports and the PEC side
+/// walls pinned), so the wall's surface mass `S_Γ` changes with geometry (a
+/// displacement normal to a flat wall would not, to first order). The shape-column
+/// gradient must match a central FD through the walled wave forward, and
+/// dropping the moving-wall term must be caught.
+struct MovingWall {
+    top: Vec<[u32; 3]>,
+    mask: Vec<bool>,
+    column: Vec<[f64; 3]>,
+}
+
+fn moving_wall_fixture(mesh: &TetMesh) -> MovingWall {
+    let edges = mesh.edges();
+    let on_top = |f: &[u32; 3]| {
+        f.iter()
+            .all(|&v| (mesh.nodes[v as usize][1] - B_DIM).abs() < 1e-9)
+    };
+    let top: Vec<[u32; 3]> = guide()
+        .sidewall_faces
+        .iter()
+        .copied()
+        .filter(on_top)
+        .collect();
+    let pec: Vec<[u32; 3]> = guide()
+        .sidewall_faces
+        .iter()
+        .copied()
+        .filter(|f| !on_top(f))
+        .collect();
+    let mask = pec_interior_mask_from_triangles(&edges, &[pec.as_slice()]);
+    let column = mesh
+        .nodes
+        .iter()
+        .map(|p| {
+            let on_port = p[2] < 1e-9 || p[2] > LEN - 1e-9;
+            if (p[1] - B_DIM).abs() < 1e-9 && !on_port {
+                let pi = std::f64::consts::PI;
+                [
+                    (2.0 * pi * p[0] / A).sin() * (pi * p[2] / LEN).sin(),
+                    0.0,
+                    0.0,
+                ]
+            } else {
+                [0.0; 3]
+            }
+        })
+        .collect();
+    MovingWall { top, mask, column }
+}
+
+fn moving_wall_sens(
+    mesh: &TetMesh,
+    mw: &MovingWall,
+    o: &SSensitivityOptions,
+) -> (SSensitivitySweep, ShapeDesign) {
+    let bcs = DrivenBcs {
+        pec_interior_mask: &mw.mask,
+    };
+    let walls = [SurfaceImpedanceBc {
+        triangles: &mw.top,
+        model: SurfaceImpedanceModel::GoodConductor { sigma: 40.0 },
+    }];
+    let eps = vec![c64::new(1.0, 0.0); mesh.n_tets()];
+    let g = guide();
+    let specs: Vec<WavePortSpec> = [
+        wave_port(mesh, &g.port1_faces, 0.0, 1),
+        wave_port(mesh, &g.port2_faces, LEN, 1),
+    ]
+    .into_iter()
+    .map(WavePortSpec::from)
+    .collect();
+    let shape = ShapeDesign::from_columns(vec![mw.column.clone()], vec!["wall_x".into()]).unwrap();
+    let design = SDesign {
+        shape: Some(shape.clone()),
+        ..SDesign::default()
+    };
+    let space = HcurlSpace::build(mesh, ElementOrder::P1);
+    let net = SNetwork {
+        space: &space,
+        mesh,
+        materials: DrivenMaterials::Scalar(&eps),
+        sigma_tet: None,
+        bcs: &bcs,
+        lumped: &[],
+        wave: &specs,
+        surfaces: &walls,
+    };
+    let sw = s_matrix_sensitivity_sweep::<B>(&net, &[2.2, 2.6], &design, o, &device()).unwrap();
+    (sw, shape)
+}
+
+fn moving_wall_fd(
+    mesh: &TetMesh,
+    mw: &MovingWall,
+    shape: &ShapeDesign,
+    spec: &str,
+    sw: &SSensitivitySweep,
+) -> Vec<f64> {
+    let bcs = DrivenBcs {
+        pec_interior_mask: &mw.mask,
+    };
+    let walls = [SurfaceImpedanceBc {
+        triangles: &mw.top,
+        model: SurfaceImpedanceModel::GoodConductor { sigma: 40.0 },
+    }];
+    let eps = vec![c64::new(1.0, 0.0); mesh.n_tets()];
+    let g = guide();
+    let ports = [
+        wave_port(mesh, &g.port1_faces, 0.0, 1),
+        wave_port(mesh, &g.port2_faces, LEN, 1),
+    ];
+    fd_check(spec, sw, |prm, h| {
+        let moved = shift_mesh(mesh, Some(shape), prm, h);
+        solve_wave_port_sweep_with_mode::<B>(
+            &moved,
+            DrivenMaterials::Scalar(&eps),
+            None,
+            &bcs,
+            &ports,
+            &walls,
+            &[2.2, 2.6],
+            SolverMode::Direct,
+            &device(),
+        )
+        .unwrap()
+        .into_iter()
+        .map(|p| p.s)
+        .collect()
+    })
+}
+
+#[test]
+fn moving_leontovich_wall_matches_fd() {
+    let g = guide();
+    let mw = moving_wall_fixture(&g.mesh);
+    let (sw, shape) = moving_wall_sens(&g.mesh, &mw, &opts());
+    let errs = moving_wall_fd(&g.mesh, &mw, &shape, "moving Leontovich wall", &sw);
+    for e in errs {
+        assert!(e <= TOL, "rel_err {e}");
+    }
+    assert!(gradient_reciprocity(&sw) < 1e-8);
+}
+
+/// Mutation tripwire: dropping the moving-wall `c_Γ ∂S_Γ/∂X` term must miss FD
+/// by at least 10× the tolerance.
+#[test]
+fn dropping_the_moving_wall_term_is_caught_by_fd() {
+    let g = guide();
+    let mw = moving_wall_fixture(&g.mesh);
+    let (sw, shape) = moving_wall_sens(&g.mesh, &mw, &faulted(SensitivityFault::DropMovingWall));
+    let worst = moving_wall_fd(&g.mesh, &mw, &shape, "moving wall, mutant", &sw)
+        .into_iter()
+        .fold(0.0, f64::max);
+    eprintln!("MUTATION | drop moving wall | worst rel_err = {worst:.3e}");
+    assert!(worst >= 10.0 * TOL, "mutant not caught: {worst}");
 }
 
 // ---------------------------------------------------------------------------
@@ -1288,6 +1923,7 @@ fn untouched_hybrid_ports_are_admitted_and_touched_ones_differentiated() {
     // their face on their own, Phase 3b).
     let bound = SDesign {
         port_fill: vec![Some(0)],
+        wall_params: vec![],
         ..design.clone()
     };
     let err =
@@ -1501,32 +2137,65 @@ fn scope_fences_are_loud_typed_errors() {
         "moving lumped feeds",
     );
 
-    // Moving an impedance-wall node: Phase 2b.
-    let walls = [SurfaceImpedanceBc {
-        triangles: &g.sidewall_faces,
-        model: SurfaceImpedanceModel::GoodConductor { sigma: 40.0 },
-    }];
-    let no_pec = vec![true; mesh.edges().len()];
-    let bcs_open = DrivenBcs {
-        pec_interior_mask: &no_pec,
-    };
-    let net_w = SNetwork {
-        surfaces: &walls,
-        bcs: &bcs_open,
-        ..net
-    };
-    expect_unsupported(
-        run(&net_w, &shape_of(wall_bulge(mesh, false)), &opts()),
-        "Phase 2b",
-    );
+    // Moving an impedance-wall node is supported since Epic #841 Phase 2b
+    // (issue #1328): see `moving_leontovich_wall_matches_fd`.
 
-    // Non-scalar materials: Phase 2a.
+    // DiagTensor volumes are differentiated since #1259, but a port medium
+    // bound to a region is a scalar ε_t: that stays fenced.
     let diag = vec![[c64::new(1.0, 0.0); 3]; mesh.n_tets()];
     let net_d = SNetwork {
         materials: DrivenMaterials::DiagTensor(&diag),
         ..net
     };
-    expect_unsupported(run(&net_d, &material, &opts()), "Phase 2a");
+    let bound_diag = SDesign {
+        material: Some(
+            MaterialDesign::from_regions(vec![Some(0); mesh.n_tets()], vec!["all".into()]).unwrap(),
+        ),
+        shape: None,
+        port_fill: vec![Some(0), None],
+        wall_params: vec![],
+    };
+    expect_unsupported(run(&net_d, &bound_diag, &opts()), "Phase 2a");
+    // An unstretched diagonal MatchedUpml (tensor) volume is differentiated
+    // since #1259 (`diagonal_permeability_components_match_fd`); a bound
+    // port on it stays fenced, and so do the actual UPML stretch (a complex
+    // ν) and off-diagonal tensors.
+    let eye = [
+        [c64::new(1.0, 0.0), c64::new(0.0, 0.0), c64::new(0.0, 0.0)],
+        [c64::new(0.0, 0.0), c64::new(1.0, 0.0), c64::new(0.0, 0.0)],
+        [c64::new(0.0, 0.0), c64::new(0.0, 0.0), c64::new(1.0, 0.0)],
+    ];
+    let upml = vec![eye; mesh.n_tets()];
+    let net_u = SNetwork {
+        materials: DrivenMaterials::MatchedUpml {
+            epsilon_tensor: &upml,
+            nu_tensor: &upml,
+        },
+        ..net
+    };
+    s_matrix_sensitivity_sweep::<B>(&net_u, &[2.3], &material, &opts(), &device())
+        .expect("an unstretched diagonal tensor volume is differentiated");
+    expect_unsupported(run(&net_u, &bound_diag, &opts()), "Phase 2a");
+    let mut stretched = upml.clone();
+    stretched[0][2][2] = c64::new(1.0, -0.3);
+    let net_s = SNetwork {
+        materials: DrivenMaterials::MatchedUpml {
+            epsilon_tensor: &upml,
+            nu_tensor: &stretched,
+        },
+        ..net
+    };
+    expect_unsupported(run(&net_s, &material, &opts()), "stretched UPML");
+    let mut skew = upml.clone();
+    skew[0][0][1] = c64::new(0.1, 0.0);
+    let net_k = SNetwork {
+        materials: DrivenMaterials::MatchedUpml {
+            epsilon_tensor: &skew,
+            nu_tensor: &upml,
+        },
+        ..net
+    };
+    expect_unsupported(run(&net_k, &material, &opts()), "off-diagonal");
 
     // A bound port with a magnetic fill: Phase 2a.
     let fill_regions: Vec<Option<usize>> = (0..mesh.n_tets())
@@ -1551,8 +2220,34 @@ fn scope_fences_are_loud_typed_errors() {
         ),
         shape: None,
         port_fill: vec![Some(0)],
+        wall_params: vec![],
     };
     expect_unsupported(run(&net_m, &bound, &opts()), "Phase 2a");
+
+    // The permeability direction is unsupported even at a unit-μ base point.
+    let unit_mu = [
+        WavePortSpec::from(
+            w1.clone()
+                .with_medium(PortMedium::isotropic(c64::new(2.0, 0.0), 1.0)),
+        ),
+        WavePortSpec::from(w2.clone()),
+    ];
+    let net_unit_mu = SNetwork {
+        wave: &unit_mu,
+        ..net_m
+    };
+    let bound_mu = SDesign {
+        material: Some(
+            bound
+                .material
+                .clone()
+                .unwrap()
+                .with_mu_directions(vec![MuDirection::new(0, "mu_zz", 2)])
+                .unwrap(),
+        ),
+        ..bound.clone()
+    };
+    expect_unsupported(run(&net_unit_mu, &bound_mu, &opts()), "Phase 2a");
 
     // A region on a port face without a binding, and a binding whose medium
     // does not follow the region: InvalidDesign.
@@ -1567,6 +2262,7 @@ fn scope_fences_are_loud_typed_errors() {
     };
     let unbound = SDesign {
         port_fill: vec![],
+        wall_params: vec![],
         ..bound.clone()
     };
     let err = run(&net_v, &unbound, &opts());
@@ -1631,6 +2327,34 @@ fn scope_fences_are_loud_typed_errors() {
         })
         .collect();
     expect_unsupported(run(&net_h, &shape_of(bend), &opts()), "planar");
+
+    // A permeability component on a region a hybrid port face reads: the
+    // 2-D face pencil takes μ = 1. Off the face, the same parameter is
+    // differentiated (the curl weight at the forward's own ν).
+    let half: Vec<Option<usize>> = (0..mesh.n_tets())
+        .map(|t| (centroid(mesh, t)[2] < 0.5 * LEN).then_some(0))
+        .collect();
+    let mu_design = |regions: Vec<Option<usize>>| SDesign {
+        material: Some(
+            MaterialDesign::from_regions(regions, vec!["region".into()])
+                .unwrap()
+                .with_mu_directions(vec![MuDirection::new(0, "mu_zz", 2)])
+                .unwrap(),
+        ),
+        ..SDesign::default()
+    };
+    expect_unsupported(
+        run(&net_h, &mu_design(half), &opts()),
+        "permeability component on a touched hybrid port face",
+    );
+    s_matrix_sensitivity_sweep::<B>(
+        &net_h,
+        &[2.3],
+        &mu_design(regions.clone()),
+        &opts(),
+        &device(),
+    )
+    .expect("a permeability component off the hybrid port face is differentiated");
 }
 
 /// Regions bound to **named** physical groups survive a rebuild: the same
@@ -1847,5 +2571,398 @@ fn named_group_shape_binding_matches_fd() {
         |prm, h| mixed_forward(&m2, &omegas, prm, h),
     ) {
         assert!(e <= TOL, "rel_err {e}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Volumetric conductivity σ (issue #1254)
+// ---------------------------------------------------------------------------
+
+/// Two lumped sheets over a lossy conducting block (`σ = 0.35` S/m on the
+/// block, 0 elsewhere): `∂S/∂σ_block` (S11 and the off-diagonal S21/S12) vs
+/// central FD through the pure-lumped forward with a perturbed `σ_tet`;
+/// `n_factorizations` equals the σ-free gradient's; flipping the sign or
+/// dropping the `j` of `∂A/∂σ = jωM` must break the FD check.
+#[test]
+fn volumetric_sigma_matches_fd_and_the_mutations_are_caught() {
+    let g = guide();
+    let regions = block_regions(&g.mesh);
+    let eps = region_eps(&regions, BLOCK, FILL);
+    let mask = g.pec_interior_mask();
+    let bcs = DrivenBcs {
+        pec_interior_mask: &mask,
+    };
+    let space = HcurlSpace::build(&g.mesh, ElementOrder::P1);
+    let lumped = [
+        sheet(&g.port1_faces, 0.4, c64::new(1.0, 0.0)),
+        sheet(&g.port2_faces, 0.9, c64::new(2.0, -0.5)),
+    ];
+    let sigma0 = 0.35;
+    let sigma_of = |s: f64| -> Vec<f64> {
+        regions
+            .iter()
+            .map(|r| if *r == Some(0) { s } else { 0.0 })
+            .collect()
+    };
+    let sigma = sigma_of(sigma0);
+    let omegas = [2.0, 2.7];
+    let mk_design = |with_sigma: bool| SDesign {
+        material: Some(
+            MaterialDesign::from_regions(regions.clone(), vec!["block".into()])
+                .unwrap()
+                .with_sigma(with_sigma),
+        ),
+        shape: None,
+        port_fill: vec![],
+        ..SDesign::default()
+    };
+    let run = |with_sigma: bool, o: &SSensitivityOptions| {
+        let net = SNetwork {
+            space: &space,
+            mesh: &g.mesh,
+            materials: DrivenMaterials::Scalar(&eps),
+            sigma_tet: Some(&sigma),
+            bcs: &bcs,
+            lumped: &lumped,
+            wave: &[],
+            surfaces: &[],
+        };
+        s_matrix_sensitivity_sweep::<B>(&net, &omegas, &mk_design(with_sigma), o, &device())
+            .unwrap()
+    };
+    let fwd = |s: f64| -> Vec<Vec<c64>> {
+        let sg = sigma_of(s);
+        s_parameter_frequency_sweep_with_mode::<B>(
+            &g.mesh,
+            DrivenMaterials::Scalar(&eps),
+            Some(&sg),
+            &bcs,
+            &lumped,
+            &[],
+            &omegas,
+            SolverMode::Direct,
+            &device(),
+        )
+        .unwrap()
+        .into_iter()
+        .map(|p| p.s.s)
+        .collect()
+    };
+    let sw = run(true, &opts());
+    let i_sigma = sw
+        .params
+        .iter()
+        .position(|p| matches!(p, SParam::Sigma { region: 0 }))
+        .expect("σ parameter present");
+    // Central FD in σ.
+    let (plus, minus) = (fwd(sigma0 + H), fwd(sigma0 - H));
+    let fd: Vec<Vec<c64>> = plus
+        .iter()
+        .zip(&minus)
+        .map(|(p, m)| p.iter().zip(m).map(|(a, b)| (a - b) / (2.0 * H)).collect())
+        .collect();
+    let worst = |sw: &SSensitivitySweep| -> f64 {
+        sw.points
+            .iter()
+            .zip(&fd)
+            .map(|(pt, f)| rel_err(&pt.ds[i_sigma], f))
+            .fold(0.0, f64::max)
+    };
+    let err = worst(&sw);
+    eprintln!("FD | sigma | rel_err = {err:.3e}");
+    assert!(err <= TOL, "σ adjoint vs FD: rel_err {err}");
+    // Off-diagonal entry specifically (S21), and a non-trivial gradient.
+    for (pt, f) in sw.points.iter().zip(&fd) {
+        let (a, b) = (pt.ds[i_sigma][1], f[1]);
+        assert!(b.norm() > 1e-6, "S21 gradient is non-trivial");
+        assert!((a - b).norm() / b.norm() <= TOL, "S21: {a} vs {b}");
+    }
+    // Zero extra solves: same factorization count as the σ-free gradient.
+    let plain = run(false, &opts());
+    let nf = |s: &SSensitivitySweep| -> Vec<usize> {
+        s.points.iter().map(|p| p.n_factorizations).collect()
+    };
+    assert_eq!(nf(&sw), nf(&plain));
+    assert!(nf(&sw).iter().all(|&n| n == 1), "one factorization per ω");
+    // Mutation tripwires.
+    for (name, fault) in [
+        ("flip sign", SensitivityFault::FlipSigmaSign),
+        ("drop j", SensitivityFault::DropSigmaJ),
+    ] {
+        let bad = worst(&run(true, &faulted(fault)));
+        eprintln!("MUTATION | sigma {name} | rel_err = {bad:.3e}");
+        assert!(bad > 10.0 * TOL, "{name}: the FD check failed to catch it");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 10. Wall-parameter columns (Epic #841 Phase 2b, issue #1260)
+// ---------------------------------------------------------------------------
+
+/// Two wave ports and a Leontovich top wall of `model` (other walls PEC):
+/// `∂S/∂θ` of `param` through the adjoint vs a central FD of the walled wave
+/// forward with the model's parameter shifted by `±h`. `shift(model, h)`
+/// returns the model with the parameter moved by `h`.
+fn wall_param_case(
+    spec: &str,
+    model: SurfaceImpedanceModel,
+    params: &[WallParam],
+    shift: &dyn Fn(SurfaceImpedanceModel, WallParam, f64) -> SurfaceImpedanceModel,
+    h_of: &dyn Fn(WallParam) -> f64,
+) -> SSensitivitySweep {
+    let g = guide();
+    let mesh = &g.mesh;
+    let edges = mesh.edges();
+    let tol = 1e-9;
+    let on_top = |f: &[u32; 3]| {
+        f.iter()
+            .all(|&v| (mesh.nodes[v as usize][1] - B_DIM).abs() < tol)
+    };
+    let top: Vec<[u32; 3]> = g
+        .sidewall_faces
+        .iter()
+        .copied()
+        .filter(|f| on_top(f))
+        .collect();
+    let pec: Vec<[u32; 3]> = g
+        .sidewall_faces
+        .iter()
+        .copied()
+        .filter(|f| !on_top(f))
+        .collect();
+    let mask = pec_interior_mask_from_triangles(&edges, &[pec.as_slice()]);
+    let bcs = DrivenBcs {
+        pec_interior_mask: &mask,
+    };
+    let eps = vec![c64::new(1.0, 0.0); mesh.n_tets()];
+    let ports = [
+        wave_port(mesh, &g.port1_faces, 0.0, 1),
+        wave_port(mesh, &g.port2_faces, LEN, 1),
+    ];
+    let specs: Vec<WavePortSpec> = ports.iter().cloned().map(WavePortSpec::from).collect();
+    let design = SDesign {
+        wall_params: params.iter().map(|&p| (0, p)).collect(),
+        ..SDesign::default()
+    };
+    let space = HcurlSpace::build(mesh, ElementOrder::P1);
+    let walls = [SurfaceImpedanceBc {
+        triangles: &top,
+        model,
+    }];
+    let net = SNetwork {
+        space: &space,
+        mesh,
+        materials: DrivenMaterials::Scalar(&eps),
+        sigma_tet: None,
+        bcs: &bcs,
+        lumped: &[],
+        wave: &specs,
+        surfaces: &walls,
+    };
+    let omegas = [2.2, 2.6];
+    let sw = s_matrix_sensitivity_sweep::<B>(&net, &omegas, &design, &opts(), &device()).unwrap();
+    let errs = fd_check(spec, &sw, |prm, h| {
+        let m = match prm {
+            SParam::Wall { param, .. } => shift(model, param, h * h_of(param)),
+            _ => model,
+        };
+        let w = [SurfaceImpedanceBc {
+            triangles: &top,
+            model: m,
+        }];
+        solve_wave_port_sweep_with_mode::<B>(
+            mesh,
+            DrivenMaterials::Scalar(&eps),
+            None,
+            &bcs,
+            &ports,
+            &w,
+            &omegas,
+            SolverMode::Direct,
+            &device(),
+        )
+        .unwrap()
+        .into_iter()
+        .map(|p| p.s)
+        .collect()
+    });
+    for e in errs {
+        assert!(e <= TOL, "{spec}: rel_err {e}");
+    }
+    sw
+}
+
+fn shift_wall_model(m: SurfaceImpedanceModel, p: WallParam, h: f64) -> SurfaceImpedanceModel {
+    use SurfaceImpedanceModel as M;
+    match (m, p) {
+        (M::GoodConductor { sigma }, WallParam::Sigma) => M::GoodConductor { sigma: sigma + h },
+        (M::RoughConductor { sigma, roughness }, WallParam::Sigma) => M::RoughConductor {
+            sigma: sigma + h,
+            roughness,
+        },
+        (
+            M::RoughConductor {
+                sigma,
+                roughness: SurfaceRoughness::HammerstadJensen { rms },
+            },
+            WallParam::RmsRoughness,
+        ) => M::RoughConductor {
+            sigma,
+            roughness: SurfaceRoughness::HammerstadJensen { rms: rms + h },
+        },
+        (
+            M::RoughConductor {
+                sigma,
+                roughness:
+                    SurfaceRoughness::Huray {
+                        ball_radius,
+                        n_balls,
+                        tile_area,
+                    },
+            },
+            WallParam::BallRadius,
+        ) => M::RoughConductor {
+            sigma,
+            roughness: SurfaceRoughness::Huray {
+                ball_radius: ball_radius + h,
+                n_balls,
+                tile_area,
+            },
+        },
+        (
+            M::RoughConductor {
+                sigma,
+                roughness:
+                    SurfaceRoughness::Huray {
+                        ball_radius,
+                        n_balls,
+                        tile_area,
+                    },
+            },
+            WallParam::BallDensity,
+        ) => M::RoughConductor {
+            sigma,
+            roughness: SurfaceRoughness::Huray {
+                ball_radius,
+                n_balls: n_balls + h * tile_area,
+                tile_area,
+            },
+        },
+        (M::London { lambda_l }, WallParam::LondonDepth) => M::London {
+            lambda_l: lambda_l + h,
+        },
+        _ => panic!("parameter {p:?} not on this model"),
+    }
+}
+
+/// `∂S/∂σ` (good conductor), `∂S/∂σ`, `∂S/∂Δ` (Hammerstad–Jensen at
+/// `Δ/δ ≈ 1`, where the `∂K/∂δ` term of `∂c/∂σ` matters), `∂S/∂a`, `∂S/∂ρ`
+/// (Huray) and `∂S/∂λ_L` (London) vs FD through the walled forward.
+#[test]
+fn wall_parameter_columns_match_fd() {
+    // Absolute central-difference step H (fd_check's), unit scale.
+    let scale = |_: WallParam| 1.0;
+    wall_param_case(
+        "walled: good conductor",
+        SurfaceImpedanceModel::GoodConductor { sigma: 40.0 },
+        &[WallParam::Sigma],
+        &shift_wall_model,
+        &scale,
+    );
+    // δ = √(2/(ωσ)) ≈ 0.14 at ω = 2.4, σ = 40; Δ = 0.15 → Δ/δ ≈ 1.
+    wall_param_case(
+        "walled: Hammerstad-Jensen",
+        SurfaceImpedanceModel::RoughConductor {
+            sigma: 40.0,
+            roughness: SurfaceRoughness::HammerstadJensen { rms: 0.15 },
+        },
+        &[WallParam::Sigma, WallParam::RmsRoughness],
+        &shift_wall_model,
+        &scale,
+    );
+    wall_param_case(
+        "walled: Huray",
+        SurfaceImpedanceModel::RoughConductor {
+            sigma: 40.0,
+            roughness: SurfaceRoughness::Huray {
+                ball_radius: 0.1,
+                n_balls: 3.0,
+                tile_area: 0.5,
+            },
+        },
+        &[
+            WallParam::Sigma,
+            WallParam::BallRadius,
+            WallParam::BallDensity,
+        ],
+        &shift_wall_model,
+        &scale,
+    );
+    wall_param_case(
+        "walled: London",
+        SurfaceImpedanceModel::London { lambda_l: 0.1 },
+        &[WallParam::LondonDepth],
+        &shift_wall_model,
+        &scale,
+    );
+}
+
+/// Saturation is reported, not an error: at `Δ/δ ≫ 1` the Hammerstad–Jensen
+/// `∂S/∂Δ` is ≈ 0, the sweep succeeds, and every point carries the note.
+#[test]
+fn saturated_roughness_is_flagged_not_an_error() {
+    let sw = wall_param_case(
+        "walled: HJ saturated",
+        SurfaceImpedanceModel::RoughConductor {
+            sigma: 40.0,
+            roughness: SurfaceRoughness::HammerstadJensen { rms: 10.0 },
+        },
+        &[WallParam::RmsRoughness],
+        &shift_wall_model,
+        &|_| 1.0,
+    );
+    for pt in &sw.points {
+        assert_eq!(pt.wall_notes.len(), 1, "saturation flagged at every ω");
+        let mag = pt.ds[0].iter().map(|z| z.norm()).fold(0.0, f64::max);
+        assert!(mag < 1e-3, "saturated gradient ≈ 0, got {mag}");
+    }
+}
+
+/// A parameter the wall's model does not carry is an invalid design.
+#[test]
+fn wall_parameter_not_on_model_is_invalid() {
+    let g = guide();
+    let mesh = &g.mesh;
+    let eps = vec![c64::new(1.0, 0.0); mesh.n_tets()];
+    let mask = g.pec_interior_mask();
+    let bcs = DrivenBcs {
+        pec_interior_mask: &mask,
+    };
+    let ports = [wave_port(mesh, &g.port1_faces, 0.0, 1)];
+    let specs: Vec<WavePortSpec> = ports.iter().cloned().map(WavePortSpec::from).collect();
+    let space = HcurlSpace::build(mesh, ElementOrder::P1);
+    let top: Vec<[u32; 3]> = g.sidewall_faces.iter().copied().take(2).collect();
+    let walls = [SurfaceImpedanceBc {
+        triangles: &top,
+        model: SurfaceImpedanceModel::London { lambda_l: 0.1 },
+    }];
+    let net = SNetwork {
+        space: &space,
+        mesh,
+        materials: DrivenMaterials::Scalar(&eps),
+        sigma_tet: None,
+        bcs: &bcs,
+        lumped: &[],
+        wave: &specs,
+        surfaces: &walls,
+    };
+    for (wall, param) in [(0, WallParam::Sigma), (3, WallParam::LondonDepth)] {
+        let design = SDesign {
+            wall_params: vec![(wall, param)],
+            ..SDesign::default()
+        };
+        let err =
+            s_matrix_sensitivity_sweep::<B>(&net, &[2.4], &design, &opts(), &device()).unwrap_err();
+        assert!(matches!(err, SSensitivityError::InvalidDesign(_)), "{err}");
     }
 }

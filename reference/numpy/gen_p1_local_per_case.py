@@ -34,7 +34,6 @@ Run
 from __future__ import annotations
 
 import json
-import math
 import os
 import sys
 from pathlib import Path
@@ -50,63 +49,14 @@ FIXTURE_DIR = REPO_ROOT / "reference" / "fixtures" / "p1_local"
 _REPO_ROOT_STR = str(Path(__file__).resolve().parents[2])
 if _REPO_ROOT_STR not in sys.path:
     sys.path.insert(0, _REPO_ROOT_STR)
+from reference.fixture_utils import (  # noqa: E402
+    anisotropic_tet,
+    inverted_tet,
+    ref_tet,
+    regular_tet,
+    sliver_tet,
+)
 from reference.numpy.p1_local_matrices import batched_p1_local_matrices  # noqa: E402
-
-
-def _ref_tet():
-    """Canonical reference tet — the affine map identity."""
-    return np.array(
-        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-        dtype=np.float64,
-    )
-
-
-def _regular_tet():
-    """Regular tetrahedron, unit edge length, centered at origin."""
-    raw = np.array(
-        [
-            [1.0, 1.0, 1.0],
-            [-1.0, -1.0, 1.0],
-            [-1.0, 1.0, -1.0],
-            [1.0, -1.0, -1.0],
-        ],
-        dtype=np.float64,
-    )
-    raw /= 2.0 * math.sqrt(2.0)
-    return raw
-
-
-def _anisotropic_tet():
-    """Reference tet stretched anisotropically (1, 0.5, 0.25)."""
-    base = _ref_tet()
-    scale = np.array([1.0, 0.5, 0.25], dtype=np.float64)
-    return base * scale
-
-
-def _sliver_tet():
-    """Near-degenerate sliver tet — v3 barely lifted out of the xy plane."""
-    return np.array(
-        [
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.3, 0.3, 1.0e-6],
-        ],
-        dtype=np.float64,
-    )
-
-
-def _inverted_tet():
-    """Reference tet with vertices 2 and 3 swapped — negative signed volume."""
-    return np.array(
-        [
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [0.0, 1.0, 0.0],
-        ],
-        dtype=np.float64,
-    )
 
 
 # Each tuple: (case_slug, builder_fn, description, per-field tolerance_abs)
@@ -116,25 +66,25 @@ def _inverted_tet():
 CASES = [
     (
         "canonical_reference_tet",
-        _ref_tet,
+        ref_tet,
         "P1 local matrices for the canonical reference tet [(0,0,0),(1,0,0),(0,1,0),(0,0,1)] — the affine identity.",
         {"k_local": 1.0e-4, "m_local": 1.0e-5, "signed_volume": 1.0e-5},
     ),
     (
         "regular_tet",
-        _regular_tet,
+        regular_tet,
         "P1 local matrices for a regular tetrahedron (unit edge length, centered at origin).",
         {"k_local": 1.0e-4, "m_local": 1.0e-5, "signed_volume": 1.0e-5},
     ),
     (
         "anisotropic_well_shaped",
-        _anisotropic_tet,
+        anisotropic_tet,
         "P1 local matrices for the reference tet scaled by (1, 0.5, 0.25) per axis — anisotropic but well-shaped.",
         {"k_local": 1.0e-4, "m_local": 1.0e-6, "signed_volume": 1.0e-6},
     ),
     (
         "near_degenerate_sliver",
-        _sliver_tet,
+        sliver_tet,
         "P1 local matrices for a near-coplanar sliver tet (v3.z = 1e-6) — small but strictly positive volume. Stress case for numerical stability.",
         # K entries are O(1e5), so 1e1 ≈ 5e-5 * 2e5 in the absolute sense.
         # M entries are O(1e-8); 1e-12 is ~5e-5 relative.
@@ -143,7 +93,7 @@ CASES = [
     ),
     (
         "inverted_tet",
-        _inverted_tet,
+        inverted_tet,
         "P1 local matrices for the reference tet with vertices 2 and 3 swapped — same shape as canonical_reference_tet but negative signed volume. Exercises the signed-volume diagnostic path.",
         {"k_local": 1.0e-4, "m_local": 1.0e-5, "signed_volume": 1.0e-5},
     ),

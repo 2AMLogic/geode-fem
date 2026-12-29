@@ -18,10 +18,13 @@
 //!    the 3-D sweep with per-ω `ε`: port `β` vs the oracle at `ε(ω)`, phase
 //!    and mode tracking continuous.
 //! 7. **Lossless regression**: with `tan δ = 0` the complex path reproduces
-//!    the real Phase 1 modes and the Phase 2 S-parameters to ≤ 1e-10.
+//!    the real Phase 1 pencil entries (bit for bit), modes and the Phase 2
+//!    S-parameters to ≤ 1e-10.
 //!
 //! Run: `cargo test -p geode-core --release --test hybrid_port_lossy -- --nocapture`.
 
+#[path = "common/slab_port_fixture.rs"]
+mod slab_port_fixture;
 use faer::{Mat, c64};
 use geode_core::analytic::loaded_guide::{LsFamily, SlabLoadedGuide};
 use geode_core::analytic::lossy_port_modes::{
@@ -33,18 +36,14 @@ use geode_core::analytic::microstrip::{
     square_coax_face,
 };
 use geode_core::analytic::port_modes::{
-    HybridPortOpts, assemble_hybrid_blocks, discrete_gradient, solve_hybrid_port_modes,
+    HybridPortOpts, assemble_hybrid_blocks, assemble_hybrid_pencil, discrete_gradient,
+    solve_hybrid_port_modes,
 };
-use geode_core::analytic::waveguide::{
-    TriMesh, rect_pec_interior_edges, rect_pec_interior_nodes, rect_tri_mesh,
-};
+use geode_core::analytic::waveguide::{TriMesh, rect_pec_interior_edges, rect_pec_interior_nodes};
 use geode_core::eigen::complex::{ComplexEigenSolver, FaerComplexEigensolver};
+use slab_port_fixture::{A, B as BH, D, slab_port_face};
 
-const A: f64 = 2.0;
-const BH: f64 = 1.0;
-const D: f64 = 0.5;
-
-/// Structured slab face (`nx = 2·ny`), its masks, and the slab flags.
+/// The shared slab-loaded port face (`nx = 2·ny`), its masks, and the slab flags.
 struct SlabFace {
     mesh: TriMesh,
     edge_mask: Vec<bool>,
@@ -53,19 +52,14 @@ struct SlabFace {
 }
 
 fn slab_face(ny: usize) -> SlabFace {
-    let mesh = rect_tri_mesh(2 * ny, ny, A, BH);
-    let (_, edge_mask) = rect_pec_interior_edges(&mesh, A, BH);
-    let node_mask = rect_pec_interior_nodes(&mesh, A, BH);
-    let in_slab = mesh
-        .tris
-        .iter()
-        .map(|t| t.iter().map(|&v| mesh.nodes[v as usize][1]).sum::<f64>() / 3.0 < D)
-        .collect();
+    let face = slab_port_face(ny);
+    let (_, edge_mask) = rect_pec_interior_edges(&face.mesh, A, BH);
+    let node_mask = rect_pec_interior_nodes(&face.mesh, A, BH);
     SlabFace {
-        mesh,
+        mesh: face.mesh,
         edge_mask,
         node_mask,
-        in_slab,
+        in_slab: face.in_slab,
     }
 }
 
@@ -230,7 +224,14 @@ fn first_order_alpha_matches_the_lossy_solve() {
         {
             let dbs = first_order_beta_sq_shift(&face.mesh, m0, &delta, k0);
             let alpha_pert = -(dbs / (2.0 * m0.beta)).im;
-            let rel = (m1.alpha() - alpha_pert).abs() / alpha_pert;
+            // Passive fixtures: positive reference attenuation, magnitude
+            // denominator, so a sign reversal cannot pass.
+            assert!(
+                m1.alpha() > 0.0,
+                "passive fixture: α must be positive, got {}",
+                m1.alpha()
+            );
+            let rel = (m1.alpha() - alpha_pert).abs() / m1.alpha().abs();
             println!(
                 "ε {eps} k0 {k0}: β₀ = {:.6} α (lossy solve) = {:.6e} α (first order) = \
                  {alpha_pert:.6e} rel {rel:.2e}; Re δβ² = {:.2e}",
@@ -506,6 +507,89 @@ fn lossless_limit_reproduces_the_real_solver() {
     );
 }
 
+/// Assert a real and a complex matrix share one CSC structure and that every
+/// complex entry is the real one with no imaginary part. Returns the number
+/// of stored entries compared.
+fn assert_real_entries(
+    what: &str,
+    r: faer::sparse::SparseColMatRef<'_, usize, f64>,
+    c: faer::sparse::SparseColMatRef<'_, usize, c64>,
+) -> usize {
+    assert_eq!(r.col_ptr(), c.col_ptr(), "{what} column pointers");
+    assert_eq!(r.row_idx(), c.row_idx(), "{what} row indices");
+    let (rv, cv) = (r.val(), c.val());
+    assert_eq!(rv.len(), cv.len(), "{what} entry count");
+    for (i, (&x, &z)) in rv.iter().zip(cv).enumerate() {
+        assert_eq!(x, z.re, "{what} entry {i}: real part");
+        assert_eq!(z.im, 0.0, "{what} entry {i}: imaginary part");
+    }
+    cv.len()
+}
+
+/// **Golden 7 (entries).** With `Im ε = 0` the complex pencil's free-index
+/// maps and the stored entries of its `A`, `B` and energy matrices equal the
+/// real pencil's on the same inhomogeneous face, bit for bit, with the
+/// coupling on and off.
+#[test]
+fn zero_loss_pencil_entries_equal_the_real_pencil() {
+    let face = slab_face(8);
+    let (eps, k0) = (4.0, 2.5);
+    let eps_re: Vec<f64> = face
+        .in_slab
+        .iter()
+        .map(|&s| if s { eps } else { 1.0 })
+        .collect();
+    let blocks = assemble_hybrid_blocks(&face.mesh, &eps_re).unwrap();
+    let eps_cx = face.eps(c64::new(eps, 0.0));
+    let mut n_b_entries = Vec::new();
+    for &couple in &[true, false] {
+        let real =
+            assemble_hybrid_pencil(&blocks, &face.edge_mask, &face.node_mask, k0, eps, couple)
+                .unwrap();
+        let cx = assemble_lossy_hybrid_pencil(
+            &face.mesh,
+            &eps_cx,
+            &face.edge_mask,
+            &face.node_mask,
+            k0,
+            couple,
+        )
+        .unwrap();
+        assert_eq!(real.free, cx.free, "free-index map, couple = {couple}");
+        assert_eq!(real.n_free_t, cx.n_free_t, "couple = {couple}");
+        assert_eq!(real.layout, cx.layout, "couple = {couple}");
+        assert!(
+            real.n_free_t > 0 && real.n_free_t < real.free.len(),
+            "free transverse and longitudinal DOFs, couple = {couple}"
+        );
+        let n_entries = assert_real_entries("A", real.a.as_ref(), cx.a.as_ref())
+            + assert_real_entries("B", real.b.as_ref(), cx.b.as_ref());
+        assert_eq!(
+            real.energy.col_ptr(),
+            cx.energy.col_ptr(),
+            "energy column pointers"
+        );
+        assert_eq!(
+            real.energy.row_idx(),
+            cx.energy.row_idx(),
+            "energy row indices"
+        );
+        assert_eq!(real.energy.val(), cx.energy.val(), "energy entries");
+        println!(
+            "golden 7 (entries): couple = {couple}, dim {}, {} stored A/B entries and {} energy \
+             entries equal bit for bit",
+            real.free.len(),
+            n_entries,
+            real.energy.val().len()
+        );
+        n_b_entries.push(cx.b.val().len());
+    }
+    assert!(
+        n_b_entries[0] > n_b_entries[1],
+        "the coupling adds the G and Gᵀ entries: {n_b_entries:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Repeated eigenvalues with loss (the Phase 3 multiplicity pass, complex)
 // ---------------------------------------------------------------------------
@@ -661,7 +745,6 @@ fn lossy_accuracy_estimate_tracks_the_true_error() {
 // 3-D: lossy / dispersive hybrid wave ports in the driven solve
 // ===========================================================================
 
-use burn::tensor::backend::BackendTypes;
 use geode_core::driven::ports::{
     ExtrudedWaveguideMesh, HybridPortFace, HybridWavePort, HybridWavePortOpts, WavePortSpec,
     WavePortSpecSweep, extruded_rect_waveguide_mesh,
@@ -671,17 +754,13 @@ use geode_core::driven::rom::{DrivenRom, RomError, RomSettings};
 use geode_core::driven::solve::{
     CurrentSource, DrivenBcs, DrivenError, DrivenMaterials, DrivenOperator, SolverMode,
 };
-use geode_core::testing::TestBackend;
+use geode_core::testing::{TestBackend, test_device as device};
 
 type B = TestBackend;
 
 const LEN: f64 = 1.2;
 /// Single-mode band of the ε = 2.25 slab guide (LSE₀₁ cuts on at k₀ ≈ 2.42).
 const BAND: [f64; 8] = [1.5, 1.6, 1.7, 1.8, 1.9, 2.0, 2.1, 2.2];
-
-fn device() -> <B as BackendTypes>::Device {
-    <B as BackendTypes>::Device::default()
-}
 
 /// The Phase 2 slab fixture: `16 × 8 × 4`, face h = b/8.
 fn guide3d() -> ExtrudedWaveguideMesh {

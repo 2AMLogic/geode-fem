@@ -57,8 +57,6 @@
 //! debug build, #922; no panic was observed within the cap). The old
 //! faer 0.24 `qz_real` overflow panic is fixed in the `faier` fork (#920).
 
-use burn::tensor::backend::BackendTypes;
-
 use geode_core::assembly::nedelec::{
     assemble_global_nedelec_with_epsilon, build_epsilon_r, sphere_n_interior_nodes,
 };
@@ -67,13 +65,9 @@ use geode_core::assembly::surface::assemble_silver_muller_surface;
 use geode_core::eigen::complex::{ComplexEigenSolver, FaerComplexEigensolver};
 use geode_core::eigen::dense::burn_matrix_to_faer;
 use geode_core::mesh::{PHYS_OUTER_BOUNDARY, read_sphere_fixture};
-use geode_core::testing::TestBackend;
+use geode_core::testing::{TestBackend, test_device as device};
 
 type B = TestBackend;
-
-fn device() -> <B as BackendTypes>::Device {
-    <B as BackendTypes>::Device::default()
-}
 
 #[test]
 fn silver_muller_surface_is_nonzero_on_outer_boundary() {
@@ -135,15 +129,7 @@ fn sphere_silver_muller_eigenmode_spectrum() {
     // 3. Edge tables and sign convention.
     let edges = f.mesh.edges();
     let n_edges = edges.len();
-    let tet_edges = f.mesh.tet_edges();
-    let tet_idx: Vec<[u32; 6]> = tet_edges
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].0))
-        .collect();
-    let tet_sign: Vec<[i8; 6]> = tet_edges
-        .iter()
-        .map(|row| std::array::from_fn(|i| row[i].1))
-        .collect();
+    let (tet_idx, tet_sign) = f.mesh.tet_edge_tables();
     eprintln!("global edges: {n_edges}");
 
     // 4. Upload + assemble K, M with ε-scaled mass.

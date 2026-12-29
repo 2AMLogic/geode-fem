@@ -29,13 +29,12 @@ mod fixtures;
 
 use std::f64::consts::PI;
 
-use burn::tensor::backend::BackendTypes;
 use faer::linalg::solvers::Solve;
 use faer::sparse::SparseColMat;
 use faer::{Mat, Side, c64};
 
 use geode_core::assembly::hcurl_space::HcurlSpace;
-use geode_core::assembly::periodic::{PeriodicConstraint, PeriodicError};
+use geode_core::assembly::periodic::PeriodicConstraint;
 use geode_core::driven::periodic::PeriodicDrivenOperator;
 use geode_core::driven::solve::{CurrentSource, DrivenBcs, DrivenMaterials, DrivenOperator};
 use geode_core::eigen::bloch::{BlochCell, BlochError, BlochSettings, realify_hermitian};
@@ -46,15 +45,11 @@ use geode_core::mesh::TetMesh;
 use geode_core::mesh::periodic::{
     PeriodicMap, PeriodicMatchOptions, boundary_triangles_on_plane, box_periodic_pairs,
 };
-use geode_core::testing::TestBackend;
+use geode_core::testing::{TestBackend, test_device as device};
 
 use fixtures::{box_tet_mesh, renumber};
 
 type B = TestBackend;
-
-fn device() -> <B as BackendTypes>::Device {
-    <B as BackendTypes>::Device::default()
-}
 
 /// A generic wave vector (not in the reciprocal lattice of the unit cube).
 const K_GENERIC: [f64; 3] = [0.37 * PI, 0.21 * PI, 0.13 * PI];
@@ -407,10 +402,19 @@ fn bloch_refusals_are_typed_and_loud() {
     let mut mesh2 = box_tet_mesh([2, 2, 2], [1.0, 1.0, 1.0]);
     let pairs = box_periodic_pairs(&mesh2, &[0, 1, 2]);
     let map = PeriodicMap::build(&mut mesh2, &pairs, &PeriodicMatchOptions::default()).unwrap();
+    // The p=2 constraint itself builds since #1628 (the Floquet cell uses
+    // it); the Bloch eigen cell stays p=1 and rejects it.
     let p2 = HcurlSpace::build(&mesh2, ElementOrder::P2);
+    let c2 = PeriodicConstraint::build(&p2, &map, None).unwrap();
+    let eps2 = vec![1.0; mesh2.n_tets()];
     assert!(matches!(
-        PeriodicConstraint::build(&p2, &map, None),
-        Err(PeriodicError::Unsupported { .. })
+        BlochCell::new::<B>(
+            &mesh2,
+            &PecCavityMaterials::Isotropic(&eps2),
+            &c2,
+            &device()
+        ),
+        Err(BlochError::Unsupported { .. })
     ));
 
     // A cell with no periodic pair has no lattice: refused.

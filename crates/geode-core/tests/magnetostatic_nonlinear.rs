@@ -28,8 +28,12 @@
 //! electrical-steel shape, not measured data and not tied to any grade.
 #![allow(clippy::needless_range_loop)]
 
+mod common;
+
 use std::f64::consts::{PI, TAU};
 
+use common::box_fixtures::fit_slope;
+use common::{Lcg, norm};
 use faer::Side;
 use geode_core::analytic::waveguide::{
     RadialGrading, TRI_QUAD_DEG4, TriMesh, disk_boundary_nodes, disk_tri_mesh_bands, rect_tri_mesh,
@@ -72,22 +76,6 @@ fn synthetic_steel() -> TabulatedBhLaw {
 /// μ_r ≈ 35 at 2 T.
 fn brauer() -> BrauerLaw {
     BrauerLaw::new(3.8, 2.17, 396.2).expect("valid Brauer law")
-}
-
-/// Deterministic LCG in [-1, 1).
-struct Lcg(u64);
-impl Lcg {
-    fn next(&mut self) -> f64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        ((self.0 >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0
-    }
-}
-
-fn norm(v: &[f64]) -> f64 {
-    v.iter().map(|x| x * x).sum::<f64>().sqrt()
 }
 
 /// Concentric-ring disk mesh with explicit ring radii (`ring_r[0] == 0`),
@@ -688,7 +676,7 @@ fn orders(r: &[f64]) -> Vec<f64> {
 /// Least-squares slope of `ln r_{k+1}` against `ln r_k`: the convergence
 /// order over a window (2 for quadratic, 1 for linear).
 fn loglog_order(r: &[f64]) -> f64 {
-    fit_rate(&r[..r.len() - 1], &r[1..])
+    fit_slope(&r[..r.len() - 1], &r[1..])
 }
 
 /// Print a Newton history and return the terminal full-step residuals that
@@ -940,6 +928,71 @@ fn converged_tangent_gives_solution_sensitivity() {
     assert!(err < 1e-6, "sensitivity mismatch {err:e}");
 }
 
+/// Issue #1186: the adjoint solve preconditioned with the forward's last
+/// factorization (iterative refinement) must agree with a fresh LU of the
+/// converged tangent to round-off, and the 0-iteration warm start (no
+/// retained factorization) must take the fresh-LU fallback.
+#[test]
+fn adjoint_refinement_matches_fresh_lu() {
+    use faer::Mat;
+    use faer::linalg::solvers::Solve;
+    use faer::sparse::linalg::solvers::Lu;
+
+    let (mesh, tags) = coax_mesh(32);
+    let i0 = coax_current();
+    let cfg = NewtonConfig {
+        rel_tol: 1e-12,
+        ..NewtonConfig::default()
+    };
+    let sys = coax_system(&mesh, &tags, i0);
+    let fresh =
+        |sol: &geode_core::assembly::magnetostatic_nonlinear::NonlinearMagnetostaticSolution,
+         rhs: &[f64]| {
+            let lu: Lu<usize, f64> = sol.tangent.as_ref().sp_lu().unwrap();
+            let mut x = Mat::<f64>::from_fn(rhs.len(), 1, |i, _| rhs[i]);
+            lu.solve_transpose_in_place(x.as_mut());
+            (0..rhs.len()).map(|i| x[(i, 0)]).collect::<Vec<f64>>()
+        };
+    let rhs_of =
+        |n: usize| -> Vec<f64> { (0..n).map(|i| ((i as f64) * 0.37).sin() + 0.1).collect() };
+
+    // Cold solve: several Newton updates, so a factorization is retained.
+    let sol = sys.solve(&cfg, None).unwrap();
+    assert!(sol.iterations > 0, "cold solve took no Newton update");
+    let rhs = rhs_of(sol.n_free);
+    let got = sol.solve_tangent_transpose(&rhs).unwrap();
+    let want = fresh(&sol, &rhs);
+    let err = norm(
+        &got.iter()
+            .zip(&want)
+            .map(|(a, b)| a - b)
+            .collect::<Vec<f64>>(),
+    ) / norm(&want);
+    println!("    refinement vs fresh LU (cold): rel diff {err:.3e}");
+    assert!(
+        err < 1e-10,
+        "refined adjoint differs from fresh LU: {err:e}"
+    );
+
+    // Warm start from the converged state: converges at iteration 0, so
+    // nothing is retained and the fallback factorization is used.
+    let warm = sys.solve(&cfg, Some(&sol.a_z)).unwrap();
+    assert_eq!(warm.iterations, 0, "warm start should converge immediately");
+    let got = warm.solve_tangent_transpose(&rhs).unwrap();
+    let want = fresh(&warm, &rhs);
+    let err = norm(
+        &got.iter()
+            .zip(&want)
+            .map(|(a, b)| a - b)
+            .collect::<Vec<f64>>(),
+    ) / norm(&want);
+    println!("    fallback vs fresh LU (0-iteration warm start): rel diff {err:.3e}");
+    assert!(
+        err < 1e-12,
+        "fallback adjoint differs from fresh LU: {err:e}"
+    );
+}
+
 fn sys_solve(mesh: &TriMesh, tags: &[i32], i: f64, cfg: &NewtonConfig) -> Vec<f64> {
     coax_system(mesh, tags, i).solve(cfg, None).unwrap().a_z
 }
@@ -967,17 +1020,6 @@ fn mms_source(law: &BrauerLaw, x: f64, y: f64) -> f64 {
     let lap = h[0][0] + h[1][1];
     let ghg = g[0] * (h[0][0] * g[0] + h[0][1] * g[1]) + g[1] * (h[1][0] * g[0] + h[1][1] * g[1]);
     -law.nu(b2) * lap - 2.0 * law.dnu_db2(b2) * ghg
-}
-
-fn fit_rate(hs: &[f64], es: &[f64]) -> f64 {
-    let n = hs.len() as f64;
-    let lx: Vec<f64> = hs.iter().map(|h| h.ln()).collect();
-    let ly: Vec<f64> = es.iter().map(|e| e.ln()).collect();
-    let mx = lx.iter().sum::<f64>() / n;
-    let my = ly.iter().sum::<f64>() / n;
-    let num: f64 = lx.iter().zip(&ly).map(|(x, y)| (x - mx) * (y - my)).sum();
-    let den: f64 = lx.iter().map(|x| (x - mx).powi(2)).sum();
-    num / den
 }
 
 #[test]
@@ -1072,8 +1114,8 @@ fn manufactured_solution_converges_at_optimal_rates() {
         e_h1.push(h1);
         e_l2.push(l2);
     }
-    let rate_h1 = fit_rate(&hs, &e_h1);
-    let rate_l2 = fit_rate(&hs, &e_l2);
+    let rate_h1 = fit_slope(&hs, &e_h1);
+    let rate_l2 = fit_slope(&hs, &e_l2);
     println!(
         "    least-squares fitted rates over {} levels: H1-semi {rate_h1:.3}, L2 {rate_l2:.3}",
         levels.len()

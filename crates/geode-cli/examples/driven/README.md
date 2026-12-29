@@ -38,6 +38,57 @@ within 2 %, `|S11|` within 0.01). The smoke mesh is deliberately coarse;
 the benchmark tier (`spiral_golden_benchmark.json`, `--ignored`) is the
 one held to the Mohan / mom-PEEC oracle bands.
 
+## Adaptive mesh refinement (`adaptive_mesh`, issue #1267)
+
+`adaptive_mesh_box.json` drives the 2 × 1 cm waveguide fixture through a
+boundary lumped port and lets `adaptive_mesh` refine the mesh until the
+relative error estimate falls below `target_error` (the loop needs the
+lumped-port faces on the mesh boundary):
+
+```sh
+geode driven crates/geode-cli/examples/driven/adaptive_mesh_box.json --outdir out -o report.json
+```
+
+The report's `adaptive_mesh.history[]` lists tets, DOFs and the estimate per
+level, and `stop_reason` is `target_met` here (any other reason also raises a
+warning). With `--outdir`, `out/E_0000.vtu` carries the final level's per-tet
+error indicator as the `eta` cell array — colour by it in ParaView to see
+where the mesh was refined. Non-adaptive runs write no `eta` array.
+
+### S-parameter goal (`adaptive_mesh.goal`, issue #1897)
+
+`adaptive_mesh_s_param.json` gives the same fixture a lumped port on each
+end (`port_in` is port 0, `port_out` port 1) and refines it for `S21`
+instead of the energy norm:
+
+```json
+"adaptive_mesh": {
+  "target_error": 0.75, "max_iterations": 3,
+  "goal": { "s_param": [1, 0] },
+  "adapt_frequencies": { "unit": "k0", "values": [2.5] }
+}
+```
+
+The indices are zero-based positions in `ports`: port 1 is the output,
+port 0 the excited input. Each level then solves for the excitation of
+`port_in` alone and marks tets by the goal-oriented (`dwr-p2`) estimate of
+`S21`. The loop still stops on the energy-norm `target_error`, and the
+final sweep is the ordinary three-frequency one.
+
+```sh
+geode driven crates/geode-cli/examples/driven/adaptive_mesh_s_param.json -o report.json
+```
+
+`adaptive_mesh.goal` is `"s21"`, and every `history[]` row carries
+`goal_value` (the linear magnitude `|S21|`), `goal_value_complex`
+(`[re, im]`) and `estimator` (`"dwr-p2"`). Here `|S21|` runs
+0.4055 → 0.4072 → 0.4153 over the three levels and `stop_reason` is
+`max_iterations` (the fixture is too coarse for the 0.75 target), which
+raises a warning. The last row's `goal_value_complex` equals
+`results[1].s[1][0]`, the `S21` at the adaptation frequency `k0 = 2.5`. An
+S goal needs exactly one adaptation frequency: when `frequencies` sweeps
+several, select it in `adapt_frequencies` as here.
+
 ## Adaptive 40-point sweep (`sweep.adaptive`, issue #708)
 
 `spiral_inductor_adaptive.json` is the same spiral over a 40-point
@@ -200,6 +251,35 @@ both to direct LU (`--ignored`, release). A Drude **plasma** with
 `Re ε < 0` (below `f₀ = re_eps_zero_hz`, echoed by `geode check`) solves
 with `solver.mode = "direct"`; with `solver.preconditioner = "ams"` it is
 `invalid_spec` (the AMS SPD proxy needs `Re ε > 0`).
+
+## Explicit-conductivity silicon (issue #1254)
+
+`spiral_inductor_sigma.json` is `spiral_inductor_drude.json` with the Drude
+substrate replaced by the same 10 Ω·cm silicon as a plain conductor:
+`eps_r = [11.9, 0]` (the lattice `ε∞`) and `"conductivity_s_m": 10.0`, which
+adds the conduction term `jωσM` to the operator (`Im ε_eff = −σ/ω`). It is the
+`ω ≪ γ` limit of the Drude model: with `ω_p² = σγ/ε₀` and `γ → ∞` the two
+are the same medium (`tests/sensitivity_nport.rs` pins that to 1e-6 on a
+guide), but the finite-γ Drude spiral also has carrier inertia: `Re ε` drops by
+`ω_p²/γ² = 0.23` and `Im ε` by `ω²/γ²`.
+
+```sh
+geode driven crates/geode-cli/examples/driven/spiral_inductor_sigma.json -o spiral_sigma.json
+```
+
+Band of agreement with `spiral_inductor_drude.json` (`tests/cookbook.rs`
+asserts `|Z_σ − Z_Drude| / |Z_Drude| ≤ 2e-3` at every solved frequency):
+
+| f (GHz) | Drude `Z` (Ω) | explicit σ `Z` (Ω) | relative difference |
+|---|---|---|---|
+| 1  | 0.6353 + 5.330j | 0.6353 + 5.330j | 6e-8 |
+| 5  | 1.7445 + 25.022j | 1.7443 + 25.022j | 1.2e-5 |
+| 10 | 3.2312 + 51.227j | 3.2258 + 51.227j | 1.1e-4 |
+| 20 | 9.9213 + 122.216j | 9.8602 + 122.283j | 7.4e-4 |
+
+`σ` is also a sensitivity parameter (`{"kind": "sigma", "physical_group":
+"substrate"}`, gradient per S/m) — see the
+[CLI README](../../README.md#n-port-driven-sensitivities-issue-883).
 
 ## Waveguide into a lumped sheet (mixed ports, issue #759)
 

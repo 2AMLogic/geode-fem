@@ -8,23 +8,41 @@ use geode_core::assembly::nedelec::sparsity_pattern_from_tet_edges;
 
 use crate::dispersion::DispersionModel;
 use crate::error::CliError;
-use crate::problem::{self, MaterialSource, Problem};
+use crate::problem::{self, BlochTarget, MaterialSource, Problem};
 use crate::report::{
-    CapacitanceSettingsSummary, CheckReport, ConductorSummary, CurrentPathSummary,
-    DebyePoleSummary, DispersionSummary, EigenSettingsSummary, ExtractSettingsSummary,
-    FrequencySummary, InductanceSettingsSummary, LeontovichSummary, MeshSummary, PecSummary,
-    PortSummary, Provenance, RegionSummary, ResourceEstimate, RoughnessSummary,
-    SilverMullerSummary, SolverSummary, UpmlSummary, WavePortMediumSummary, WavePortSummary,
+    BlochRequestSummary, CapacitanceSettingsSummary, CheckReport, ConductorSummary,
+    CurrentPathSummary, DebyePoleSummary, DispersionSummary, EigenSettingsSummary,
+    ExtractSettingsSummary, FrequencySummary, InductanceSettingsSummary, LeontovichSummary,
+    MeshSummary, OrderComparison, PecSummary, PeriodicPairSummary, PeriodicSummary, PortSummary,
+    Provenance, RegionSummary, ResourceEstimate, RoughnessSummary, SilverMullerSummary,
+    SolverSummary, UpmlSummary, WavePortMediumSummary, WavePortSummary,
 };
 use crate::spec::{DispersionSpec, FrequencyUnit, RoughnessSpec, SolverSpec};
 
 /// Load + resolve the spec and summarize it (no 3-D assembly or solve).
 pub fn run(spec_path: &Path, provenance: Provenance) -> Result<CheckReport, CliError> {
     let p = problem::load(spec_path, None)?;
+    // A malformed `optimize` section is rejected here too (issue #1261).
+    if p.spec.optimize.is_some() {
+        crate::optimize::resolve(&p)?;
+    }
     p.print_load_warnings();
     let mut warnings = check_warnings(&p);
+    let periodic = periodic_summary(&p);
+    if p.periodic.is_some() {
+        warnings.extend(periodic_warnings(&p)?);
+    }
+    // Floquet-port validity (Epic #837 Phase 4b): assembling the cell checks
+    // the lattice, the two open faces, the homogeneous real port media and
+    // the periodic pairing without any solve; a failure is `invalid_spec`.
+    if let Some(setup) = &p.floquet {
+        crate::floquet::assemble(&p, setup)?;
+    }
     let (wave_ports, hybrid_warnings) = wave_port_previews(&p)?;
     warnings.extend(hybrid_warnings);
+    // The order-2 TM guard is warn-only: its notes are report warnings
+    // (issue #2007; empty at order 1).
+    warnings.extend(p.tm_guard_warnings());
     Ok(CheckReport {
         provenance,
         kind: "check",
@@ -62,12 +80,88 @@ pub fn run(spec_path: &Path, provenance: Provenance) -> Result<CheckReport, CliE
         extract: extract_settings_summary(&p),
         capacitance: capacitance_settings_summary(&p),
         inductance: inductance_settings_summary(&p),
-        // The H(curl)-pencil calibration does not apply to the scalar
-        // electrostatic system: no fabricated estimate. (The inductance
-        // system is a real Nédélec curl-curl, like the anchor's pencil.)
-        resources: p.capacitance.is_none().then(|| resource_estimate(&p)),
+        // The tetrahedral H(curl) estimate has no calibration for capacitance
+        // or for EQS on a meridian mesh.
+        resources: (p.capacitance.is_none() && !(p.is_axisymmetric() && p.eqs.is_some()))
+            .then(|| resource_estimate(&p)),
+        periodic,
         warnings,
+        adaptive_mesh: p
+            .spec
+            .adaptive_mesh
+            .as_ref()
+            .map(|a| adaptive_mesh_summary(&p, a)),
     })
+}
+
+/// The warnings of the periodic pairing, reported before any solve: the
+/// matcher's snap notes and the constraint's one-sided-PEC note. Printed
+/// on stderr like every report warning.
+fn periodic_warnings(p: &Problem) -> Result<Vec<crate::report::WarningResult>, CliError> {
+    let setup = p.periodic.as_ref().expect("periodic problem");
+    let constraint = crate::bloch::constraint(p)?;
+    let mut out = Vec::new();
+    let mut push = |kind: &'static str, message: String| {
+        eprintln!("warning: {message}");
+        out.push(crate::report::WarningResult {
+            kind,
+            wave_port: None,
+            physical_group: None,
+            message,
+        });
+    };
+    for w in setup.map.report().warnings() {
+        push("periodic_snap", w);
+    }
+    for w in constraint.warnings() {
+        push("periodic_one_sided_pec", w);
+    }
+    Ok(out)
+}
+
+/// What `adaptive_mesh` would cost, without solving or refining anything
+/// (issue #1267): the worst-case resources at `max_dofs` (the estimate of
+/// the loaded mesh scaled to that DOF count) and the initial mesh's `kh`
+/// and points per wavelength at the highest frequency (`eigen`: the
+/// shift), with the largest edge `h` and the largest `√ε_r`.
+fn adaptive_mesh_summary(
+    p: &Problem,
+    a: &crate::spec::AdaptiveMeshSpec,
+) -> crate::report::AdaptiveMeshCheck {
+    let n_dofs = p.edges.len();
+    let scale = a.max_dofs as f64 / n_dofs.max(1) as f64;
+    let nodes = &p.tagged.mesh.nodes;
+    let h_max = p
+        .edges
+        .iter()
+        .map(|e| {
+            let (a, b) = (nodes[e[0] as usize], nodes[e[1] as usize]);
+            ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+        })
+        .fold(0.0, f64::max);
+    let k0_max = match &p.eigen {
+        Some(t) => t.shift.k0,
+        None => p.frequencies.iter().map(|f| f.k0).fold(0.0, f64::max),
+    };
+    let n_max = p
+        .regions
+        .iter()
+        .map(|r| r.eps_r.re.max(1.0).sqrt())
+        .fold(1.0, f64::max);
+    let kh = k0_max * n_max * h_max;
+    crate::report::AdaptiveMeshCheck {
+        max_dofs: a.max_dofs,
+        initial_n_dofs: n_dofs,
+        initial_over_budget: n_dofs > a.max_dofs,
+        scale_to_max_dofs: scale,
+        resources_at_max_dofs: resource_estimate_scaled(p, scale),
+        initial_kh: kh,
+        initial_points_per_wavelength: if kh > 0.0 {
+            2.0 * std::f64::consts::PI / kh
+        } else {
+            f64::INFINITY
+        },
+    }
 }
 
 /// The warnings `check` reports ahead of the hybrid ports' face-sweep
@@ -99,7 +193,8 @@ fn check_warnings(p: &Problem) -> Vec<crate::report::WarningResult> {
 /// modes, `ε_eff`, line impedances, tracking, accuracy and warnings —
 /// without the 3-D solve ([`crate::hybrid::face_sweep`]). Geometric ports
 /// stay `modes: null`: their face solves feed only the degeneracy warnings
-/// ([`check_warnings`], issue #959), not the summary.
+/// ([`check_warnings`], issue #959), not the summary. The hybrid preview
+/// uses the selected element order.
 fn wave_port_previews(
     p: &Problem,
 ) -> Result<(Vec<WavePortSummary>, Vec<crate::report::WarningResult>), CliError> {
@@ -110,7 +205,7 @@ fn wave_port_previews(
     for (i, (s, w)) in summaries.iter_mut().zip(&p.wave_ports).enumerate() {
         if let Some(h) = &w.hybrid {
             let sweep = crate::hybrid::face_sweep(p, i, true)?;
-            let mut summary = crate::hybrid::summary(w, h, Some(&sweep.report));
+            let mut summary = crate::hybrid::summary(w, h, Some(&sweep.report), p.element_order);
             summary.frequencies = crate::hybrid::point_summaries(p, h, &sweep.report, channel0);
             s.hybrid = Some(summary);
             core.extend(sweep.warnings);
@@ -157,25 +252,19 @@ pub fn inductance_settings_summary(p: &Problem) -> Option<InductanceSettingsSumm
 /// (`None` unless a capacitance spec).
 pub fn capacitance_settings_summary(p: &Problem) -> Option<CapacitanceSettingsSummary> {
     let c = p.capacitance.as_ref()?;
-    let summary = |list: &[problem::Conductor]| -> Vec<ConductorSummary> {
-        list.iter()
-            .map(|k| ConductorSummary {
-                physical_group: k.surface.name.clone(),
-                tag: k.surface.tag,
-                n_triangles: k.surface.triangles.len(),
-                n_nodes: k.nodes.len(),
-            })
-            .collect()
-    };
-    let n_dof = p.tagged.mesh.n_nodes();
+    let n_dof = p.n_mesh_nodes();
     Some(CapacitanceSettingsSummary {
-        terminals: summary(&c.terminals),
-        ground: summary(&c.ground),
+        terminals: conductor_summaries(&c.terminals),
+        ground: conductor_summaries(&c.ground),
         conductor_model: "non_driven_grounded",
-        element: "p1_tet",
+        element: if p.is_axisymmetric() {
+            "p1_tri_axisymmetric"
+        } else {
+            "p1_tet"
+        },
         n_dof,
         n_free_dof: n_dof - c.n_pinned(),
-        // Two P1 nodes couple iff they share a tet, i.e. a tet edge.
+        // Two P1 nodes couple iff they share an element edge.
         nnz_k: n_dof + 2 * p.edges.len(),
         n_solves: c.terminals.len(),
     })
@@ -243,6 +332,35 @@ pub const ITERATIVE_BASIS: &str = "vector count (no measured anchor), 2026-09-28
 /// memory on the spiral smoke mesh ~1.6× **low** (process and mesh
 /// overhead are not modelled). See `crates/geode-cli/README.md`.
 pub fn resource_estimate(p: &Problem) -> ResourceEstimate {
+    resource_estimate_with_dof_limit(p, DIRECT_LU_DOF_LIMIT)
+}
+
+/// [`resource_estimate`] with the order-2 direct-LU DOF limit injected, so
+/// the "will not fit" verdict can be exercised without a ~1M-DOF mesh.
+fn resource_estimate_with_dof_limit(p: &Problem, dof_limit: usize) -> ResourceEstimate {
+    let mut est = resource_estimate_scaled(p, 1.0);
+    if let Some(space) = &p.hcurl_space {
+        est.order_comparison = Some(order_comparison(p, space, &est, nnz_p1(p), dof_limit));
+    }
+    est
+}
+
+/// [`resource_estimate`] for the same problem with every size (`nnz(A)`,
+/// the linear-system size, tets, nodes) multiplied by `scale`: the
+/// worst case of an `adaptive_mesh` run at `max_dofs` is
+/// `scale = max_dofs / n_edges` of the initial mesh (issue #1267). Bisection
+/// keeps the edge-per-DOF connectivity of the mesh, so `nnz` scales with
+/// the DOF count. No order comparison is attached (see [`resource_estimate`]).
+pub fn resource_estimate_scaled(p: &Problem, scale_sizes: f64) -> ResourceEstimate {
+    let nnz = match &p.hcurl_space {
+        Some(space) => nnz_from_tet_dofs(space),
+        None => nnz_p1(p),
+    };
+    resource_estimate_with_nnz_n(p, nnz, p.n_interior(), scale_sizes)
+}
+
+/// Exact order-1 `nnz(A)` (full edge pattern, before PEC elimination).
+fn nnz_p1(p: &Problem) -> usize {
     let tet_edges: Vec<[u32; 6]> = p
         .tagged
         .mesh
@@ -250,8 +368,98 @@ pub fn resource_estimate(p: &Problem) -> ResourceEstimate {
         .iter()
         .map(|row| std::array::from_fn(|i| row[i].0))
         .collect();
-    let nnz = sparsity_pattern_from_tet_edges(&tet_edges).nnz();
-    let n = p.n_interior() as f64;
+    sparsity_pattern_from_tet_edges(&tet_edges).nnz()
+}
+
+/// Exact `nnz(A)` of an H(curl) space's system pattern: every pair of DOFs
+/// sharing a tet (the `tet_dofs` gather; no assembly).
+pub fn nnz_from_tet_dofs(space: &geode_core::assembly::hcurl_space::HcurlSpace) -> usize {
+    let mut rows: Vec<Vec<u32>> = vec![Vec::new(); space.n_dofs()];
+    for t in 0..space.n_tets() {
+        let dofs = space.tet_dofs(t);
+        for &r in dofs {
+            rows[r as usize].extend_from_slice(dofs);
+        }
+        // Keep the per-row buffers bounded on large meshes.
+        if t % 4096 == 4095 {
+            for row in rows.iter_mut().filter(|r| r.len() > 256) {
+                row.sort_unstable();
+                row.dedup();
+            }
+        }
+    }
+    rows.iter_mut()
+        .map(|row| {
+            row.sort_unstable();
+            row.dedup();
+            row.len()
+        })
+        .sum()
+}
+
+/// Interior DOF count at or above which order 2 is reported as not fitting
+/// direct LU (the memory-abundance experiment OOMs at about 1M DOF). It is a
+/// count only, not a memory check: smaller systems can run out of memory on a
+/// given machine (issue #2069).
+pub const DIRECT_LU_DOF_LIMIT: usize = 1_000_000;
+
+/// The order-2 vs order-1 comparison on the same mesh (issue #1265).
+fn order_comparison(
+    p: &Problem,
+    space: &geode_core::assembly::hcurl_space::HcurlSpace,
+    est: &ResourceEstimate,
+    nnz_p1: usize,
+    dof_limit: usize,
+) -> OrderComparison {
+    let lists: Vec<&[[u32; 3]]> = p.pec.iter().map(|s| s.triangles.as_slice()).collect();
+    let mask_p1 = geode_core::mesh::pec_interior_mask_from_triangles(&p.edges, &lists);
+    let n_interior_p1 = mask_p1.iter().filter(|&&k| k).count();
+    let n_interior_p2 = p.n_interior();
+    let est_p1 = resource_estimate_with_nnz_n(p, nnz_p1, n_interior_p1, 1.0);
+    let fits = est.solver_mode == "direct" && n_interior_p2 < dof_limit;
+    let dof_ratio = n_interior_p2 as f64 / n_interior_p1 as f64;
+    let verdict = if fits {
+        format!(
+            "order 2 is under the direct-LU DOF limit: {n_interior_p2} DOFs (limit about \
+             {dof_limit}, {dof_ratio:.1}x order 1), estimated ~{:.1} GB ({:.1}x order 1). \
+             Memory was not checked: this does not mean the solve fits this machine",
+            est.peak_memory_gb,
+            est.peak_memory_gb / est_p1.peak_memory_gb
+        )
+    } else {
+        format!(
+            "order 2 on this mesh will NOT fit direct LU: {n_interior_p2} DOFs (limit about \
+             {dof_limit}), ~{:.1} GB; order 1 needs {n_interior_p1} DOFs, ~{:.1} GB \
+             (coarsen the mesh or use element_order = 1). This is a DOF-count limit; \
+             memory was not checked",
+            est.peak_memory_gb, est_p1.peak_memory_gb
+        )
+    };
+    OrderComparison {
+        n_dofs_p2: space.n_dofs(),
+        n_interior_p2,
+        n_interior_p1,
+        dof_ratio,
+        nnz_p2: est.nnz_a,
+        nnz_p1,
+        nnz_ratio: est.nnz_a as f64 / nnz_p1 as f64,
+        peak_memory_gb_p1: est_p1.peak_memory_gb,
+        memory_ratio: est.peak_memory_gb / est_p1.peak_memory_gb,
+        direct_lu_dof_limit: dof_limit,
+        fits_direct_lu: fits,
+        verdict,
+        memory_model: "p1_anchor_linear_in_nnz",
+    }
+}
+
+fn resource_estimate_with_nnz_n(
+    p: &Problem,
+    nnz: usize,
+    n_interior: usize,
+    scale_sizes: f64,
+) -> ResourceEstimate {
+    let nnz = (nnz as f64 * scale_sizes).round() as usize;
+    let n = n_interior as f64 * scale_sizes;
     let is_eigen = p.eigen.is_some();
     let n_paths = p.inductance.as_ref().map(|i| i.paths.len());
     // A lossless eigen pencil and inductance factor a real symmetric
@@ -291,6 +499,7 @@ pub fn resource_estimate(p: &Problem) -> ResourceEstimate {
         peak_memory_confidence: "order_of_magnitude",
         wall_time_confidence: Some("conservative_below_anchor"),
         calibration_basis: CALIBRATION_BASIS,
+        order_comparison: None,
     };
     match (is_real, p.solver()) {
         (
@@ -305,7 +514,7 @@ pub fn resource_estimate(p: &Problem) -> ResourceEstimate {
             // assembled pieces / preconditioner; 16 Krylov-class c64
             // vectors; eight 6×6 f64 per-tet element-matrix buffers
             // (assembly). A vector count, not an extrapolation.
-            let n_tets = p.tagged.mesh.n_tets() as f64;
+            let n_tets = p.tagged.mesh.n_tets() as f64 * scale_sizes;
             let mut bytes = nnz as f64 * 24.0 * 3.0 + 16.0 * n * 16.0 + n_tets * 36.0 * 8.0 * 8.0;
             // Complex SpMV (4 mul + 4 add per entry) + ~10 vector ops.
             let mut per_iter = 8.0 * nnz as f64 + 80.0 * n;
@@ -326,7 +535,7 @@ pub fn resource_estimate(p: &Problem) -> ResourceEstimate {
             // Re and Im: 2 proxy SpMVs, one LU solve and 4 symmetric GS
             // sweeps over `ΠᵀPΠ` each. Order of magnitude only.
             if preconditioner == crate::spec::PreconditionerSpec::Ams {
-                let nodes = p.tagged.mesh.n_nodes() as f64;
+                let nodes = p.tagged.mesh.n_nodes() as f64 * scale_sizes;
                 let lu_fill = 15.0 * nodes * nodes.max(2.0).log2();
                 let pi_nnz = 450.0 * nodes;
                 bytes += nnz as f64 * 16.0
@@ -365,7 +574,22 @@ pub fn resource_estimate(p: &Problem) -> ResourceEstimate {
     }
 }
 
-/// Volume regions with applied permittivities.
+/// The `ConductorSummary` echo of a conductor list (capacitance terminals and
+/// ground, conduction terminals, EQS terminals and floating conductors).
+pub fn conductor_summaries(list: &[problem::Conductor]) -> Vec<ConductorSummary> {
+    list.iter()
+        .map(|k| ConductorSummary {
+            physical_group: k.surface.name.clone(),
+            tag: k.surface.tag,
+            n_triangles: k.surface.triangles.len(),
+            n_lines: (!k.surface.lines.is_empty()).then_some(k.surface.lines.len()),
+            n_nodes: k.nodes.len(),
+        })
+        .collect()
+}
+
+/// Volume (3-D) or meridian surface (2-D axisymmetric) regions with applied
+/// permittivities.
 pub fn region_summaries(p: &Problem) -> Vec<RegionSummary> {
     p.regions
         .iter()
@@ -373,6 +597,7 @@ pub fn region_summaries(p: &Problem) -> Vec<RegionSummary> {
             physical_group: r.name.clone(),
             tag: r.tag,
             n_tets: r.n_tets,
+            n_triangles: r.n_triangles,
             eps_r: [r.eps_r.re, r.eps_r.im],
             eps_r_source: match r.source {
                 MaterialSource::Spec => "spec",
@@ -479,7 +704,7 @@ pub fn wave_port_summaries(p: &Problem) -> Vec<WavePortSummary> {
             hybrid: w
                 .hybrid
                 .as_ref()
-                .map(|h| crate::hybrid::summary(w, h, None)),
+                .map(|h| crate::hybrid::summary(w, h, None, p.element_order)),
         })
         .collect()
 }
@@ -494,6 +719,55 @@ pub fn eigen_settings_summary(p: &Problem) -> Option<EigenSettingsSummary> {
         max_iters: e.max_iters,
         tol: e.tol,
         residual_tol: e.residual_tol,
+        bloch: p.bloch.as_ref().map(|b| BlochRequestSummary {
+            mode: match b {
+                BlochTarget::Point(_) => "point",
+                BlochTarget::Path { .. } => "path",
+            },
+            n_k_points: crate::bloch::n_k_points(b),
+            path: match b {
+                BlochTarget::Point(_) => None,
+                BlochTarget::Path { vertices, .. } => {
+                    Some(vertices.iter().map(|(l, _)| l.clone()).collect())
+                }
+            },
+        }),
+    })
+}
+
+/// The periodic pairing report (`None` without `boundary_conditions.periodic`).
+/// The matcher ran at load time, so this is available before any solve.
+pub fn periodic_summary(p: &Problem) -> Option<PeriodicSummary> {
+    let setup = p.periodic.as_ref()?;
+    let report = setup.map.report();
+    let axes = setup.periodic_axes();
+    Some(PeriodicSummary {
+        pairs: setup
+            .pairs
+            .iter()
+            .zip(&report.pairs)
+            .map(|(pair, r)| PeriodicPairSummary {
+                master: pair.master.name.clone(),
+                slave: pair.slave.name.clone(),
+                translation: r.translation,
+                translation_inferred: r.translation_inferred,
+                translation_residual: r.translation_residual,
+                n_nodes: r.n_nodes,
+                n_edges: r.n_edges,
+                n_faces: r.n_faces,
+                n_snapped: r.n_snapped,
+                max_snap_displacement: r.max_snap_displacement,
+                n_orientation_reversed: r.n_orientation_reversed,
+            })
+            .collect(),
+        axes: ["x", "y", "z"]
+            .into_iter()
+            .zip(axes)
+            .filter_map(|(name, on)| on.then_some(name))
+            .collect(),
+        n_chained_nodes: report.n_chained_nodes,
+        n_chained_edges: report.n_chained_edges,
+        warnings: report.warnings(),
     })
 }
 
@@ -515,14 +789,27 @@ pub fn extract_settings_summary(p: &Problem) -> Option<ExtractSettingsSummary> {
 
 /// Mesh summary with DOF counts.
 pub fn mesh_summary(p: &Problem) -> MeshSummary {
+    let (n_nodes, n_tets, n_triangles, geometry) = match &p.tagged_tri {
+        Some(tri) => (
+            tri.mesh.n_nodes(),
+            0,
+            Some(tri.mesh.n_tris()),
+            Some(p.spec.mesh.geometry.name()),
+        ),
+        None => (p.tagged.mesh.n_nodes(), p.tagged.mesh.n_tets(), None, None),
+    };
     MeshSummary {
         path: p.mesh_path.display().to_string(),
         sha256: p.mesh_sha256.clone(),
         length_unit_m: p.length_unit_m(),
-        n_nodes: p.tagged.mesh.n_nodes(),
-        n_tets: p.tagged.mesh.n_tets(),
+        geometry,
+        n_nodes,
+        n_tets,
+        n_triangles,
         n_edges: p.edges.len(),
         n_interior: p.n_interior(),
+        element_order: p.spec.element_order.as_u8(),
+        n_dofs: p.hcurl_space.as_ref().map_or(p.edges.len(), |s| s.n_dofs()),
     }
 }
 
@@ -675,5 +962,64 @@ fn dispersion_summary(d: &problem::DispersiveRegion, p: &Problem) -> DispersionS
         (_, DispersionModel::DjordjevicSarkar(_)) => {
             unreachable!("the model is built from its own spec")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Issue #1265: the "will not fit" branch of `resources.order_comparison`,
+    /// reached by injecting a tiny DOF limit instead of a ~1M-DOF mesh.
+    #[test]
+    fn order_comparison_reports_will_not_fit_past_the_dof_limit() {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let raw = std::fs::read_to_string(fixtures.join("spiral_golden_smoke.json")).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let mesh = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../geode-core/tests/fixtures/spiral_3p5_smoke.msh")
+            .canonicalize()
+            .unwrap();
+        v["mesh"]["path"] = mesh.display().to_string().into();
+        v["element_order"] = serde_json::json!(2);
+        let dir = tempfile::tempdir().unwrap();
+        let spec = dir.path().join("spec.json");
+        std::fs::write(&spec, serde_json::to_string(&v).unwrap()).unwrap();
+        let p = problem::load(&spec, None).unwrap();
+
+        let fits = resource_estimate(&p).order_comparison.unwrap();
+        assert!(fits.fits_direct_lu, "{}", fits.verdict);
+        // Issue #2069: under the limit is not "fits this machine", whatever
+        // memory is predicted, since none is compared.
+        assert!(
+            fits.verdict
+                .starts_with("order 2 is under the direct-LU DOF limit"),
+            "{}",
+            fits.verdict
+        );
+        assert!(
+            fits.verdict.contains("Memory was not checked"),
+            "{}",
+            fits.verdict
+        );
+
+        let limit = 10;
+        let c = resource_estimate_with_dof_limit(&p, limit)
+            .order_comparison
+            .unwrap();
+        assert!(!c.fits_direct_lu);
+        assert_eq!(c.direct_lu_dof_limit, limit);
+        assert!(c.n_interior_p2 >= limit);
+        assert!(
+            c.verdict.contains("will NOT fit direct LU"),
+            "{}",
+            c.verdict
+        );
+        assert!(c.verdict.contains("element_order = 1"), "{}", c.verdict);
+        assert!(
+            c.verdict.contains(&format!("limit about {limit}")),
+            "{}",
+            c.verdict
+        );
     }
 }

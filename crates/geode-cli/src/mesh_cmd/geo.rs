@@ -25,6 +25,16 @@
 //! distance/threshold size field, and pinned output options (MSH 4.1
 //! ASCII, linear elements, single-threaded meshing for determinism).
 //!
+//! A polygon with holes or 45° edges (issue #1287) is a single part
+//! emitted as `Point` / `Line` / `Curve Loop` / `Plane Surface` (outer
+//! loop first, holes after) and, on a thick layer, `Extrude`d; the
+//! hollow / fragment pipeline consumes it like a `Box`. Rectilinear
+//! polygons without holes still decompose into `Box` / `Rectangle`
+//! parts, so v1 scripts are byte-identical. Bounding-box selection can
+//! enclose another group's faces or a hole's enclosed interface face, so
+//! polygon groups are tagged after the groups nested in them and a hole's
+//! flat bottom / top faces are dropped from the part's selection.
+//!
 //! The analysis ([`ResolvedLayout::analysis`], issue #720) only filters
 //! this pipeline: ports are meshed for the driven analysis only; for the
 //! inductance analysis the current-path conductors
@@ -37,7 +47,9 @@
 use std::fmt::Write as _;
 
 pub use crate::mesh_cmd::layout::ConductorBody;
-use crate::mesh_cmd::layout::{BoundaryDef, OUTER_BOUNDARY, Rect, ResolvedLayout};
+use crate::mesh_cmd::layout::{
+    Axis, BoundaryDef, OUTER_BOUNDARY, PolyShape, Rect, ResolvedLayout, RingSeg,
+};
 
 /// What a generated physical group is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,8 +66,24 @@ pub enum GroupRole {
     Port(usize),
     /// Contact `i` (dimension 2): a current-path source / sink face.
     Contact(usize),
-    /// The six outer walls (dimension 2, PEC).
+    /// The outer walls (dimension 2, PEC): all six, or the four-to-two
+    /// that are not periodic.
     OuterBoundary,
+    /// One of the two walls of a periodic axis (dimension 2): `hi = false`
+    /// is the master (`<axis>_lo`), `hi = true` the slave (`<axis>_hi`),
+    /// the master translated by the cell period.
+    PeriodicWall {
+        /// The periodic axis.
+        axis: Axis,
+        /// Slave (`true`) or master (`false`).
+        hi: bool,
+    },
+    /// A Floquet port (dimension 2) of a periodic driven cell: the bottom
+    /// (`hi = false`, `z_lo`) or top (`hi = true`, `z_hi`) z wall.
+    FloquetPort {
+        /// Top (`true`) or bottom (`false`) wall.
+        hi: bool,
+    },
 }
 
 /// One generated physical group.
@@ -179,6 +207,124 @@ fn bbox_lohi(kind: &str, lo: [f64; 3], hi: [f64; 3], eps: f64) -> String {
     )
 }
 
+/// Emit the outer ring with rounded convex corners as `Point` / `Line` /
+/// `Circle` (tangent arcs, start → centre → end) and a `Curve Loop`.
+fn rounded_loop(w: &mut String, p: &str, l: &str, ll: &str, shape: &PolyShape, z: f64) {
+    let segs = shape.rounded_outer();
+    let pt = |w: &mut String, idx: usize, q: [f64; 2]| {
+        let _ = writeln!(
+            w,
+            "Point({p}+{idx}) = {{{}, {}, {}}};",
+            num(q[0]),
+            num(q[1]),
+            num(z)
+        );
+    };
+    // Boundary points of each segment in ring order; an arc also has a
+    // centre point (not on the loop).
+    let mut idx = 0usize;
+    let mut ends: Vec<(usize, usize)> = Vec::new(); // (first, last) boundary point ids
+    let mut centres: Vec<Option<usize>> = Vec::new();
+    let _ = writeln!(w, "{p} = newp;");
+    for seg in &segs {
+        match *seg {
+            RingSeg::Corner(q) => {
+                pt(w, idx, q);
+                ends.push((idx, idx));
+                centres.push(None);
+                idx += 1;
+            }
+            RingSeg::Arc {
+                t_in,
+                centre,
+                t_out,
+            } => {
+                pt(w, idx, t_in);
+                pt(w, idx + 1, t_out);
+                pt(w, idx + 2, centre);
+                ends.push((idx, idx + 1));
+                centres.push(Some(idx + 2));
+                idx += 3;
+            }
+        }
+    }
+    let _ = writeln!(w, "{l} = newl;");
+    let n = segs.len();
+    let mut ids = Vec::new();
+    let mut c = 0usize;
+    for i in 0..n {
+        if let Some(cen) = centres[i] {
+            let _ = writeln!(
+                w,
+                "Circle({l}+{c}) = {{{p}+{}, {p}+{cen}, {p}+{}}};",
+                ends[i].0, ends[i].1
+            );
+            ids.push(format!("{l}+{c}"));
+            c += 1;
+        }
+        let next = ends[(i + 1) % n].0;
+        if ends[i].1 != next {
+            let _ = writeln!(w, "Line({l}+{c}) = {{{p}+{}, {p}+{next}}};", ends[i].1);
+            ids.push(format!("{l}+{c}"));
+            c += 1;
+        }
+    }
+    let _ = writeln!(
+        w,
+        "{ll} = newll; Curve Loop({ll}) = {{{}}};",
+        ids.join(", ")
+    );
+}
+
+/// Emit `shape` at height `z` as `Point` / `Line` / `Curve Loop` /
+/// `Plane Surface` (outer loop first, hole loops after) and bind the
+/// surface to the variable `s`.
+fn plane_surface(w: &mut String, s: &str, shape: &PolyShape, z: f64) {
+    let mut loops = Vec::new();
+    for (k, ring) in std::iter::once(&shape.outer)
+        .chain(&shape.holes)
+        .enumerate()
+    {
+        let n = ring.len();
+        let (p, l, ll) = (
+            format!("{s}_p{k}"),
+            format!("{s}_l{k}"),
+            format!("{s}_ll{k}"),
+        );
+        if k == 0 && shape.edge_radius > 0.0 {
+            rounded_loop(w, &p, &l, &ll, shape, z);
+            loops.push(ll);
+            continue;
+        }
+        let _ = writeln!(w, "{p} = newp;");
+        for (i, q) in ring.iter().enumerate() {
+            let _ = writeln!(
+                w,
+                "Point({p}+{i}) = {{{}, {}, {}}};",
+                num(q[0]),
+                num(q[1]),
+                num(z)
+            );
+        }
+        let _ = writeln!(w, "{l} = newl;");
+        for i in 0..n {
+            let _ = writeln!(w, "Line({l}+{i}) = {{{p}+{i}, {p}+{}}};", (i + 1) % n);
+        }
+        let ids: Vec<String> = (0..n).map(|i| format!("{l}+{i}")).collect();
+        let _ = writeln!(
+            w,
+            "{ll} = newll; Curve Loop({ll}) = {{{}}};",
+            ids.join(", ")
+        );
+        loops.push(ll);
+    }
+    let _ = writeln!(
+        w,
+        "{s} = news; Plane Surface({s}) = {{{}}};",
+        loops.join(", ")
+    );
+}
+
 /// Generate the script for a validated layout.
 pub fn generate(r: &ResolvedLayout, generator: &str) -> GeoScript {
     let l = &r.layout;
@@ -276,12 +422,36 @@ pub fn generate(r: &ResolvedLayout, generator: &str) -> GeoScript {
             });
         }
     }
-    groups.push(GroupDef {
-        dim: 2,
-        tag: next(),
-        name: OUTER_BOUNDARY.into(),
-        role: GroupRole::OuterBoundary,
-    });
+    for &axis in &l.periodic {
+        for hi in [false, true] {
+            groups.push(GroupDef {
+                dim: 2,
+                tag: next(),
+                name: format!("{}_{}", axis.name(), if hi { "hi" } else { "lo" }),
+                role: GroupRole::PeriodicWall { axis, hi },
+            });
+        }
+    }
+    // A periodic driven cell opens its z walls as Floquet ports; with both
+    // lateral axes periodic nothing is left for `outer_boundary`.
+    let floquet = r.meshes_floquet_ports();
+    if floquet {
+        for hi in [false, true] {
+            groups.push(GroupDef {
+                dim: 2,
+                tag: next(),
+                name: if hi { "z_hi" } else { "z_lo" }.into(),
+                role: GroupRole::FloquetPort { hi },
+            });
+        }
+    } else {
+        groups.push(GroupDef {
+            dim: 2,
+            tag: next(),
+            name: OUTER_BOUNDARY.into(),
+            role: GroupRole::OuterBoundary,
+        });
+    }
     let _ = writeln!(w, "//   | dim | tag | name | role |");
     for gd in &groups {
         let role = match gd.role {
@@ -295,6 +465,9 @@ pub fn generate(r: &ResolvedLayout, generator: &str) -> GeoScript {
             GroupRole::Port(_) => "lumped gap port",
             GroupRole::Contact(_) => "current-path contact",
             GroupRole::OuterBoundary => "outer walls (PEC)",
+            GroupRole::PeriodicWall { hi: false, .. } => "periodic master wall",
+            GroupRole::PeriodicWall { hi: true, .. } => "periodic slave wall",
+            GroupRole::FloquetPort { .. } => "Floquet port (z wall)",
         };
         let _ = writeln!(w, "//   | {} | {} | {} | {role} |", gd.dim, gd.tag, gd.name);
     }
@@ -366,6 +539,18 @@ pub fn generate(r: &ResolvedLayout, generator: &str) -> GeoScript {
                 for &j in list {
                     let q = &rects[j];
                     let v = format!("v_c{i}_{j}");
+                    if let Some(shape) = &r.rect_poly[i][j] {
+                        let base = format!("sb_c{i}_{j}");
+                        plane_surface(w, &base, shape, c.z_bottom);
+                        let _ = writeln!(
+                            w,
+                            "e_c{i}_{j}[] = Extrude {{0, 0, {}}} {{ Surface{{{base}}}; }}; \
+                             {v} = e_c{i}_{j}[1];",
+                            num(c.thickness)
+                        );
+                        out.push(v);
+                        continue;
+                    }
                     let _ = writeln!(
                         w,
                         "{v} = newv; Box({v}) = {{{}, {}, {}, {}, {}, {}}};",
@@ -383,6 +568,11 @@ pub fn generate(r: &ResolvedLayout, generator: &str) -> GeoScript {
             let _ = writeln!(w, "// Conductor `{}`: PEC sheets.", c.name);
             for (j, q) in rects.iter().enumerate() {
                 let s = format!("s_c{i}_{j}");
+                if let Some(shape) = &r.rect_poly[i][j] {
+                    plane_surface(w, &s, shape, c.z_bottom);
+                    sheets.push(s);
+                    continue;
+                }
                 let _ = writeln!(
                     w,
                     "{s} = news; Rectangle({s}) = {{{}, {}, {}, {}, {}}};",
@@ -496,9 +686,31 @@ pub fn generate(r: &ResolvedLayout, generator: &str) -> GeoScript {
     // contact face also lies in its return conductor's box).
     let _ = writeln!(w, "assigned() = {{}};");
     let by_role = |f: fn(&GroupRole) -> bool| groups.iter().filter(move |g| f(&g.role));
+    // A polygon part's bounding box can enclose another group's faces
+    // (a pad inside a ring's hole): groups with polygon parts are
+    // selected last, the smaller first, so `assigned()` hands the inner
+    // faces to their own group. Groups without them keep their order.
+    let mut conductors: Vec<&GroupDef> =
+        by_role(|r| matches!(r, GroupRole::Conductor(_))).collect();
+    let poly_rank = |gd: &GroupDef| -> (bool, f64) {
+        let GroupRole::Conductor(gi) = gd.role else {
+            unreachable!()
+        };
+        let area = r.groups[gi]
+            .parts
+            .iter()
+            .filter(|p| p.poly.is_some())
+            .map(|p| (p.rect.x1 - p.rect.x0) * (p.rect.y1 - p.rect.y0))
+            .fold(None, |a: Option<f64>, v| Some(a.map_or(v, |a| a.max(v))));
+        (area.is_some(), area.unwrap_or(0.0))
+    };
+    conductors.sort_by(|a, b| {
+        let (ka, kb) = (poly_rank(a), poly_rank(b));
+        ka.0.cmp(&kb.0).then(ka.1.total_cmp(&kb.1))
+    });
     let ordered = by_role(|r| matches!(r, GroupRole::Contact(_)))
         .chain(by_role(|r| matches!(r, GroupRole::Port(_))))
-        .chain(by_role(|r| matches!(r, GroupRole::Conductor(_))));
+        .chain(conductors);
     for gd in ordered {
         let body = match gd.role {
             GroupRole::Contact(i) => r.contacts[i]
@@ -519,34 +731,145 @@ pub fn generate(r: &ResolvedLayout, generator: &str) -> GeoScript {
         };
         let t = gd.tag;
         let _ = writeln!(w, "g_{t}() = {{}};");
-        for sel in body {
-            let _ = writeln!(w, "g_{t}() += {sel};");
+        let parts: &[_] = match gd.role {
+            GroupRole::Conductor(gi) => &r.groups[gi].parts,
+            _ => &[],
+        };
+        for (k, sel) in body.into_iter().enumerate() {
+            let holes = parts.get(k).and_then(|p| p.poly.as_ref().map(|s| (p, s)));
+            match holes {
+                Some((p, shape)) if !shape.holes.is_empty() => {
+                    // The void of a hole is enclosed, so a slab-interface
+                    // face inside it lies wholly in the part's box: drop
+                    // the flat faces at the part's bottom / top over each
+                    // hole before they join the group.
+                    let _ = writeln!(w, "h_{t}() = {sel};");
+                    for hole in &shape.holes {
+                        let hb = PolyShape {
+                            outer: hole.clone(),
+                            holes: Vec::new(),
+                            edge_radius: 0.0,
+                        }
+                        .bbox();
+                        let mut zs = vec![p.z0];
+                        if p.z1 > p.z0 {
+                            zs.push(p.z1);
+                        }
+                        for z in zs {
+                            let _ =
+                                writeln!(w, "h_{t}() -= {};", bbox_sel("Surface", &hb, z, z, eps));
+                        }
+                    }
+                    let _ = writeln!(w, "g_{t}() += {{h_{t}()}};");
+                }
+                _ => {
+                    let _ = writeln!(w, "g_{t}() += {sel};");
+                }
+            }
         }
         let _ = writeln!(w, "g_{t}() = Unique(g_{t}());");
         let _ = writeln!(w, "g_{t}() -= {{assigned()}};");
         let _ = writeln!(w, "assigned() += {{g_{t}()}};");
         let _ = writeln!(w, "Physical Surface(\"{}\", {t}) = {{g_{t}()}};", gd.name);
     }
-    let outer = groups.last().expect("outer boundary");
-    let t = outer.tag;
-    let walls = [
-        (Rect { ..d }, z_min, z_min),
-        (Rect { ..d }, z_max, z_max),
-        (Rect { x1: d.x0, ..d }, z_min, z_max),
-        (Rect { x0: d.x1, ..d }, z_min, z_max),
-        (Rect { y1: d.y0, ..d }, z_min, z_max),
-        (Rect { y0: d.y1, ..d }, z_min, z_max),
-    ];
-    let _ = writeln!(w, "g_{t}() = {{}};");
-    for (q, z0, z1) in walls {
-        let _ = writeln!(w, "g_{t}() += {};", bbox_sel("Surface", &q, z0, z1, eps));
+    // Periodic walls first (each its own group, selected like the outer
+    // walls), then the outer boundary holds the remaining walls.
+    let wall = |axis: Axis, hi: bool| match (axis, hi) {
+        (Axis::X, false) => Rect { x1: d.x0, ..d },
+        (Axis::X, true) => Rect { x0: d.x1, ..d },
+        (Axis::Y, false) => Rect { y1: d.y0, ..d },
+        (Axis::Y, true) => Rect { y0: d.y1, ..d },
+    };
+    for gd in groups.iter().filter(|g| g.dim == 2) {
+        let GroupRole::PeriodicWall { axis, hi } = gd.role else {
+            continue;
+        };
+        let t = gd.tag;
+        let _ = writeln!(
+            w,
+            "g_{t}() = {};",
+            bbox_sel("Surface", &wall(axis, hi), z_min, z_max, eps)
+        );
+        let _ = writeln!(w, "Physical Surface(\"{}\", {t}) = {{g_{t}()}};", gd.name);
     }
-    let _ = writeln!(w, "g_{t}() = Unique(g_{t}());");
-    let _ = writeln!(
-        w,
-        "Physical Surface(\"{OUTER_BOUNDARY}\", {t}) = {{g_{t}()}};"
-    );
+    if floquet {
+        for gd in groups.iter().filter(|g| g.dim == 2) {
+            let GroupRole::FloquetPort { hi } = gd.role else {
+                continue;
+            };
+            let t = gd.tag;
+            let z = if hi { z_max } else { z_min };
+            let _ = writeln!(
+                w,
+                "g_{t}() = {};",
+                bbox_sel("Surface", &Rect { ..d }, z, z, eps)
+            );
+            let _ = writeln!(w, "Physical Surface(\"{}\", {t}) = {{g_{t}()}};", gd.name);
+        }
+    } else {
+        let outer = groups.last().expect("outer boundary");
+        let t = outer.tag;
+        let mut walls = vec![(Rect { ..d }, z_min, z_min), (Rect { ..d }, z_max, z_max)];
+        for axis in [Axis::X, Axis::Y] {
+            if !l.periodic.contains(&axis) {
+                walls.push((wall(axis, false), z_min, z_max));
+                walls.push((wall(axis, true), z_min, z_max));
+            }
+        }
+        let _ = writeln!(w, "g_{t}() = {{}};");
+        for (q, z0, z1) in walls {
+            let _ = writeln!(w, "g_{t}() += {};", bbox_sel("Surface", &q, z0, z1, eps));
+        }
+        let _ = writeln!(w, "g_{t}() = Unique(g_{t}());");
+        let _ = writeln!(
+            w,
+            "Physical Surface(\"{OUTER_BOUNDARY}\", {t}) = {{g_{t}()}};"
+        );
+    }
     let _ = writeln!(w);
+
+    // --- Periodic surfaces ----------------------------------------------
+    // One constraint per axis and per slab, so master and slave faces pair
+    // by construction (a wall is one face per slab; the margin keeps every
+    // conductor off it). `geode` re-derives the pairing from the mesh
+    // geometry (`PeriodicMap`) and checks it against the explicit
+    // `translation` of the starter spec, so a wrong direction convention
+    // here fails `geode check` loudly rather than solving the wrong cell.
+    if !l.periodic.is_empty() {
+        let _ = writeln!(
+            w,
+            "// Periodic surfaces: slave wall = master wall translated by the cell period."
+        );
+        for &axis in &l.periodic {
+            let (lo, hi) = (wall(axis, false), wall(axis, true));
+            let shift = match axis {
+                Axis::X => [lx, 0.0, 0.0],
+                Axis::Y => [0.0, ly, 0.0],
+            };
+            for (i, s) in l.dielectrics.iter().enumerate() {
+                let (z0, z1) = (s.z_bottom, s.z_bottom + s.thickness);
+                let tag = format!("{}{i}", axis.name());
+                let _ = writeln!(
+                    w,
+                    "p_{tag}_m() = {};",
+                    bbox_sel("Surface", &lo, z0, z1, eps)
+                );
+                let _ = writeln!(
+                    w,
+                    "p_{tag}_s() = {};",
+                    bbox_sel("Surface", &hi, z0, z1, eps)
+                );
+                let _ = writeln!(
+                    w,
+                    "Periodic Surface {{p_{tag}_s()}} = {{p_{tag}_m()}} Translate {{{}, {}, {}}};",
+                    num(shift[0]),
+                    num(shift[1]),
+                    num(shift[2])
+                );
+            }
+        }
+        let _ = writeln!(w);
+    }
 
     // --- Size field ---------------------------------------------------
     let size_max = l.mesh.size_max;
@@ -606,14 +929,21 @@ pub fn generate(r: &ResolvedLayout, generator: &str) -> GeoScript {
         let _ = writeln!(w, "Field[{field}].DistMax = {};", num(far.max(near)));
         thresholds.push(field.to_string());
     }
-    field += 1;
-    let _ = writeln!(w, "Field[{field}] = Min;");
-    let _ = writeln!(
-        w,
-        "Field[{field}].FieldsList = {{{}}};",
-        thresholds.join(", ")
-    );
-    let _ = writeln!(w, "Background Field = {field};");
+    if thresholds.is_empty() {
+        // No conductors or ports to refine around (e.g. a bare periodic
+        // driven cell): gmsh rejects an empty `FieldsList = {}`, so emit no
+        // background field and let `Mesh.MeshSizeMax` size the mesh.
+        let _ = writeln!(w, "// (nothing to refine: uniform Mesh.MeshSizeMax)");
+    } else {
+        field += 1;
+        let _ = writeln!(w, "Field[{field}] = Min;");
+        let _ = writeln!(
+            w,
+            "Field[{field}].FieldsList = {{{}}};",
+            thresholds.join(", ")
+        );
+        let _ = writeln!(w, "Background Field = {field};");
+    }
     let _ = writeln!(w);
     let _ = writeln!(
         w,
@@ -881,5 +1211,300 @@ mod tests {
         assert!(!s.text.contains("Port rectangles"));
         assert!(s.text.contains("v_cond() = {v_c1_0, v_c1_1, v_c2_0};"));
         assert!(!s.text.contains("v_solid"));
+    }
+
+    fn periodic_layout(periodic: serde_json::Value) -> Layout {
+        serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "length_unit_m": 1e-6,
+            "dielectrics": [
+                {"name": "substrate", "z_bottom": -10, "thickness": 10, "eps_r": [11.9, 0]},
+                {"name": "air", "z_bottom": 0, "thickness": 20}
+            ],
+            "conductors": [{"name": "m1", "z_bottom": 1, "polygons": [
+                {"name": "a", "outer": [[0, 0], [10, 0], [10, 4], [0, 4]]}]}],
+            "margin": 5,
+            "periodic": periodic,
+            "mesh": {"size_max": 5, "size_conductor": 1}
+        }))
+        .unwrap()
+    }
+
+    fn polygon_layout() -> Layout {
+        serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "length_unit_m": 1e-6,
+            "dielectrics": [{"name": "air", "z_bottom": -1, "thickness": 12}],
+            "ground": ["pad"],
+            "conductors": [
+                {"name": "ring", "z_bottom": 1, "thickness": 0.5, "polygons": [
+                    {"outer": [[2.5, -4], [4, -2.5], [4, 2.5], [2.5, 4],
+                               [-2.5, 4], [-4, 2.5], [-4, -2.5], [-2.5, -4]],
+                     "holes": [[[-2, -2], [2, -2], [2, 2], [-2, 2]]]}]},
+                {"name": "pad", "z_bottom": 1, "thickness": 0.5, "polygons": [
+                    {"outer": [[-1, -1], [1, -1], [1, 1], [-1, 1]]}]},
+                {"name": "sheet", "z_bottom": 4, "polygons": [
+                    {"outer": [[0, 0], [3, 0], [3, 3]]}]}
+            ],
+            "ports": [],
+            "margin": 3,
+            "mesh": {"size_max": 3, "size_conductor": 1}
+        }))
+        .unwrap()
+    }
+
+    /// `periodic: ["x", "y"]` (Epic #837 Phase 4a): the four lateral walls
+    /// become `x_lo`/`x_hi`/`y_lo`/`y_hi` groups, each slab's pair of wall
+    /// faces gets a `Periodic Surface` (slave = master + cell period), and
+    /// `outer_boundary` keeps only the top and bottom.
+    #[test]
+    fn periodic_axes_emit_wall_groups_and_periodic_surfaces() {
+        let l = periodic_layout(serde_json::json!(["x", "y"]));
+        let r = l.resolve_for(super::super::MeshAnalysis::Eigen).unwrap();
+        let s = generate(&r, "test");
+        let names: Vec<_> = s.groups.iter().map(|g| (g.tag, g.name.as_str())).collect();
+        assert_eq!(
+            names[names.len() - 5..],
+            [
+                (102, "x_lo"),
+                (103, "x_hi"),
+                (104, "y_lo"),
+                (105, "y_hi"),
+                (106, "outer_boundary"),
+            ]
+        );
+        // Domain = footprint [0, 10] × [0, 4] plus margin 5: 20 × 14.
+        for needle in [
+            "Physical Surface(\"x_lo\", 102) = {g_102()}",
+            "Physical Surface(\"y_hi\", 105) = {g_105()}",
+            "Periodic Surface {p_x0_s()} = {p_x0_m()} Translate {20, 0, 0};",
+            "Periodic Surface {p_x1_s()} = {p_x1_m()} Translate {20, 0, 0};",
+            "Periodic Surface {p_y0_s()} = {p_y0_m()} Translate {0, 14, 0};",
+            "Periodic Surface {p_y1_s()} = {p_y1_m()} Translate {0, 14, 0};",
+        ] {
+            assert!(s.text.contains(needle), "missing `{needle}` in\n{}", s.text);
+        }
+        // Slab 0 (z in [-10, 0]) master wall: the x = domain.x0 = -5 face.
+        let line = s
+            .text
+            .lines()
+            .find(|l| l.starts_with("p_x0_m() = "))
+            .unwrap();
+        assert!(
+            line.starts_with("p_x0_m() = Surface In BoundingBox{-5.0003, "),
+            "{line}"
+        );
+        // The outer boundary selects only the two z walls.
+        let outer = s
+            .text
+            .lines()
+            .filter(|l| l.starts_with("g_106() +="))
+            .count();
+        assert_eq!(outer, 2, "{}", s.text);
+    }
+
+    /// A periodic driven cell (issue #1530): `z_lo` / `z_hi` Floquet-port
+    /// groups replace `outer_boundary`.
+    #[test]
+    fn periodic_driven_emits_floquet_port_groups() {
+        let l = periodic_layout(serde_json::json!(["x", "y"]));
+        let r = l.resolve_for(super::super::MeshAnalysis::Driven).unwrap();
+        let s = generate(&r, "test");
+        let names: Vec<_> = s.groups.iter().map(|g| g.name.as_str()).collect();
+        assert!(names.ends_with(&["z_lo", "z_hi"]), "{names:?}");
+        assert!(!names.contains(&"outer_boundary"));
+        assert!(s.text.contains("Physical Surface(\"z_lo\""));
+        assert!(s.text.contains("Physical Surface(\"z_hi\""));
+        assert!(!s.text.contains("outer_boundary"));
+    }
+
+    /// A bare periodic driven cell has nothing to refine around: gmsh rejects
+    /// `FieldsList = {}` (a syntax error), so no empty field may be emitted.
+    #[test]
+    fn conductor_free_cell_emits_no_empty_size_field() {
+        let l: Layout = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "length_unit_m": 1e-6,
+            "dielectrics": [
+                {"name": "slab", "z_bottom": 0, "thickness": 4, "eps_r": [4.0, 0.0]},
+                {"name": "air", "z_bottom": 4, "thickness": 6}
+            ],
+            "conductors": [],
+            "margin": 5,
+            "periodic": ["x", "y"],
+            "mesh": {"size_max": 3, "size_conductor": 1}
+        }))
+        .unwrap();
+        let r = l.resolve_for(super::super::MeshAnalysis::Driven).unwrap();
+        let s = generate(&r, "test");
+        assert!(!s.text.contains("FieldsList = {}"), "{}", s.text);
+        assert!(!s.text.contains("Background Field"), "{}", s.text);
+        let (open, close) = (s.text.matches('{').count(), s.text.matches('}').count());
+        assert_eq!(open, close, "unbalanced braces:\n{}", s.text);
+    }
+
+    #[test]
+    fn one_periodic_axis_keeps_the_other_walls_in_the_outer_boundary() {
+        let l = periodic_layout(serde_json::json!(["x"]));
+        let s = generate(
+            &l.resolve_for(super::super::MeshAnalysis::Eigen).unwrap(),
+            "test",
+        );
+        assert!(s.text.contains("Periodic Surface {p_x0_s()}"));
+        assert!(!s.text.contains("Periodic Surface {p_y"));
+        let outer = s
+            .text
+            .lines()
+            .filter(|l| l.starts_with(&format!("g_{}() +=", s.groups.last().unwrap().tag)))
+            .count();
+        // top, bottom, y_lo, y_hi.
+        assert_eq!(outer, 4);
+    }
+
+    #[test]
+    fn layouts_without_periodic_emit_no_periodic_statements() {
+        let l = periodic_layout(serde_json::json!([]));
+        let s = generate(
+            &l.resolve_for(super::super::MeshAnalysis::Eigen).unwrap(),
+            "test",
+        );
+        assert!(!s.text.contains("Periodic Surface"));
+        assert!(
+            s.groups
+                .iter()
+                .all(|g| !matches!(g.role, GroupRole::PeriodicWall { .. }))
+        );
+    }
+
+    #[test]
+    fn polygons_with_holes_and_45_degree_edges_emit_surfaces_and_extrusions() {
+        let r = polygon_layout()
+            .resolve_for(crate::mesh_cmd::layout::MeshAnalysis::Capacitance)
+            .unwrap();
+        let g = generate(&r, "test").text;
+        // Ring: outer loop first, then the hole loop; extruded by t.
+        assert!(
+            g.contains("Plane Surface(sb_c0_0) = {sb_c0_0_ll0, sb_c0_0_ll1};"),
+            "{g}"
+        );
+        assert!(
+            g.contains("e_c0_0[] = Extrude {0, 0, 0.5} { Surface{sb_c0_0}; }; v_c0_0 = e_c0_0[1];")
+        );
+        // The pad stays a v1 box; the triangular sheet is a plane surface.
+        assert!(g.contains("Box(v_c1_0)"));
+        assert!(g.contains("Plane Surface(s_c2_0) = {s_c2_0_ll0};"));
+        // Hole void faces are dropped from the ring's selection, and the
+        // ring (polygon parts with holes) is tagged after the pad inside it.
+        assert!(g.contains("h_101() -="), "{g}");
+        let (ring, pad) = (
+            g.find("Physical Surface(\"ring\""),
+            g.find("Physical Surface(\"pad\""),
+        );
+        assert!(pad < ring, "inner group first:\n{g}");
+    }
+
+    fn rounded_layout(radius: f64, outer: serde_json::Value) -> Layout {
+        serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "length_unit_m": 1e-6,
+            "dielectrics": [{"name": "air", "z_bottom": -1, "thickness": 12}],
+            "ground": [],
+            "conductors": [
+                {"name": "plate", "z_bottom": 1, "thickness": 0.5, "polygons": [
+                    {"outer": outer, "edge_radius": radius}]}
+            ],
+            "ports": [],
+            "margin": 3,
+            "mesh": {"size_max": 3, "size_conductor": 1}
+        }))
+        .unwrap()
+    }
+
+    const RECT: &str = "[[0,0],[10,0],[10,4],[0,4]]";
+
+    #[test]
+    fn edge_radius_emits_tangent_arcs_and_refines_the_mesh() {
+        let outer: serde_json::Value = serde_json::from_str(RECT).unwrap();
+        let r = rounded_layout(1.0, outer.clone())
+            .resolve_for(crate::mesh_cmd::layout::MeshAnalysis::Capacitance)
+            .unwrap();
+        let g = generate(&r, "test").text;
+        // Four arcs, four straight edges, one extruded plane surface.
+        assert_eq!(g.matches("Circle(").count(), 4, "{g}");
+        assert_eq!(g.matches("Line(sb_c0_0_l0+").count(), 4, "{g}");
+        assert!(g.contains("Plane Surface(sb_c0_0) = {sb_c0_0_ll0};"), "{g}");
+        assert!(g.contains("Extrude {0, 0, 0.5}"), "{g}");
+        // Corner (0,0): tangent points (0,1) and (1,0), centre (1,1).
+        assert!(g.contains("Point(sb_c0_0_p0+0) = {0, 1, 1};"), "{g}");
+        assert!(g.contains("Point(sb_c0_0_p0+1) = {1, 0, 1};"), "{g}");
+        assert!(g.contains("Point(sb_c0_0_p0+2) = {1, 1, 1};"), "{g}");
+        // The layer size (1) is refined to pi/2 * r / ARC_ELEMENTS.
+        let want = std::f64::consts::FRAC_PI_2 / crate::mesh_cmd::layout::ARC_ELEMENTS;
+        assert!(
+            (r.group_size(0) - want).abs() < 1e-12,
+            "{}",
+            r.group_size(0)
+        );
+        // Radius 0 is today's path: a Box, no arcs, no refinement.
+        let r0 = rounded_layout(0.0, outer)
+            .resolve_for(crate::mesh_cmd::layout::MeshAnalysis::Capacitance)
+            .unwrap();
+        let g0 = generate(&r0, "test").text;
+        assert!(g0.contains("Box(v_c0_0)") && !g0.contains("Circle("));
+        assert_eq!(r0.group_size(0), 1.0);
+    }
+
+    #[test]
+    fn edge_radius_rounds_only_convex_corners() {
+        // L shape: five convex corners, one reflex.
+        let outer = serde_json::json!([[0, 0], [6, 0], [6, 2], [2, 2], [2, 6], [0, 6]]);
+        let r = rounded_layout(0.5, outer)
+            .resolve_for(crate::mesh_cmd::layout::MeshAnalysis::Capacitance)
+            .unwrap();
+        let g = generate(&r, "test").text;
+        assert_eq!(g.matches("Circle(").count(), 5, "{g}");
+        // The reflex corner (2, 2) stays a sharp point.
+        assert!(g.contains("= {2, 2, 1};"), "{g}");
+    }
+
+    #[test]
+    fn edge_radius_is_validated() {
+        let rect: serde_json::Value = serde_json::from_str(RECT).unwrap();
+        let err = |radius: f64, outer: serde_json::Value| {
+            rounded_layout(radius, outer)
+                .resolve_for(crate::mesh_cmd::layout::MeshAnalysis::Capacitance)
+                .map(|_| ())
+                .unwrap_err()
+        };
+        // Shortest edge is 4: radius 2 is allowed (stadium end), 2.5 is not.
+        assert!(
+            rounded_layout(2.0, rect.clone())
+                .resolve_for(crate::mesh_cmd::layout::MeshAnalysis::Capacitance)
+                .is_ok()
+        );
+        let e = err(2.5, rect.clone());
+        assert!(e.contains("too large") && e.contains("plate"), "{e}");
+        assert!(err(-1.0, rect).contains("edge_radius"));
+        let e = err(0.5, serde_json::json!([[0, 0], [4, 0], [4, 4]]));
+        assert!(e.contains("axis-parallel"), "{e}");
+    }
+
+    #[test]
+    fn rectilinear_layouts_emit_no_polygon_surfaces() {
+        let l: Layout = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "length_unit_m": 1e-6,
+            "dielectrics": [{"name": "air", "z_bottom": -1, "thickness": 12}],
+            "conductors": [{"name": "m1", "z_bottom": 1, "thickness": 0.5, "polygons": [
+                {"net": "a", "outer": [[0, 0], [4, 0], [4, 2], [2, 2], [2, 4], [0, 4]]}]}],
+            "ports": [{"name": "p", "layer": "m1", "rect": [5, 0, 6, 1], "direction": "x"}],
+            "margin": 3,
+            "mesh": {"size_max": 3, "size_conductor": 1}
+        }))
+        .unwrap();
+        let g = generate(&l.resolve().unwrap(), "test").text;
+        for word in ["Plane Surface", "Extrude", "Curve Loop", "h_1"] {
+            assert!(!g.contains(word), "{word} in v1 script:\n{g}");
+        }
     }
 }

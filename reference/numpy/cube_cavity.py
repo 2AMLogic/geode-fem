@@ -63,7 +63,6 @@ Assembly + eigensolve:
 
 from __future__ import annotations
 
-import inspect
 import sys
 from pathlib import Path
 
@@ -76,6 +75,7 @@ import scipy.sparse.linalg
 _REPO_ROOT_STR = str(Path(__file__).resolve().parents[2])
 if _REPO_ROOT_STR not in sys.path:
     sys.path.insert(0, _REPO_ROOT_STR)
+from reference.fixture_utils import _deterministic_arpack_kwargs  # noqa: E402
 from reference.numpy.p1_local_matrices import batched_p1_local_matrices  # noqa: E402
 
 # Mesh primitives live in `mesh.py` (issue #103) and are re-exported
@@ -160,27 +160,6 @@ def apply_dirichlet(K, M, mask):
 # --------------------------------------------------------------------------- #
 # Generalized eigensolve
 # --------------------------------------------------------------------------- #
-
-
-def _deterministic_arpack_kwargs(n, solver, complex_pencil=False):
-    """Deterministic ARPACK kwargs (issue #191).
-
-    Fixed-seed normalized start vector ``v0`` so near-degenerate
-    clusters converge reproducibly run-to-run; on scipy >= 1.17 also a
-    fixed-seed ``rng``, because the rewritten ARPACK wrapper draws its
-    internal *restart* vectors from OS entropy even when ``v0`` is
-    pinned (older Fortran-ARPACK scipy is deterministic given ``v0``).
-    """
-    rng = np.random.default_rng(0)
-    if complex_pencil:
-        v0 = rng.standard_normal(n) + 1j * rng.standard_normal(n)
-    else:
-        v0 = rng.standard_normal(n)
-    v0 = v0 / np.linalg.norm(v0)
-    kwargs = {"v0": v0}
-    if "rng" in inspect.signature(solver).parameters:
-        kwargs["rng"] = np.random.default_rng(0)
-    return kwargs
 
 
 def eigensolve(K, M, k: int = 5):

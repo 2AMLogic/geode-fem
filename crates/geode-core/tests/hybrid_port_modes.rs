@@ -3,14 +3,17 @@
 //! closed-form LSE/LSM dispersion of a slab-loaded rectangular guide
 //! ([`geode_core::analytic::loaded_guide`]).
 //!
-//! Fixture: PEC guide `a = 2`, `b = 1`, slab `0 ≤ y ≤ d = b/2`,
-//! `ε_r ∈ {2.25, 4}`, structured [`rect_tri_mesh`] with `nx = 2·ny` and `ny`
-//! even so the interface lies on mesh edges. "Fine" is `h = b/16`.
+//! Fixture: the shared slab-loaded port face of `common/slab_port_fixture.rs`:
+//! PEC guide `a = 2`, `b = 1`, slab `0 ≤ y ≤ d = b/2`, `ε_r ∈ {2.25, 4}`,
+//! structured mesh with `nx = 2·ny` and `ny` even so the interface lies on
+//! mesh edges. "Fine" is `h = b/16`.
 //!
 //! Run: `cargo test -p geode-core --release --test hybrid_port_modes -- --nocapture`.
 //! The numbers recorded in each test's doc comment are the measured values
 //! (release, main 3ea66dc + this PR).
 
+#[path = "common/slab_port_fixture.rs"]
+mod slab_port_fixture;
 use faer::c64;
 use geode_core::analytic::loaded_guide::{LoadedGuideMode, SlabLoadedGuide};
 use geode_core::analytic::port_modes::{
@@ -19,12 +22,9 @@ use geode_core::analytic::port_modes::{
     solve_hybrid_port_modes, sparse_matvec, transverse_pairing_vector,
 };
 use geode_core::analytic::waveguide::{
-    TriMesh, rect_pec_interior_edges, rect_pec_interior_nodes, rect_tri_mesh, solve_waveguide_modes,
+    TriMesh, rect_pec_interior_edges, rect_pec_interior_nodes, solve_waveguide_modes,
 };
-
-const A: f64 = 2.0;
-const B: f64 = 1.0;
-const D: f64 = 0.5;
+use slab_port_fixture::{A, B, D, slab_port_face};
 
 struct Fixture {
     mesh: TriMesh,
@@ -36,23 +36,16 @@ struct Fixture {
 /// Slab-loaded guide on an `(2·ny) × ny` structured mesh; `eps_slab` below
 /// `y = d`, `eps_top` above (pass equal values for a uniform fill).
 fn fixture(ny: usize, eps_slab: f64, eps_top: f64) -> Fixture {
-    assert!(
-        ny.is_multiple_of(2),
-        "ny must be even so y = d is a grid line"
-    );
-    let mesh = rect_tri_mesh(2 * ny, ny, A, B);
-    let eps_r = mesh
-        .tris
+    let face = slab_port_face(ny);
+    let eps_r = face
+        .in_slab
         .iter()
-        .map(|t| {
-            let yc = t.iter().map(|&v| mesh.nodes[v as usize][1]).sum::<f64>() / 3.0;
-            if yc < D { eps_slab } else { eps_top }
-        })
+        .map(|&s| if s { eps_slab } else { eps_top })
         .collect();
-    let (_, edge_mask) = rect_pec_interior_edges(&mesh, A, B);
-    let node_mask = rect_pec_interior_nodes(&mesh, A, B);
+    let (_, edge_mask) = rect_pec_interior_edges(&face.mesh, A, B);
+    let node_mask = rect_pec_interior_nodes(&face.mesh, A, B);
     Fixture {
-        mesh,
+        mesh: face.mesh,
         eps_r,
         edge_mask,
         node_mask,

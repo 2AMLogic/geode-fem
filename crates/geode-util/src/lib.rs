@@ -30,6 +30,8 @@ pub mod fixture;
 pub mod interop;
 pub mod math;
 pub mod repo;
+pub mod rng;
+pub mod spiral_sweep;
 pub mod units;
 pub mod viz;
 
@@ -54,8 +56,9 @@ mod tests {
         // repo: an absolute workspace root resolved from the crate root path.
         assert!(crate::repo::repo_root().is_absolute());
 
-        // convert: empty input round-trips to an empty Vec.
-        assert!(crate::convert::complex_slice_to_vec(&[]).is_empty());
+        // convert: no rows flatten to an empty Vec.
+        let no_rows: &[Vec<num_complex::Complex64>] = &[];
+        assert!(crate::convert::flatten_complex_rows(no_rows).is_empty());
 
         // interop: empty interleaved payload decodes to no complex values.
         assert!(crate::interop::decode_real_imag_interleave(&[]).is_empty());
@@ -64,6 +67,14 @@ mod tests {
         // helper must remain reachable from the crate root.
         let _fixture_ty: Option<crate::fixture::Fixture> = None;
         assert_eq!(crate::fixture::sweep_freqs(1.0, 2.0, 3).len(), 3);
+
+        // spiral_sweep: the shared one-port spiral benchmark sweep
+        // (issue #1572). Exercise the pure file-name selector; the
+        // backend-generic driver is covered in spiral_sweep::tests.
+        assert_eq!(
+            crate::spiral_sweep::FixtureChoice::Smoke.results_file_name(),
+            "results_smoke.toml"
+        );
 
         // viz: bind the public entry point as a fn item to prove the path
         // resolves (its numerics are exercised in viz::tests).

@@ -74,8 +74,8 @@ use faer::linalg::solvers::Solve;
 use faer::sparse::{SparseColMat, Triplet};
 
 use crate::assembly::electrostatic::{
-    EPS_0, Electrode, ElectrostaticError, assemble_electrostatic, assemble_electrostatic_p2,
-    tet_p1_local,
+    CapacitanceMatrix, EPS_0, Electrode, ElectrostaticError, ElectrostaticP2System, P2SheetDofs,
+    assemble_electrostatic, assemble_electrostatic_p2, maxwell_p2_lu, tet_p1_local,
 };
 use crate::assembly::magnetostatic3d::{
     CurrentTerminal, Magnetostatic3dError, NU_0, assemble_current_rhs, assemble_magnetostatic3d,
@@ -440,7 +440,7 @@ pub struct CapacitanceGradient {
 ///
 /// `electrodes` must contain **exactly one** electrode (the driven
 /// terminal, at its `voltage` `V ≠ 0`); `ground` is the return conductor.
-/// Multi-conductor Maxwell-matrix sensitivities are out of scope here.
+/// For multiple conductors see [`capacitance_matrix_gradient_p2`].
 ///
 /// # Errors
 ///
@@ -566,22 +566,74 @@ pub fn capacitance_adjoint_gradient_p2(
     })
 }
 
-/// Full-length sparse matrix-vector product `K · u` (column-walk).
-fn sparse_matvec(k: &SparseColMat<usize, f64>, u: &[f64]) -> Vec<f64> {
-    let k_ref = k.as_ref();
-    let cp = k_ref.col_ptr();
-    let row_idx = k_ref.row_idx();
-    let vals = k_ref.val();
-    let mut out = vec![0.0_f64; k_ref.nrows()];
-    for (j, &uj) in u.iter().enumerate().take(k_ref.ncols()) {
-        if uj == 0.0 {
-            continue;
+/// Maxwell capacitance and its relative-permittivity derivatives in mesh units.
+#[derive(Debug)]
+pub struct CapacitanceMatrixGradient {
+    /// Unit-voltage energy matrix in electrode order.
+    pub matrix: CapacitanceMatrix,
+    /// Regional derivatives indexed by region, row and column.
+    pub grad: Vec<Vec<Vec<f64>>>,
+}
+
+/// Differentiate a source-free, scalar P2 system assembled on `mesh` with
+/// [`crate::assembly::electrostatic::assemble_electrostatic_p2_sheets`].
+/// Pass its matching conductor DOFs and one region label per tet.
+/// One factorization serves all unit drives. Since each potential is stationary
+/// on the free DOFs, only the explicit stiffness derivative contributes.
+///
+/// # Errors
+///
+/// Returns a shape error for missing terminals or invalid region labels, and
+/// propagates errors from the forward factorization.
+pub fn capacitance_matrix_gradient_p2(
+    mesh: &TetMesh,
+    sys: &ElectrostaticP2System,
+    dofs: &P2SheetDofs,
+    region_of_tet: &[usize],
+    n_regions: usize,
+) -> Result<CapacitanceMatrixGradient, ElectrostaticError> {
+    let n = dofs.conductors.len();
+    if n == 0
+        || region_of_tet.len() != mesh.n_tets()
+        || region_of_tet.iter().any(|&r| r >= n_regions)
+    {
+        return Err(ElectrostaticError::ShapeMismatch(
+            "expected at least one terminal and a valid region label for each tetrahedron".into(),
+        ));
+    }
+    let (matrix, fields) = maxwell_p2_lu(sys, dofs)?;
+    let mut grad = vec![vec![vec![0.0; n]; n]; n_regions];
+    let tet_edges = mesh.tet_edges();
+    let mut potentials = vec![[0.0; TET_P2_DOFS]; n];
+    for (t, tet) in mesh.tets.iter().enumerate() {
+        let (stiffness, _, _) = tet_p2_local(&tet.map(|v| mesh.nodes[v as usize]));
+        let indices: [usize; TET_P2_DOFS] = std::array::from_fn(|l| {
+            if l < 4 {
+                tet[l] as usize
+            } else {
+                mesh.n_nodes() + tet_edges[t][l - 4].0 as usize
+            }
+        });
+        for (u, field) in potentials.iter_mut().zip(&fields) {
+            // Constants lie in the local nullspace. Centering also gives
+            // exactly zero energy on a constant-potential element.
+            *u = indices.map(|g| field[g] - field[indices[0]]);
         }
-        for k in cp[j]..cp[j + 1] {
-            out[row_idx[k]] += vals[k] * uj;
+        let region = &mut grad[region_of_tet[t]];
+        for (i, u) in potentials.iter().enumerate() {
+            let ku = stiffness.map(|row| row.iter().zip(u).map(|(a, b)| a * b).sum::<f64>());
+            for (j, v) in potentials.iter().enumerate().skip(i) {
+                region[i][j] += EPS_0 * ku.iter().zip(v).map(|(a, b)| a * b).sum::<f64>();
+                region[j][i] = region[i][j];
+            }
         }
     }
-    out
+    Ok(CapacitanceMatrixGradient { matrix, grad })
+}
+
+/// Full-length sparse matrix-vector product `K · u` (column-walk).
+fn sparse_matvec(k: &SparseColMat<usize, f64>, u: &[f64]) -> Vec<f64> {
+    crate::sparse_ops::spmv(k.as_ref(), u)
 }
 
 /// Expand a per-region relative-permittivity table into the per-tet `ε_r`

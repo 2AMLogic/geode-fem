@@ -1,0 +1,61 @@
+# Design A forward re-solve at p=2 (#1581)
+record: benchmarks/tcda_design/results.toml
+mesh: 10080 tets, 2160 nodes; H(curl) p=2: 68334 DOFs
+grid: 50 points, z_ref=0.15
+build: 0.1 s
+journal: 0 of 50 points already solved (benchmarks/tcda_design/results_p2.points.toml)
+  point 1/50 (omega_over_pi = 0.90, theta_deg = 0, phi_deg = 0): -9.16 dB  [139 s]
+  point 2/50 (omega_over_pi = 0.90, theta_deg = 0, phi_deg = 90): -9.16 dB  [141 s]
+  point 3/50 (omega_over_pi = 0.90, theta_deg = 15, phi_deg = 0): -9.66 dB  [136 s]
+  point 4/50 (omega_over_pi = 0.90, theta_deg = 15, phi_deg = 90): -9.50 dB  [132 s]
+  point 5/50 (omega_over_pi = 0.90, theta_deg = 30, phi_deg = 0): -11.87 dB  [138 s]
+  point 6/50 (omega_over_pi = 0.90, theta_deg = 30, phi_deg = 90): -10.35 dB  [169 s]
+  point 7/50 (omega_over_pi = 0.90, theta_deg = 45, phi_deg = 0): -16.17 dB  [140 s]
+  point 8/50 (omega_over_pi = 0.90, theta_deg = 45, phi_deg = 90): -10.68 dB  [129 s]
+  point 9/50 (omega_over_pi = 0.90, theta_deg = 60, phi_deg = 0): -4.82 dB  [150 s]
+  point 10/50 (omega_over_pi = 0.90, theta_deg = 60, phi_deg = 90): -8.53 dB  [132 s]
+  point 11/50 (omega_over_pi = 0.95, theta_deg = 0, phi_deg = 0): -10.95 dB  [152 s]
+  point 12/50 (omega_over_pi = 0.95, theta_deg = 0, phi_deg = 90): -10.95 dB  [148 s]
+  point 13/50 (omega_over_pi = 0.95, theta_deg = 15, phi_deg = 0): -11.53 dB  [139 s]
+  point 14/50 (omega_over_pi = 0.95, theta_deg = 15, phi_deg = 90): -11.48 dB  [126 s]
+  point 15/50 (omega_over_pi = 0.95, theta_deg = 30, phi_deg = 0): -14.22 dB  [140 s]
+  point 16/50 (omega_over_pi = 0.95, theta_deg = 30, phi_deg = 90): -12.86 dB  [133 s]
+  point 17/50 (omega_over_pi = 0.95, theta_deg = 45, phi_deg = 0): -18.31 dB  [144 s]
+  point 18/50 (omega_over_pi = 0.95, theta_deg = 45, phi_deg = 90): -13.38 dB  [168 s]
+  point 19/50 (omega_over_pi = 0.95, theta_deg = 60, phi_deg = 0): -5.07 dB  [171 s]
+  point 20/50 (omega_over_pi = 0.95, theta_deg = 60, phi_deg = 90): -10.09 dB  [157 s]
+  point 21/50 (omega_over_pi = 1.00, theta_deg = 0, phi_deg = 0): -13.23 dB  [155 s]
+  point 22/50 (omega_over_pi = 1.00, theta_deg = 0, phi_deg = 90): -13.23 dB  [150 s]
+  point 23/50 (omega_over_pi = 1.00, theta_deg = 15, phi_deg = 0): -13.89 dB  [203 s]
+  point 24/50 (omega_over_pi = 1.00, theta_deg = 15, phi_deg = 90): -14.13 dB  [194 s]
+  point 25/50 (omega_over_pi = 1.00, theta_deg = 30, phi_deg = 0): -17.05 dB  [196 s]
+  point 26/50 (omega_over_pi = 1.00, theta_deg = 30, phi_deg = 90): -16.95 dB  [148 s]
+  point 27/50 (omega_over_pi = 1.00, theta_deg = 45, phi_deg = 0): -17.27 dB  [142 s]
+  point 28/50 (omega_over_pi = 1.00, theta_deg = 45, phi_deg = 90): -18.60 dB  [153 s]
+  point 29/50 (omega_over_pi = 1.00, theta_deg = 60, phi_deg = 0): -4.88 dB  [144 s]
+  point 30/50 (omega_over_pi = 1.00, theta_deg = 60, phi_deg = 90): -12.64 dB  [139 s]
+  point 31/50 (omega_over_pi = 1.05, theta_deg = 0, phi_deg = 0): -15.62 dB  [140 s]
+  point 32/50 (omega_over_pi = 1.05, theta_deg = 0, phi_deg = 90): -15.62 dB  [135 s]
+  point 33/50 (omega_over_pi = 1.05, theta_deg = 15, phi_deg = 0): -16.23 dB  [142 s]
+  point 34/50 (omega_over_pi = 1.05, theta_deg = 15, phi_deg = 90): -17.09 dB  [132 s]
+  point 35/50 (omega_over_pi = 1.05, theta_deg = 30, phi_deg = 0): -18.74 dB  [136 s]
+  point 36/50 (omega_over_pi = 1.05, theta_deg = 30, phi_deg = 90): -23.63 dB  [134 s]
+  point 37/50 (omega_over_pi = 1.05, theta_deg = 45, phi_deg = 0): -14.60 dB  [149 s]
+  point 38/50 (omega_over_pi = 1.05, theta_deg = 45, phi_deg = 90): -26.14 dB  [131 s]
+  point 39/50 (omega_over_pi = 1.05, theta_deg = 60, phi_deg = 0): -4.43 dB  [125 s]
+  point 40/50 (omega_over_pi = 1.05, theta_deg = 60, phi_deg = 90): -14.24 dB  [128 s]
+  point 41/50 (omega_over_pi = 1.10, theta_deg = 0, phi_deg = 0): -16.34 dB  [157 s]
+  point 42/50 (omega_over_pi = 1.10, theta_deg = 0, phi_deg = 90): -16.34 dB  [145 s]
+  point 43/50 (omega_over_pi = 1.10, theta_deg = 15, phi_deg = 0): -16.54 dB  [141 s]
+  point 44/50 (omega_over_pi = 1.10, theta_deg = 15, phi_deg = 90): -17.52 dB  [142 s]
+  point 45/50 (omega_over_pi = 1.10, theta_deg = 30, phi_deg = 0): -16.76 dB  [130 s]
+  point 46/50 (omega_over_pi = 1.10, theta_deg = 30, phi_deg = 90): -19.43 dB  [154 s]
+  point 47/50 (omega_over_pi = 1.10, theta_deg = 45, phi_deg = 0): -12.04 dB  [141 s]
+  point 48/50 (omega_over_pi = 1.10, theta_deg = 45, phi_deg = 90): -14.79 dB  [129 s]
+  point 49/50 (omega_over_pi = 1.10, theta_deg = 60, phi_deg = 0): -3.86 dB  [135 s]
+  point 50/50 (omega_over_pi = 1.10, theta_deg = 60, phi_deg = 90): -8.29 dB  [145 s]
+forward (50 points, 0 from the journal): 7279.1 s, 50 factorizations -> worst -3.86 dB at omega_over_pi = 1.10, theta_deg = 60, phi_deg = 0
+p=1 record: worst -6.27 dB; shift +2.41 dB, worst point moved
+largest per-point change: 19.92 dB at omega_over_pi = 1.10, theta_deg = 45, phi_deg = 0
+gate (-4.50 dB): miss, +0.64 dB
+wrote benchmarks/tcda_design/results_p2.toml

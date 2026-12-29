@@ -19,7 +19,14 @@
 //! 5. **Cross-check against an absorber-terminated cell** at normal
 //!    incidence: matched z-UPML backed by PEC, scattered-field source, an
 //!    independent truncation.
-//! 6. **Rejection** of propagating higher orders (P3b) and of bad specs.
+//! 6. **Propagating higher orders** are solved (P3b, #1262: see the golden 8
+//!    section), the Rayleigh anomaly and bad specs are typed errors.
+//! 8. **Higher orders and diffraction** (issue #1262, Epic #837 Phase 3b):
+//!    the Hermitian-pairing pin (empty cell with a propagating non-specular
+//!    order, before any grating), a lamellar dielectric grating against the
+//!    in-tree 1-D RCWA oracle (`common/rcwa1d.rs`), an inductive strip
+//!    grating against Marcuvitz, the warning thresholds, and the fixed-label
+//!    S accessor.
 //! 7. **Accuracy indicator** (issue #885): the estimated p=1 specular floor
 //!    `C (k h)² k/k_z` against the measured reflection of an empty cell, and
 //!    the resolution warning it raises.
@@ -29,82 +36,49 @@ mod fixtures;
 
 use std::f64::consts::PI;
 
-use burn::tensor::backend::BackendTypes;
 use faer::c64;
 
+use geode_core::assembly::nedelec::tet_centroid as centroid;
 use geode_core::driven::floquet::{
-    FloquetCell, FloquetCellSpec, FloquetError, FloquetIncidence, FloquetPolarization,
-    FloquetPortSpec, FloquetSettings, FloquetSolution, SPECULAR_FLOOR_COEFF, SPECULAR_FLOOR_WARN,
+    FloquetCell, FloquetCellSpec, FloquetError, FloquetIncidence, FloquetOrder,
+    FloquetPolarization, FloquetPortSpec, FloquetSettings, FloquetSolution, SPECULAR_FLOOR_COEFF,
+    SPECULAR_FLOOR_WARN,
 };
+use geode_core::elements::ElementOrder;
 use geode_core::mesh::TetMesh;
 use geode_core::mesh::periodic::{
     PeriodicMap, PeriodicMatchOptions, boundary_triangles_on_plane, box_periodic_pairs,
 };
-use geode_core::testing::TestBackend;
+use geode_core::testing::{TestBackend, test_device as device};
 
-use fixtures::{box_tet_mesh, renumber};
+#[path = "common/rcwa1d.rs"]
+mod rcwa1d;
+
+#[path = "common/edge_interp.rs"]
+mod edge_interp;
+
+use edge_interp::edge_interpolant;
+use fixtures::{MatchedCell, assemble_vacuum_ports, box_tet_mesh, matched_cell, renumber};
+use rcwa1d::{Rcwa1d, RcwaPol};
 
 type B = TestBackend;
 use FloquetPolarization::{Te, Tm};
 
-fn device() -> <B as BackendTypes>::Device {
-    <B as BackendTypes>::Device::default()
-}
-
 const J: c64 = c64 { re: 0.0, im: 1.0 };
 const ONE: c64 = c64 { re: 1.0, im: 0.0 };
 
-/// A matched, renumbered unit cell with its port triangles.
-struct Cell {
-    mesh: TetMesh,
-    map: PeriodicMap,
-    bottom: Vec<[u32; 3]>,
-    top: Vec<[u32; 3]>,
+fn floquet(c: &MatchedCell, eps: &[c64], settings: FloquetSettings) -> FloquetCell {
+    floquet_at(c, eps, settings, ElementOrder::P1)
 }
 
-fn cell(n: [usize; 3], size: [f64; 3], seed: u64) -> Cell {
-    let mut mesh = renumber(&box_tet_mesh(n, size), seed);
-    let pairs = box_periodic_pairs(&mesh, &[0, 1]);
-    let map = PeriodicMap::build(&mut mesh, &pairs, &PeriodicMatchOptions::default()).unwrap();
-    let tol = 1e-9 * size[2];
-    let bottom = boundary_triangles_on_plane(&mesh, 2, 0.0, tol);
-    let top = boundary_triangles_on_plane(&mesh, 2, size[2], tol);
-    Cell {
-        mesh,
-        map,
-        bottom,
-        top,
-    }
-}
-
-fn centroid(mesh: &TetMesh, t: usize) -> [f64; 3] {
-    let mut c = [0.0; 3];
-    for &v in &mesh.tets[t] {
-        for (cd, x) in c.iter_mut().zip(mesh.nodes[v as usize]) {
-            *cd += 0.25 * x;
-        }
-    }
-    c
-}
-
-fn floquet(c: &Cell, eps: &[c64], settings: FloquetSettings) -> FloquetCell {
-    let spec = FloquetCellSpec {
-        eps_r: eps,
-        sigma: None,
-        pec_interior_mask: None,
-        ports: [
-            FloquetPortSpec {
-                triangles: &c.bottom,
-                eps_r: 1.0,
-            },
-            FloquetPortSpec {
-                triangles: &c.top,
-                eps_r: 1.0,
-            },
-        ],
-        settings,
-    };
-    FloquetCell::assemble::<B>(&c.mesh, &c.map, &spec, &device()).unwrap()
+/// [`floquet`] at an explicit element order (issue #1628).
+fn floquet_at(
+    c: &MatchedCell,
+    eps: &[c64],
+    settings: FloquetSettings,
+    order: ElementOrder,
+) -> FloquetCell {
+    assemble_vacuum_ports::<B>(c, &c.mesh, eps, settings, order, &device())
 }
 
 /// Analytic transfer-matrix `(r, t)` of a layer stack between two vacuum
@@ -202,7 +176,7 @@ fn empty_cell_errors(
     angles: &[(f64, f64)],
     verbose: bool,
 ) -> (f64, f64, f64) {
-    let c = cell([nxy, nxy, nz], [A_CELL, A_CELL, L_CELL], 7);
+    let c = matched_cell([nxy, nxy, nz], [A_CELL, A_CELL, L_CELL], 7);
     let eps = vec![ONE; c.mesh.n_tets()];
     let fc = floquet(&c, &eps, FloquetSettings::default());
     let (mut worst_s11, mut worst_s21, mut worst_energy) = (0.0_f64, 0.0_f64, 0.0_f64);
@@ -290,7 +264,7 @@ fn resolution_warning(warnings: &[String]) -> Option<&String> {
 /// exactly zero), the estimated floor, and whether the solve warned.
 fn wide_cell_floor(per_tenth: usize, angles: &[(f64, f64)]) -> Vec<(f64, f64, bool)> {
     let (nxy, nz) = (6 * per_tenth, 10 * per_tenth);
-    let c = cell([nxy, nxy, nz], [A_WIDE, A_WIDE, L_CELL], 7);
+    let c = matched_cell([nxy, nxy, nz], [A_WIDE, A_WIDE, L_CELL], 7);
     let eps = vec![ONE; c.mesh.n_tets()];
     let fc = floquet(&c, &eps, FloquetSettings::default());
     // The port-face edge the code measures is the diagonal of the split.
@@ -404,7 +378,7 @@ fn specular_floor_estimate_tracks_the_empty_cell_and_warns_only_when_coarse() {
     assert!((mc / mf).log2() > 1.7, "the measured floor is O(h²)");
 
     // λ/100 grid: no solve needed, the channel set carries the warnings.
-    let c = cell([12, 12, 4], [0.3, 0.3, 0.1], 7);
+    let c = matched_cell([12, 12, 4], [0.3, 0.3, 0.1], 7);
     let eps = vec![ONE; c.mesh.n_tets()];
     let fc = floquet(&c, &eps, FloquetSettings::default());
     for &(theta, phi) in &all {
@@ -434,7 +408,7 @@ fn specular_floor_estimate_tracks_the_empty_cell_and_warns_only_when_coarse() {
 /// and skips a port whose specular order does not propagate.
 #[test]
 fn specular_floor_estimate_uses_the_port_medium_and_skips_a_cut_off_port() {
-    let c = cell([2, 2, 4], [0.1, 0.1, 0.2], 5);
+    let c = matched_cell([2, 2, 4], [0.1, 0.1, 0.2], 5);
     let glass = 2.25;
     let eps: Vec<c64> = (0..c.mesh.n_tets())
         .map(|t| {
@@ -463,6 +437,8 @@ fn specular_floor_estimate_uses_the_port_medium_and_skips_a_cut_off_port() {
             },
         ],
         settings: FloquetSettings::default(),
+
+        element_order: ElementOrder::P1,
     };
     let fc = FloquetCell::assemble::<B>(&c.mesh, &c.map, &spec, &device()).unwrap();
     let h = 0.05 * 2.0_f64.sqrt();
@@ -493,7 +469,7 @@ const SLAB_NZ: usize = 80;
 const Z1: f64 = 0.35;
 const Z2: f64 = 0.65;
 
-fn slab_eps(c: &Cell) -> Vec<c64> {
+fn slab_eps(c: &MatchedCell) -> Vec<c64> {
     (0..c.mesh.n_tets())
         .map(|t| {
             let z = centroid(&c.mesh, t)[2];
@@ -512,7 +488,7 @@ fn slab_layers() -> [(f64, f64); 3] {
     ignore = "direct solves are slow in debug; runs in release CI"
 )]
 fn dielectric_slab_matches_fresnel_te_tm_including_brewster() {
-    let c = cell([SLAB_NXY, SLAB_NXY, SLAB_NZ], [A_CELL, A_CELL, L_CELL], 11);
+    let c = matched_cell([SLAB_NXY, SLAB_NXY, SLAB_NZ], [A_CELL, A_CELL, L_CELL], 11);
     let eps = slab_eps(&c);
     let fc = floquet(&c, &eps, FloquetSettings::default());
     let brewster = EPS_SLAB.sqrt().atan().to_degrees();
@@ -578,7 +554,7 @@ fn dielectric_slab_matches_fresnel_te_tm_including_brewster() {
 )]
 fn vacuum_glass_interface_normalizes_by_admittance_and_handles_total_internal_reflection() {
     const EPS_G: f64 = 2.25;
-    let c = cell([3, 3, 80], [A_CELL, A_CELL, L_CELL], 41);
+    let c = matched_cell([3, 3, 80], [A_CELL, A_CELL, L_CELL], 41);
     let eps: Vec<c64> = (0..c.mesh.n_tets())
         .map(|t| {
             c64::new(
@@ -606,6 +582,7 @@ fn vacuum_glass_interface_normalizes_by_admittance_and_handles_total_internal_re
             },
         ],
         settings: FloquetSettings::default(),
+        element_order: ElementOrder::P1,
     };
     let fc = FloquetCell::assemble::<B>(&c.mesh, &c.map, &spec, &device()).unwrap();
     let up = [(1.0, 0.5), (EPS_G, 0.5)];
@@ -686,7 +663,7 @@ fn vacuum_glass_interface_normalizes_by_admittance_and_handles_total_internal_re
 /// A high-contrast brick that breaks every mirror symmetry of the cell (and
 /// the plane of incidence at φ = 30°), so S is non-symmetric in the ports
 /// and cross-polarizing.
-fn brick_eps(c: &Cell) -> Vec<c64> {
+fn brick_eps(c: &MatchedCell) -> Vec<c64> {
     (0..c.mesh.n_tets())
         .map(|t| {
             let p = centroid(&c.mesh, t);
@@ -706,8 +683,8 @@ fn brick_eps(c: &Cell) -> Vec<c64> {
         .collect()
 }
 
-fn brick_cell() -> Cell {
-    cell([6, 6, 40], [A_BRICK, A_BRICK, L_CELL], 23)
+fn brick_cell() -> MatchedCell {
+    matched_cell([6, 6, 40], [A_BRICK, A_BRICK, L_CELL], 23)
 }
 
 #[test]
@@ -964,7 +941,7 @@ fn floquet_ports_agree_with_an_upml_terminated_cell_at_normal_incidence() {
 
     let (nxy, h) = (2usize, 0.0125);
     // Floquet cell [0, L].
-    let c = cell(
+    let c = matched_cell(
         [nxy, nxy, (L_CELL / h).round() as usize],
         [A_CELL, A_CELL, L_CELL],
         31,
@@ -1087,30 +1064,40 @@ fn floquet_ports_agree_with_an_upml_terminated_cell_at_normal_incidence() {
 fn propagating_higher_orders_and_bad_specs_are_typed_errors() {
     // Period 1.5 > λ/(1 + sin θ) at θ = 75° (λ = 2π/2.5 ≈ 2.51): the (−1, 0)
     // order propagates. At normal incidence it does not.
-    let c = cell([4, 4, 4], [1.5, 1.5, 0.5], 3);
+    let c = matched_cell([4, 4, 4], [1.5, 1.5, 0.5], 3);
     let eps = vec![ONE; c.mesh.n_tets()];
     let fc = floquet(&c, &eps, FloquetSettings::default());
     assert!(
         fc.solve_incidence(K0, &FloquetIncidence::degrees(0.0, 0.0, 0))
             .is_ok()
     );
-    match fc.solve_incidence(K0, &FloquetIncidence::degrees(75.0, 0.0, 0)) {
-        Err(e @ FloquetError::HigherOrderPropagates { m: -1, n: 0, .. }) => {
-            let msg = e.to_string();
-            eprintln!("{msg}");
-            assert!(msg.contains("Phase 3b"), "{msg}");
+    // Phase 3b: the (−1, 0) order is a reported channel, not an error, and
+    // the cell stays lossless over all propagating channels.
+    let sol = fc
+        .solve_incidence(K0, &FloquetIncidence::degrees(75.0, 0.0, 0))
+        .expect("a propagating diffraction order is solved");
+    let labels = sol.propagating_labels();
+    for pol in [Te, Tm] {
+        for port in [0, 1] {
+            assert!(
+                labels.contains(&(port, FloquetOrder { m: -1, n: 0 }, pol)),
+                "(−1, 0) {pol:?} at port {port} is a reported channel: {labels:?}"
+            );
         }
-        other => panic!("want HigherOrderPropagates (−1, 0), got {:?}", other.err()),
+    }
+    for j in 0..sol.propagating.len() {
+        assert!((sol.column_power(j) - 1.0).abs() < 1e-9, "column {j}");
     }
     // At the Rayleigh anomaly: |k_t − b₁| = k₀ with the specular order
-    // well inside the light cone.
+    // well inside the light cone. The numerical-floor case is the one hard
+    // failure, with the step-off hint.
     let b1 = 2.0 * PI / 1.5;
     let (kt, k_ray) = (0.5, b1 - 0.5);
     match fc.solve_k_t(k_ray, [kt, 0.0, 0.0]) {
-        Err(FloquetError::HigherOrderPropagates {
-            m: -1, n: 0, state, ..
-        }) => {
-            assert!(state.contains("cutoff"), "{state}");
+        Err(e @ FloquetError::RayleighAnomaly { m: -1, n: 0, .. }) => {
+            let msg = e.to_string();
+            eprintln!("{msg}");
+            assert!(msg.contains("Step the frequency"), "{msg}");
         }
         other => panic!("want the (−1, 0) Rayleigh anomaly, got {:?}", other.err()),
     }
@@ -1151,6 +1138,7 @@ fn propagating_higher_orders_and_bad_specs_are_typed_errors() {
                 },
             ],
             settings: FloquetSettings::default(),
+            element_order: ElementOrder::P1,
         };
         FloquetCell::assemble::<B>(&c.mesh, &c.map, &spec, &device()).err()
     };
@@ -1210,14 +1198,6 @@ fn propagating_higher_orders_and_bad_specs_are_typed_errors() {
 
 // --- Bloch-phase periodic driven solve (lifted #866 refusal) -----------------
 
-/// Gauss–Legendre 4-point on [0, 1].
-const GAUSS_4: [(f64, f64); 4] = [
-    (0.5 - 0.430568155797026, 0.173927422568727),
-    (0.5 - 0.169990521792428, 0.326072577431273),
-    (0.5 + 0.169990521792428, 0.326072577431273),
-    (0.5 + 0.430568155797026, 0.173927422568727),
-];
-
 /// Bloch manufactured solution `E = ẑ e^{−j k·ρ}` on `[0,1]² × [0, ½]`
 /// with PEC lids: relative M-norm error of the Bloch-phased direct solve,
 /// and the same with a zero-phase constraint (tripwire).
@@ -1265,19 +1245,8 @@ fn bloch_manufactured(n: usize, k: [f64; 3]) -> (f64, f64, f64) {
         )
         .unwrap()
     };
-    let x_a: Vec<c64> = mesh
-        .edges()
-        .iter()
-        .map(|e| {
-            let (p, q) = (mesh.nodes[e[0] as usize], mesh.nodes[e[1] as usize]);
-            let dz = q[2] - p[2];
-            GAUSS_4
-                .iter()
-                .map(|&(t, w)| field(p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])) * w)
-                .fold(c64::new(0.0, 0.0), |a, b| a + b)
-                * dz
-        })
-        .collect();
+    let zero = c64::new(0.0, 0.0);
+    let x_a = edge_interpolant(&mesh, |x| [zero, zero, field(x[0], x[1])]);
     let ones = vec![1.0; mesh.n_tets()];
     let all = vec![true; mesh.edges().len()];
     let (_, m) = assemble_lossless_pencil_with_materials::<B>(
@@ -1353,4 +1322,1033 @@ fn bloch_phase_periodic_driven_solve_converges_and_its_adjoint_is_the_transpose(
         }
         prev = e_k;
     }
+}
+
+// --- Golden 8: higher orders and diffraction (#1262, Epic #837 Phase 3b) -----
+
+/// `S` between two labelled propagating channels `(port, m, pol)` (order
+/// `(m, 0)`, the 1-D gratings of this section).
+fn s_lab(
+    sol: &FloquetSolution,
+    out: (usize, i32, FloquetPolarization),
+    inn: (usize, i32, FloquetPolarization),
+) -> c64 {
+    let labels = sol.propagating_labels();
+    let find = |l: (usize, i32, FloquetPolarization)| {
+        labels
+            .iter()
+            .position(|x| *x == (l.0, FloquetOrder { m: l.1, n: 0 }, l.2))
+            .unwrap_or_else(|| panic!("channel {l:?} does not propagate: {labels:?}"))
+    };
+    sol.s[find(out)][find(inn)]
+}
+
+/// The RCWA oracle against itself: energy conservation, the
+/// zero-modulation limit and the `fill = 1` slab against the exact Airy
+/// transfer matrix. (The published Moharam–Gaylord tables were not
+/// reproduced: no copy of them is in the tree, so these three are the
+/// oracle's cross-checks.)
+#[test]
+fn rcwa_oracle_is_self_consistent() {
+    let (k0, d) = (2.0 * PI, 1.5);
+    for (pol, rp) in [(Te, RcwaPol::Te), (Tm, RcwaPol::Tm)] {
+        for theta in [0.0_f64, 25.0] {
+            let th = theta.to_radians();
+            let g = Rcwa1d {
+                period: d,
+                eps_ridge: 2.25,
+                fill: 0.5,
+                x0: 0.375,
+                thickness: 0.4,
+                n_orders: 20,
+            };
+            let res = g.solve(k0, th, rp);
+            assert!(
+                (res.total() - 1.0).abs() < 1e-9,
+                "{pol:?} θ={theta}: Σ(R+T) = {}",
+                res.total()
+            );
+            // No modulation: everything transmits in order 0.
+            let flat = Rcwa1d {
+                eps_ridge: 1.0,
+                ..g
+            }
+            .solve(k0, th, rp);
+            assert!((flat.trans(0) - 1.0).abs() < 1e-9, "{pol:?} flat");
+            // fill = 1: a uniform slab, exact Airy.
+            let slab = Rcwa1d {
+                eps_ridge: 4.0,
+                fill: 1.0,
+                ..g
+            }
+            .solve(k0, th, rp);
+            let (r, t) = tmm(k0, k0 * th.sin(), &[(4.0, 0.4)], pol);
+            assert!((slab.refl(0) - r.norm_sqr()).abs() < 1e-9, "{pol:?} slab R");
+            assert!(
+                (slab.trans(0) - t.norm_sqr()).abs() < 1e-9,
+                "{pol:?} slab T"
+            );
+        }
+    }
+}
+
+/// An empty cell of a lamellar-grating geometry (period `d > λ(1 +
+/// sin θ)⁻¹`): **the Hermitian-port-pairing pin**. With propagating
+/// non-specular orders present, `S₂₁ = e^{−jk_zL}` on the specular order
+/// and every other element is zero. A sign or factor bug in the pairing of
+/// the extra channels shows up here, on the simplest geometry, before any
+/// grating.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "direct solves are slow in debug; runs in release CI"
+)]
+fn empty_cell_with_propagating_diffraction_orders_is_transparent() {
+    let c = matched_cell([15, 2, 20], [1.5, 0.1, 1.0], 11);
+    let eps = vec![ONE; c.mesh.n_tets()];
+    let fc = floquet(&c, &eps, FloquetSettings::default());
+    for (theta, phi) in [(75.0, 0.0), (75.0, 20.0), (0.0, 0.0)] {
+        let sol = fc
+            .solve_incidence(K0, &FloquetIncidence::degrees(theta, phi, 0))
+            .unwrap();
+        let labels = sol.propagating_labels();
+        let n_prop = labels.len();
+        let want = c64::new(0.0, -K0 * f64::to_radians(theta).cos() * L_CELL).exp();
+        let mut worst_other = 0.0_f64;
+        let mut worst_spec = 0.0_f64;
+        for (i, li) in labels.iter().enumerate() {
+            for (j, lj) in labels.iter().enumerate() {
+                if lj.1 != FloquetOrder::SPECULAR || lj.0 != 0 || lj.2 != Te {
+                    continue; // one incident column: port 0, specular, TE
+                }
+                let s = sol.s[i][j];
+                if li.1 == FloquetOrder::SPECULAR && li.2 == Te && li.0 == 1 {
+                    worst_spec = worst_spec.max((s - want).norm());
+                } else {
+                    worst_other = worst_other.max(s.norm());
+                }
+            }
+        }
+        eprintln!(
+            "empty cell θ={theta}° φ={phi}°: {n_prop} propagating channels, |S21 − e^(−jk_zL)| \
+             {worst_spec:.2e}, worst other element {worst_other:.2e}"
+        );
+        if theta > 60.0 && phi == 0.0 {
+            assert!(
+                labels.iter().any(|l| l.1 == FloquetOrder { m: -1, n: 0 }),
+                "the (−1, 0) order propagates: {labels:?}"
+            );
+        }
+        for j in 0..n_prop {
+            assert!(
+                (sol.column_power(j) - 1.0).abs() < 1e-9,
+                "energy, column {j}"
+            );
+        }
+        assert!(
+            worst_other < EMPTY_OTHER_BAND,
+            "other elements {worst_other}"
+        );
+        assert!(worst_spec < EMPTY_S21_BAND, "S21 {worst_spec}");
+    }
+}
+
+/// Measured in this test's log (λ/25 lateral mesh, `k h` = 0.35): worst
+/// leakage into any other element 3.7e-3, worst `|S₂₁ − e^{−jk_zL}|` 7.5e-3
+/// (75°, φ = 20°), against the p=1 floor `C (k h)² k/k_z` (up to ≈ 0.02 at
+/// 75°). The bands are 2–3× the measurements.
+const EMPTY_OTHER_BAND: f64 = 1e-2;
+const EMPTY_S21_BAND: f64 = 2e-2;
+
+// Lamellar dielectric grating: λ = 1, period 1.5 (orders 0, ±1 propagate at
+// normal incidence, ±2 do not), a ridge of ε = 2.25 over half the period,
+// 0.4 thick, centred in a cell of height 2 (0.8 of vacuum to each port).
+const LAM_K0: f64 = 2.0 * PI;
+const G_PERIOD: f64 = 1.5;
+const G_FILL: f64 = 0.5;
+const G_X0: f64 = 0.375;
+const G_EPS: f64 = 2.25;
+const G_Z1: f64 = 0.8;
+const G_Z2: f64 = 1.2;
+const G_L: f64 = 2.0;
+
+fn grating_eps(c: &MatchedCell) -> Vec<c64> {
+    (0..c.mesh.n_tets())
+        .map(|t| {
+            let p = centroid(&c.mesh, t);
+            let ridge =
+                p[0] > G_X0 && p[0] < G_X0 + G_FILL * G_PERIOD && p[2] > G_Z1 && p[2] < G_Z2;
+            c64::new(if ridge { G_EPS } else { 1.0 }, 0.0)
+        })
+        .collect()
+}
+
+/// `max |η_FEM − η_RCWA|` over orders −1, 0, +1, reflection and
+/// transmission, TE and TM, at one mesh level; also checks energy.
+fn grating_vs_rcwa(nx: usize, nz: usize, verbose: bool) -> f64 {
+    let c = matched_cell([nx, 2, nz], [G_PERIOD, 0.1, G_L], 5);
+    let eps = grating_eps(&c);
+    let fc = floquet(
+        &c,
+        &eps,
+        FloquetSettings {
+            n_evanescent: 2,
+            ..FloquetSettings::default()
+        },
+    );
+    let sol = fc
+        .solve_incidence(LAM_K0, &FloquetIncidence::degrees(0.0, 0.0, 0))
+        .unwrap();
+    assert_eq!(sol.propagating.len(), 12, "3 orders × 2 pol × 2 ports");
+    let oracle = Rcwa1d {
+        period: G_PERIOD,
+        eps_ridge: G_EPS,
+        fill: G_FILL,
+        x0: G_X0,
+        thickness: G_Z2 - G_Z1,
+        n_orders: 20,
+    };
+    let mut worst = 0.0_f64;
+    if verbose {
+        eprintln!("grating nx = {nx}, nz = {nz}: efficiencies FEM / RCWA");
+    }
+    for (pol, rp) in [(Te, RcwaPol::Te), (Tm, RcwaPol::Tm)] {
+        let res = oracle.solve(LAM_K0, 0.0, rp);
+        let mut sum = 0.0;
+        for m in -1..=1 {
+            for (port, name, eta_rcwa) in [(0, "R", res.refl(m)), (1, "T", res.trans(m))] {
+                let eta = s_lab(&sol, (port, m, pol), (0, 0, pol)).norm_sqr();
+                sum += eta;
+                worst = worst.max((eta - eta_rcwa).abs());
+                if verbose {
+                    eprintln!("  {pol:?} {name}[{m:+}]  {eta:.5}  {eta_rcwa:.5}");
+                }
+            }
+        }
+        // Co-polarized orders carry all but the p=1 cross-polarization leak
+        // (2.6e-4 measured at the coarse level) ...
+        assert!((sum - 1.0).abs() < 2e-3, "{pol:?}: Σ over orders {sum}");
+        // ... and the whole column, cross-polarization included, is exact.
+        let j = sol.specular_index(0, pol).unwrap();
+        assert!((sol.column_power(j) - 1.0).abs() < 1e-9);
+    }
+    worst
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "direct solves are slow in debug; runs in release CI"
+)]
+fn lamellar_dielectric_grating_efficiencies_match_the_rcwa_oracle() {
+    let coarse = grating_vs_rcwa(32, 40, true);
+    let fine = grating_vs_rcwa(48, 60, true);
+    eprintln!("max |Δη|: coarse {coarse:.3e}, fine {fine:.3e}");
+    assert!(coarse < GRATING_BAND, "coarse mesh |Δη| {coarse}");
+    assert!(fine < GRATING_BAND, "fine mesh |Δη| {fine}");
+}
+
+/// Band for the grating efficiencies. Measured (see the log): worst
+/// |Δη| 2.7e-3 at λ/16 laterally and 4.1e-3 at λ/24; it does not fall
+/// with `h` here because the error sits at the p=1 floor and moves with
+/// how the two meshes sample the ridge edge. The floor at this mesh is
+/// `C (k h)² k/k_z` with `k h` = 0.44 (the longest port-face edge at the
+/// coarse level), i.e. 0.05·0.19 = 1.0e-2 for an amplitude, so 1e-2 is the
+/// band: 2.4× the measurement and exactly the formula's value.
+const GRATING_BAND: f64 = 1e-2;
+
+// --- Inductive strip grating vs Marcuvitz ------------------------------------
+
+/// Triangles of the mesh in the plane `z = zs` whose centroid has
+/// `x ∈ [xa, xb]`: the PEC strip surface.
+fn strip_triangles(mesh: &TetMesh, zs: f64, xa: f64, xb: f64) -> Vec<[u32; 3]> {
+    let mut out = Vec::new();
+    for tet in &mesh.tets {
+        for skip in 0..4 {
+            let f: Vec<u32> = (0..4).filter(|&i| i != skip).map(|i| tet[i]).collect();
+            let p: Vec<[f64; 3]> = f.iter().map(|&v| mesh.nodes[v as usize]).collect();
+            let cx = (p[0][0] + p[1][0] + p[2][0]) / 3.0;
+            if p.iter().all(|q| (q[2] - zs).abs() < 1e-9) && cx > xa && cx < xb {
+                out.push([f[0], f[1], f[2]]);
+            }
+        }
+    }
+    out
+}
+
+/// Normalized shunt reactance `X/Z₀` of a PEC strip grating (strips of
+/// width `w` along `y`, period `a`, `E ∥ y`, normal incidence), from the
+/// FEM transmission: `|S₂₁|² = 4x²/(1 + 4x²)` for a shunt `jx`.
+fn strip_reactance(n: [usize; 3], a: f64, w: f64, k0: f64) -> (f64, f64) {
+    let c = matched_cell(n, [a, 0.1, 1.0], 9);
+    let tris = strip_triangles(&c.mesh, 0.5, 0.5 * (a - w), 0.5 * (a + w));
+    assert!(!tris.is_empty());
+    let space = geode_core::assembly::hcurl_space::HcurlSpace::build(
+        &c.mesh,
+        geode_core::elements::ElementOrder::P1,
+    );
+    let mask = space.pec_interior_mask(&c.mesh, &[&tris]).unwrap();
+    let eps = vec![ONE; c.mesh.n_tets()];
+    let spec = FloquetCellSpec {
+        eps_r: &eps,
+        sigma: None,
+        pec_interior_mask: Some(&mask),
+        ports: [
+            FloquetPortSpec {
+                triangles: &c.bottom,
+                eps_r: 1.0,
+            },
+            FloquetPortSpec {
+                triangles: &c.top,
+                eps_r: 1.0,
+            },
+        ],
+        settings: FloquetSettings::default(),
+        element_order: ElementOrder::P1,
+    };
+    let fc = FloquetCell::assemble::<B>(&c.mesh, &c.map, &spec, &device()).unwrap();
+    let sol = fc
+        .solve_incidence(k0, &FloquetIncidence::degrees(0.0, 0.0, 0))
+        .unwrap();
+    assert_eq!(sol.propagating.len(), 4, "only the specular order (a < λ)");
+    let j = sol.specular_index(0, Te).unwrap();
+    assert!((sol.column_power(j) - 1.0).abs() < 1e-9, "energy");
+    let t = s_spec(&sol, 1, Te, Te).norm();
+    let g = s_spec(&sol, 0, Te, Te).norm();
+    // Two independent reads of the same reactance.
+    let x_t = t / (2.0 * (1.0 - t * t).sqrt());
+    let x_g = (1.0 / (g * g) - 1.0).sqrt() / 2.0;
+    (x_t, x_g)
+}
+
+/// Marcuvitz, Waveguide Handbook §5.21: `X/Z₀ = (a/λ) ln csc(π w/2a)` for
+/// strips of width `w`, period `a`, `E` parallel to the strips. It is a
+/// quasi-static formula (`a ≪ λ`, here `a/λ = 0.2`), so it is expected to
+/// hold within a few percent for `w/a ≲ 0.5` and to degrade as the strips
+/// get wide (`w/a → 1`).
+fn marcuvitz(a: f64, w: f64, k0: f64) -> f64 {
+    let lam = 2.0 * PI / k0;
+    (a / lam) * (1.0 / (PI * w / (2.0 * a)).sin()).ln()
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "direct solves are slow in debug; runs in release CI"
+)]
+fn inductive_strip_grating_matches_marcuvitz() {
+    // a/λ = 0.2 (k₀ = 2.5): quasi-static, only the specular order
+    // propagates. Two levels of the same family: the coarse level is
+    // anisotropic (h_y = 0.05, h_z = 0.042 against h_x = 0.021); the fine
+    // level halves the y and z steps.
+    let a = 0.5;
+    for w in [0.125, 0.25] {
+        let x_m = marcuvitz(a, w, K0);
+        let mut diff = [0.0_f64; 2];
+        for (lvl, n) in [[24, 2, 24], [24, 4, 48]].into_iter().enumerate() {
+            let (x_t, x_g) = strip_reactance(n, a, w, K0);
+            diff[lvl] = x_t / x_m - 1.0;
+            eprintln!(
+                "w/a = {:.2}, mesh {n:?}: X/Z0 FEM {x_t:.4} (S21) {x_g:.4} (S11), Marcuvitz \
+                 {x_m:.4}, rel. diff {:+.1}%",
+                w / a,
+                100.0 * diff[lvl]
+            );
+            assert!(
+                (x_t / x_g - 1.0).abs() < 1e-2,
+                "S21 and S11 must give the same reactance: {x_t} vs {x_g}"
+            );
+        }
+        assert!(
+            diff[1].abs() < STRIP_BAND,
+            "w/a = {}: {:+.3} against Marcuvitz",
+            w / a,
+            diff[1]
+        );
+        assert!(
+            diff[1].abs() < diff[0].abs(),
+            "refining must move the FEM towards Marcuvitz: {diff:?}"
+        );
+    }
+}
+
+/// Relative band against Marcuvitz. Measured (see the log; w/a = 0.25,
+/// a/λ = 0.2): FEM/Marcuvitz − 1 is −12.7% on the anisotropic level,
+/// −7.5% on the fine one, and −5.3% on a third level (8×96 in y and z,
+/// 44 s, not run here), i.e. the reactance converges from below at about
+/// O(h) because the p=1 field cannot resolve the 1/√r current singularity
+/// at the strip edge. Richardson on those three points extrapolates to
+/// ≈ −4%. The band is therefore 10% on the fine level here; the formula
+/// itself is only the leading quasi-static term. It is a few-% match, not a
+/// 1%-match, at affordable meshes.
+const STRIP_BAND: f64 = 0.10;
+
+// --- Warnings: each fires, and stays silent just outside its threshold -------
+
+fn warns(w: &[String], needle: &str) -> bool {
+    w.iter().any(|x| x.contains(needle))
+}
+
+#[test]
+fn rayleigh_grazing_and_decay_warnings_have_sharp_thresholds() {
+    // Rayleigh / Wood: the (−1, 0) order at |κ| = b₁ − k_t, k from the
+    // requested |k_z|/k on both sides of cutoff.
+    let c = matched_cell([4, 4, 4], [1.5, 1.5, 0.5], 3);
+    let eps = vec![ONE; c.mesh.n_tets()];
+    let fc = floquet(&c, &eps, FloquetSettings::default());
+    let (kt, ka) = (0.5, 2.0 * PI / 1.5 - 0.5);
+    for sign in [-1.0_f64, 1.0] {
+        for (rel, want) in [(0.9e-3, true), (1.1e-3, false)] {
+            let k = ka / (1.0 + sign * rel * rel).sqrt();
+            let (_, w) = fc.channels_at(k, [kt, 0.0, 0.0], 0.0).unwrap();
+            assert_eq!(
+                warns(&w, "Rayleigh"),
+                want,
+                "|k_z|/k = {rel:e} (side {sign}): {w:?}"
+            );
+        }
+    }
+    // The hard floor: |k_z|/k = 5e-7 is at the numerical floor, 2e-6 is not.
+    for (rel, floor) in [(5e-7_f64, true), (2e-6, false)] {
+        let r = fc.channels_at(ka / (1.0 - rel * rel).sqrt(), [kt, 0.0, 0.0], 0.0);
+        assert_eq!(
+            matches!(r, Err(FloquetError::RayleighAnomaly { .. })),
+            floor,
+            "|k_z|/k = {rel:e}"
+        );
+    }
+
+    // Grazing: 84.9° is silent, 85.1° warns.
+    for (theta, want) in [(84.9_f64, false), (85.1, true)] {
+        let kt = K0 * theta.to_radians().sin();
+        let (_, w) = fc.channels_at(K0, [kt, 0.0, 0.0], 0.0).unwrap();
+        assert_eq!(warns(&w, "grazing"), want, "θ = {theta}°: {w:?}");
+    }
+
+    // Evanescent decay of the first excluded ring: a dielectric layer 0.4
+    // from each port, period 0.3 (|b| = 2π/0.3), no evanescent ring, so the
+    // excluded orders (±1, 0), (0, ±1) decay as e^{−α·0.4}. Pick k₀ so that
+    // the decay is 0.9e-3 and 1.1e-3.
+    let c = matched_cell([4, 4, 20], [0.3, 0.3, 1.0], 4);
+    let eps: Vec<c64> = (0..c.mesh.n_tets())
+        .map(|t| {
+            let z = centroid(&c.mesh, t)[2];
+            c64::new(if z > 0.4 && z < 0.6 { 2.0 } else { 1.0 }, 0.0)
+        })
+        .collect();
+    let fc = floquet(
+        &c,
+        &eps,
+        FloquetSettings {
+            n_evanescent: 0,
+            ..FloquetSettings::default()
+        },
+    );
+    let b = 2.0 * PI / 0.3;
+    for (decay, want) in [(0.9e-3_f64, false), (1.1e-3, true)] {
+        let alpha = -decay.ln() / 0.4;
+        let k0 = (b * b - alpha * alpha).sqrt();
+        let (_, w) = fc.channels_at(k0, [0.0; 3], 0.0).unwrap();
+        assert_eq!(warns(&w, "first excluded"), want, "decay {decay:e}: {w:?}");
+    }
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "direct solves are slow in debug; runs in release CI"
+)]
+fn fixed_label_s_has_the_same_shape_when_orders_switch_on() {
+    // Period 1.5, normal incidence: only the specular order propagates at
+    // k₀ = 2.5 (λ = 2.51 > 1.5); ±1 switch on by k₀ = 5 (λ = 1.26 < 1.5).
+    let c = matched_cell([8, 2, 8], [1.5, 0.1, 0.5], 3);
+    let eps = vec![ONE; c.mesh.n_tets()];
+    let fc = floquet(&c, &eps, FloquetSettings::default());
+    let inc = FloquetIncidence::degrees(0.0, 0.0, 0);
+    let lo = fc.solve_incidence(2.5, &inc).unwrap();
+    let hi = fc.solve_incidence(5.0, &inc).unwrap();
+    assert_eq!(lo.propagating.len(), 4);
+    assert_eq!(hi.propagating.len(), 12);
+    let mut labels = hi.propagating_labels();
+    for l in lo.propagating_labels() {
+        if !labels.contains(&l) {
+            labels.push(l);
+        }
+    }
+    let (s_lo, s_hi) = (lo.s_on_labels(&labels), hi.s_on_labels(&labels));
+    for s in [&s_lo, &s_hi] {
+        assert_eq!(s.len(), 12);
+        assert!(s.iter().all(|row| row.len() == 12));
+    }
+    let lo_labels = lo.propagating_labels();
+    for (i, li) in labels.iter().enumerate() {
+        for (j, lj) in labels.iter().enumerate() {
+            let on = lo_labels.contains(li) && lo_labels.contains(lj);
+            if !on {
+                assert_eq!(
+                    s_lo[i][j],
+                    c64::new(0.0, 0.0),
+                    "{li:?} ← {lj:?} is off at k₀ = 2.5"
+                );
+            }
+            assert_eq!(s_hi[i][j], hi.s[i][j], "same order of rows");
+        }
+    }
+    // The specular transmission is carried over unchanged.
+    let spec = labels
+        .iter()
+        .position(|l| *l == (1, FloquetOrder::SPECULAR, Te))
+        .unwrap();
+    let inn = labels
+        .iter()
+        .position(|l| *l == (0, FloquetOrder::SPECULAR, Te))
+        .unwrap();
+    assert_eq!(s_lo[spec][inn], lo.s_specular(1, Te, 0, Te).unwrap());
+}
+
+// --- Golden 9: the p=2 cell (issue #1628) ------------------------------------
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "direct solves are slow in debug; runs in release CI"
+)]
+fn p2_cell_beats_p1_on_the_slab_against_fresnel() {
+    let c = matched_cell([2, 2, 40], [A_CELL, A_CELL, L_CELL], 13);
+    let eps = slab_eps(&c);
+    let p1 = floquet(&c, &eps, FloquetSettings::default());
+    let p2 = floquet_at(&c, &eps, FloquetSettings::default(), ElementOrder::P2);
+    // The p=2 port face carries the (W, Q) and (φ0, φ1) DOFs, not just the
+    // edges.
+    assert!(
+        p2.port_dofs(0).len() > p1.port_dofs(0).len(),
+        "p=2 port {} vs p=1 port {} DOFs",
+        p2.port_dofs(0).len(),
+        p1.port_dofs(0).len()
+    );
+    eprintln!(
+        "p=2 slab (same mesh as p=1): ε = {EPS_SLAB}, z ∈ [{Z1}, {Z2}], k₀ = {K0}, \
+         DOFs {} vs {}",
+        p2.operator().n_dofs(),
+        p1.operator().n_dofs()
+    );
+    eprintln!(
+        "  θ°   pol      |S11| err p1     p2        |S21| err p1     p2       Σ|S|²-1 p1     p2"
+    );
+    let (mut mag1, mut mag2) = (0.0_f64, 0.0_f64);
+    let (mut en1, mut en2) = (0.0_f64, 0.0_f64);
+    for &(theta, pol) in &[(0.0, Te), (0.0, Tm), (30.0, Te), (30.0, Tm)] {
+        for (tag, fc) in [("p1", &p1), ("p2", &p2)] {
+            let sol = fc
+                .solve_incidence(K0, &FloquetIncidence::degrees(theta, 0.0, 0))
+                .unwrap();
+            assert!(
+                sol.residual_rel < 1e-10,
+                "{tag} residual {}",
+                sol.residual_rel
+            );
+            let kt = K0 * theta.to_radians().sin();
+            let (r, t) = tmm(K0, kt, &slab_layers(), pol);
+            let s11 = s_spec(&sol, 0, pol, pol);
+            let s21 = s_spec(&sol, 1, pol, pol);
+            let j = sol.specular_index(0, pol).unwrap();
+            let e = (sol.column_power(j) - 1.0).abs();
+            let e11 = (s11 - r).norm();
+            let e21 = (s21 - t).norm();
+            eprintln!("{theta:>4}  {pol:?}  {tag}:  {e11:.3e}   {e21:.3e}   {e:.1e}");
+            if tag == "p1" {
+                mag1 = mag1.max(e11).max(e21);
+                en1 = en1.max(e);
+            } else {
+                mag2 = mag2.max(e11).max(e21);
+                en2 = en2.max(e);
+            }
+        }
+    }
+    eprintln!(
+        "worst |ΔS| p1 {mag1:.3e}, p2 {mag2:.3e}; worst |Σ|S|²−1| p1 {en1:.1e}, p2 {en2:.1e}"
+    );
+    // Lossless power balance to the p=1 tolerance (do not loosen).
+    assert!(en2 < 1e-9, "p=2 energy balance {en2:.1e}");
+    // Same mesh, same slab: the p=2 S sits strictly below the p=1 error
+    // (both numbers printed above).
+    assert!(
+        mag1 > 0.0 && mag2 < mag1,
+        "p=2 {mag2:.3e} vs p=1 {mag1:.3e}"
+    );
+    // And both are actually close to the analytic slab. The p=2 bound is
+    // measured, not quoted from the module doc: worst |ΔS| p2 = 2.821e-7
+    // in release with --nocapture (2026-11-16), so 1e-5 leaves ~1.5 orders
+    // of runner-to-runner slack and still fails a 1e-4-grade regression.
+    assert!(mag2 < 1e-5, "p=2 |ΔS| {mag2:.3e}");
+}
+
+#[test]
+fn p2_cell_drives_the_delta_gap_feed() {
+    // Inverse of the pre-#1682 refusal test: the feed resolves the edge to
+    // its Whitney DOF (`edge_dofs(e)[0]`) and answers on a p=2 cell.
+    let c = matched_cell([2, 2, 4], [A_CELL, A_CELL, 0.2], 3);
+    let eps = vec![ONE; c.mesh.n_tets()];
+    let p2 = floquet_at(&c, &eps, FloquetSettings::default(), ElementOrder::P2);
+    let f = p2.factor(K0, [0.0; 3], 0.0).unwrap();
+    let b = f
+        .edge_current_rhs(0)
+        .unwrap()
+        .expect("edge 0 is free (no PEC mask)");
+    assert!(
+        b.iter().any(|v| v.norm() > 0.0),
+        "a unit current must source"
+    );
+    let mut x = vec![c64::new(0.0, 0.0); f.n_reduced()];
+    f.back_solve(&b, &mut x).unwrap();
+    let v = f.edge_voltage(&x, 0).unwrap();
+    assert!(v.norm() > 0.0 && v.norm().is_finite());
+    // The scan impedance is the same read-out: Z = −V/I at I = 1.
+    let z = p2.edge_scan_impedance(K0, 0.0, 0.0, 0).unwrap();
+    assert!(
+        (-v - z).norm() < 1e-9 * z.norm().max(1.0),
+        "−V {v} vs Z {z}"
+    );
+}
+
+#[test]
+fn p2_delta_gap_feed_agrees_with_p1_where_both_converge() {
+    // The p=2 gap voltage is the W coefficient alone: Q = ∇(λ_aλ_b) has a
+    // vanishing line integral along the edge, and the face functions have no
+    // tangential trace on it (issue #1682). Reading the (W, Q) pair instead
+    // — or a wrong DOF — breaks the agreement with p=1 outright. The
+    // delta-gap reactance is bound to the feed singularity, so the same-mesh
+    // p=1/p=2 gap shrinks as the mesh resolves the feed edge (h ↓ at a
+    // fixed DOF count below); both orders converge to the same continuum
+    // answer, p=2 faster.
+    let feed = |c: &MatchedCell, eps: &[c64]| -> (c64, c64) {
+        let fc_p1 = floquet(c, eps, FloquetSettings::default());
+        let fc_p2 = floquet_at(c, eps, FloquetSettings::default(), ElementOrder::P2);
+        // A mid-height feed edge (the mesh-edge table is the same at both
+        // orders).
+        let feed = c
+            .mesh
+            .edges()
+            .iter()
+            .position(|e| {
+                let z = |v: u32| c.mesh.nodes[v as usize][2];
+                ((z(e[0]) + z(e[1])) / 2.0 - L_CELL / 2.0).abs() < 1e-12
+            })
+            .expect("a mid-height edge");
+        let drive = |fc: &FloquetCell| -> c64 {
+            let f = fc.factor(K0, [0.0; 3], 0.0).unwrap();
+            let b = f.edge_current_rhs(feed).unwrap().expect("free feed edge");
+            let mut x = vec![c64::new(0.0, 0.0); f.n_reduced()];
+            f.back_solve(&b, &mut x).unwrap();
+            let v = f.edge_voltage(&x, feed).unwrap();
+            let z = fc.edge_scan_impedance(K0, 0.0, 0.0, feed).unwrap();
+            assert!(
+                (-v - z).norm() < 1e-9 * z.norm().max(1.0),
+                "−V {v} vs Z {z}"
+            );
+            z
+        };
+        let z1 = drive(&fc_p1);
+        let z2 = drive(&fc_p2);
+        (z1, z2)
+    };
+    let mut prev: Option<(c64, c64, f64)> = None;
+    for a in [0.1, 0.05, 0.025] {
+        let c = matched_cell([2, 2, 40], [a, a, L_CELL], 13);
+        let eps = vec![ONE; c.mesh.n_tets()];
+        let (z1, z2) = feed(&c, &eps);
+        let (dz, dre) = (
+            (z2 - z1).norm() / z1.norm(),
+            (z2.re - z1.re).abs() / z1.re.abs(),
+        );
+        eprintln!(
+            "h = {a:.3}/2: Z p1 {z1:.4} p2 {z2:.4} | rel |ΔZ| = {dz:.3e}, rel |ΔRe| = {dre:.3e}"
+        );
+        if let Some((_, _, prev_dre)) = prev {
+            assert!(
+                dre < prev_dre,
+                "the p=1/p=2 radiation-resistance gap must shrink as the feed edge is refined"
+            );
+        }
+        prev = Some((z1, z2, dre));
+    }
+    let (z1, z2, _) = prev.unwrap();
+    // At the finest feed edge both orders' radiation resistance agrees to a
+    // percent (measured 2026-11-16; the reactance is singularity-bound and
+    // only converges under further refinement — the table above shows the
+    // trend).
+    assert!(
+        (z2.re - z1.re).abs() / z1.re.abs() < 1e-2,
+        "p=2 Re Z {} vs p=1 {}",
+        z2.re,
+        z1.re
+    );
+}
+
+#[test]
+fn p2_scan_impedance_rejects_an_out_of_range_feed_edge() {
+    use geode_core::assembly::hcurl_space::HcurlSpace;
+    let c = matched_cell([2, 2, 4], [A_CELL, A_CELL, 0.2], 3);
+    let eps = vec![ONE; c.mesh.n_tets()];
+    let p2 = floquet_at(&c, &eps, FloquetSettings::default(), ElementOrder::P2);
+    let space = HcurlSpace::build(&c.mesh, ElementOrder::P2);
+    let n_edges = space.n_edges();
+    let n_dofs = p2.operator().n_dofs();
+    assert!(n_dofs > n_edges, "a p=2 space has more DOFs than edges");
+    // An index in n_edges..n_dofs is a DOF id, not an edge: the pre-#1682
+    // bound compared against n_dofs() and accepted it, silently aliasing a
+    // gradient or face DOF (`interior_index` never panics below n_dofs).
+    let bad = n_edges + (n_dofs - n_edges) / 2;
+    assert!(matches!(
+        p2.edge_scan_impedance(K0, 0.0, 0.0, bad),
+        Err(FloquetError::InvalidSpec(_))
+    ));
+    // The last valid edge still answers.
+    assert!(p2.edge_scan_impedance(K0, 0.0, 0.0, n_edges - 1).is_ok());
+}
+
+#[test]
+fn p2_pec_eliminated_feed_edge_answers_none() {
+    use geode_core::assembly::hcurl_space::HcurlSpace;
+    // Only W enters the feed (issue #1682), so a PEC-eliminated feed edge
+    // answers `None` exactly as at p=1. (Issue #1699: the edge's `{W, Q}`
+    // pair is eliminated together — a lone-half mask is a typed
+    // `InvalidSpec` at assemble, see
+    // `p2_pec_mask_rejects_an_edge_whose_w_and_q_disagree`.)
+    let c = matched_cell([2, 2, 4], [A_CELL, A_CELL, 0.2], 3);
+    let eps = vec![ONE; c.mesh.n_tets()];
+    let space = HcurlSpace::build(&c.mesh, ElementOrder::P2);
+    // An interior feed edge through the cell centre: off the ports and the
+    // periodic boundary, so eliminating its `{W, Q}` pair is a plain local
+    // constraint (eliminating a boundary-paired DOF on its own would
+    // strand its periodic partner and singularize the reduction — that is
+    // a property of the constraint, not of the feed).
+    let centre = [A_CELL / 2.0, A_CELL / 2.0, 0.1];
+    let feed = c
+        .mesh
+        .edges()
+        .iter()
+        .position(|e| {
+            let near = |q: [f64; 3], p: [f64; 3]| {
+                (q[0] - p[0]).abs() < 1e-12
+                    && (q[1] - p[1]).abs() < 1e-12
+                    && (q[2] - p[2]).abs() < 1e-12
+            };
+            let a = c.mesh.nodes[e[0] as usize];
+            let b = c.mesh.nodes[e[1] as usize];
+            (near(a, centre) && near(b, [centre[0] + A_CELL / 2.0, centre[1], centre[2]]))
+                || (near(b, centre) && near(a, [centre[0] + A_CELL / 2.0, centre[1], centre[2]]))
+        })
+        .expect("an interior feed edge through the cell centre");
+    let (w, q) = {
+        let d = space.edge_dofs(feed);
+        (d[0] as usize, d[1] as usize)
+    };
+    let drive = |mask: &[bool]| -> Option<Vec<c64>> {
+        let spec = FloquetCellSpec {
+            eps_r: &eps,
+            sigma: None,
+            pec_interior_mask: Some(mask),
+            ports: [
+                FloquetPortSpec {
+                    triangles: &c.bottom,
+                    eps_r: 1.0,
+                },
+                FloquetPortSpec {
+                    triangles: &c.top,
+                    eps_r: 1.0,
+                },
+            ],
+            settings: FloquetSettings::default(),
+            element_order: ElementOrder::P2,
+        };
+        let fc = FloquetCell::assemble::<B>(&c.mesh, &c.map, &spec, &device()).unwrap();
+        fc.factor(K0, [0.0; 3], 0.0)
+            .unwrap()
+            .edge_current_rhs(feed)
+            .unwrap()
+    };
+    let mut w_pec = vec![true; space.n_dofs()];
+    w_pec[w] = false;
+    w_pec[q] = false;
+    assert_eq!(
+        drive(&w_pec),
+        None,
+        "a PEC-eliminated feed edge (both of the edge's DOFs) answers None"
+    );
+    // Issue #1699: a mask eliminating only one of an edge's `{W, Q}` pair
+    // used to assemble fine and singularize the p=2 reduction at `factor`
+    // as a sparse-LU `SymbolicSingular`. The shared assemble pre-check now
+    // rejects it with `FloquetError::InvalidSpec` naming the edge, so a
+    // PEC feed edge is always pair-eliminated, as
+    // [`HcurlSpace::pec_interior_mask`] builds it.
+}
+
+#[test]
+fn p2_pec_mask_rejects_an_edge_whose_w_and_q_disagree() {
+    use geode_core::assembly::hcurl_space::HcurlSpace;
+    // Issue #1699: the public `pec_interior_mask` parameter of the p=2
+    // Floquet assembles is an arbitrary caller-supplied mask, and one that
+    // eliminates a lone Q (its edge's W still free) used to assemble fine
+    // and singularize the reduction far away, at `factor`, as
+    // `FloquetError::Solve("sparse LU of the Floquet system:
+    // SymbolicSingular { .. }")` (measured 2026-11-16, edge 130 of this
+    // cell). A lone W elimination factored fine. Both are malformed PEC
+    // shapes: the shared assemble pre-check rejects a `{W, Q}` pair whose
+    // mask values disagree, naming the edge, before any port work.
+    let c = matched_cell([2, 2, 4], [A_CELL, A_CELL, 0.2], 3);
+    let eps = vec![ONE; c.mesh.n_tets()];
+    let space = HcurlSpace::build(&c.mesh, ElementOrder::P2);
+    // An interior edge through the cell centre (same pick as the feed test
+    // above): off the ports and the periodic boundary, so the consistent
+    // control mask below keeps the reduction regular.
+    let centre = [A_CELL / 2.0, A_CELL / 2.0, 0.1];
+    let feed = c
+        .mesh
+        .edges()
+        .iter()
+        .position(|e| {
+            let near = |q: [f64; 3], p: [f64; 3]| {
+                (q[0] - p[0]).abs() < 1e-12
+                    && (q[1] - p[1]).abs() < 1e-12
+                    && (q[2] - p[2]).abs() < 1e-12
+            };
+            let a = c.mesh.nodes[e[0] as usize];
+            let b = c.mesh.nodes[e[1] as usize];
+            (near(a, centre) && near(b, [centre[0] + A_CELL / 2.0, centre[1], centre[2]]))
+                || (near(b, centre) && near(a, [centre[0] + A_CELL / 2.0, centre[1], centre[2]]))
+        })
+        .expect("an interior feed edge through the cell centre");
+    let (w, q) = {
+        let d = space.edge_dofs(feed);
+        (d[0] as usize, d[1] as usize)
+    };
+    let assemble_with = |mask: &[bool]| {
+        let spec = FloquetCellSpec {
+            eps_r: &eps,
+            sigma: None,
+            pec_interior_mask: Some(mask),
+            ports: [
+                FloquetPortSpec {
+                    triangles: &c.bottom,
+                    eps_r: 1.0,
+                },
+                FloquetPortSpec {
+                    triangles: &c.top,
+                    eps_r: 1.0,
+                },
+            ],
+            settings: FloquetSettings::default(),
+            element_order: ElementOrder::P2,
+        };
+        FloquetCell::assemble::<B>(&c.mesh, &c.map, &spec, &device())
+    };
+    // Lone Q: rejected as a typed spec error naming the edge.
+    let mut lone_q = vec![true; space.n_dofs()];
+    lone_q[q] = false;
+    match assemble_with(&lone_q) {
+        Err(FloquetError::InvalidSpec(m)) => {
+            assert!(
+                m.contains(&format!("edge {feed}")),
+                "the error names the malformed edge {feed}: {m}"
+            );
+        }
+        Err(e) => panic!("a lone-Q mask must be an InvalidSpec, got {e:?}"),
+        Ok(_) => panic!("a lone-Q mask assembled: the shape check did not fire"),
+    }
+    // Lone W: the shape check is symmetric.
+    let mut lone_w = vec![true; space.n_dofs()];
+    lone_w[w] = false;
+    assert!(
+        matches!(assemble_with(&lone_w), Err(FloquetError::InvalidSpec(_))),
+        "a lone-W mask is rejected by the same check"
+    );
+    // The consistent {W, Q} pair elimination still assembles and factors.
+    let mut pair = vec![true; space.n_dofs()];
+    pair[w] = false;
+    pair[q] = false;
+    assemble_with(&pair)
+        .unwrap_or_else(|e| panic!("a pair-eliminated mask assembles: {e:?}"))
+        .factor(K0, [0.0; 3], 0.0)
+        .unwrap_or_else(|e| panic!("and factors: {e:?}"));
+}
+
+#[test]
+fn p2_pec_mask_rejects_a_face_whose_phis_disagree() {
+    use geode_core::assembly::hcurl_space::HcurlSpace;
+    // Issue #1705: the p=2 `pec_interior_mask` parameter carries a face
+    // `(φ0, φ1)` pair per mesh face, exactly as it carries an edge `(W, Q)`
+    // pair (issue #1699). A mask eliminating a lone φ assembled fine and
+    // singularized the reduction far away, at `factor`, as
+    // `FloquetError::Solve("sparse LU of the Floquet system:
+    // SymbolicSingular { index: 607 }")` (measured 2026-11-16, face 194 of
+    // this cell, lone φ1; a lone φ0 factored fine — the same asymmetry the
+    // #1699 edge measurement saw between lone W and lone Q). Both are
+    // malformed PEC shapes: the shared assemble pre-check rejects a
+    // `(φ0, φ1)` pair whose mask values disagree, naming the face, before
+    // any port work.
+    let c = matched_cell([2, 2, 4], [A_CELL, A_CELL, 0.2], 3);
+    let eps = vec![ONE; c.mesh.n_tets()];
+    let space = HcurlSpace::build(&c.mesh, ElementOrder::P2);
+    let coords = |f: &[u32; 3], k: usize| {
+        f.iter()
+            .map(|&v| c.mesh.nodes[v as usize][k])
+            .collect::<Vec<_>>()
+    };
+    // Library-built mask over an interior PEC plate (all mesh faces lying
+    // in the z = 0.1 mid-plane): the ports stay dielectric, and the centre
+    // face below — off the plate — is fully kept in the mask.
+    let tol = 1e-9;
+    let mid_wall: Vec<[u32; 3]> = space
+        .faces()
+        .iter()
+        .copied()
+        .filter(|f| coords(f, 2).iter().all(|&z| (z - 0.1).abs() < tol))
+        .collect();
+    assert!(!mid_wall.is_empty(), "the mid-plane carries mesh faces");
+    let mask0 = space.pec_interior_mask(&c.mesh, &[&mid_wall]).unwrap();
+    // An interior face near the cell centre: not paired by the periodic map
+    // (its phi DOFs are their own, not a slave copy), strictly off the two
+    // port planes, and not on the PEC mid-plane itself.
+    let centre = [A_CELL / 2.0, A_CELL / 2.0, 0.1];
+    let (face, _) = space
+        .faces()
+        .iter()
+        .enumerate()
+        .filter(|(gf, f)| {
+            c.map.face_alias(*gf).is_none()
+                && coords(f, 2).iter().all(|&z| z > tol && z < 0.2 - tol)
+                && !coords(f, 2).iter().all(|&z| (z - 0.1).abs() < tol)
+        })
+        .map(|(i, f)| {
+            let cen: [f64; 3] = std::array::from_fn(|k| coords(f, k).iter().sum::<f64>() / 3.0);
+            let d = ((cen[0] - centre[0]).powi(2)
+                + (cen[1] - centre[1]).powi(2)
+                + (cen[2] - centre[2]).powi(2))
+            .sqrt();
+            (i, d)
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .expect("an interior face");
+    let phi = space.face_dofs(face);
+    assert_eq!(phi.len(), 2, "p=2 face carries a DOF pair");
+    let (p0, p1) = (phi[0] as usize, phi[1] as usize);
+    assert!(
+        mask0[p0] && mask0[p1],
+        "centre face fully kept in the library mask"
+    );
+    let assemble_with = |mask: &[bool]| {
+        let spec = FloquetCellSpec {
+            eps_r: &eps,
+            sigma: None,
+            pec_interior_mask: Some(mask),
+            ports: [
+                FloquetPortSpec {
+                    triangles: &c.bottom,
+                    eps_r: 1.0,
+                },
+                FloquetPortSpec {
+                    triangles: &c.top,
+                    eps_r: 1.0,
+                },
+            ],
+            settings: FloquetSettings::default(),
+            element_order: ElementOrder::P2,
+        };
+        FloquetCell::assemble::<B>(&c.mesh, &c.map, &spec, &device())
+    };
+    // Lone φ0: rejected as a typed spec error naming the face.
+    let mut lone0 = mask0.clone();
+    lone0[p0] = false;
+    match assemble_with(&lone0) {
+        Err(FloquetError::InvalidSpec(m)) => {
+            assert!(
+                m.contains(&format!("face {face}")),
+                "the error names the malformed face {face}: {m}"
+            );
+        }
+        Err(e) => panic!("a lone-φ0 mask must be an InvalidSpec, got {e:?}"),
+        Ok(_) => panic!("a lone-φ0 mask assembled: the shape check did not fire"),
+    }
+    // Lone φ1: the shape check is symmetric.
+    let mut lone1 = mask0.clone();
+    lone1[p1] = false;
+    assert!(
+        matches!(assemble_with(&lone1), Err(FloquetError::InvalidSpec(_))),
+        "a lone-φ1 mask is rejected by the same check"
+    );
+    // The consistent (φ0, φ1) pair elimination still assembles and factors.
+    let mut pair = mask0.clone();
+    pair[p0] = false;
+    pair[p1] = false;
+    assemble_with(&pair)
+        .unwrap_or_else(|e| panic!("a pair-eliminated mask assembles: {e:?}"))
+        .factor(K0, [0.0; 3], 0.0)
+        .unwrap_or_else(|e| panic!("and factors: {e:?}"));
+}
+
+#[test]
+fn p2_radiator_scan_impedance_scans_through_the_rayleigh_anomaly() {
+    use geode_core::assembly::hcurl_space::HcurlSpace;
+    // Ground-plane radiator at p=2 (issue #1513 AC2 on the #1682 path):
+    // period 1.5 so the (−1,0) grating order turns on below grazing
+    // (k·d = 2.5·1.5 > π). Below the onset that order is evanescent and
+    // terminated; at it, the Rayleigh anomaly must still fire.
+    let size = [1.5, 1.5, 0.5];
+    let mut mesh = renumber(&box_tet_mesh([6, 6, 2], size), 7);
+    let pairs = box_periodic_pairs(&mesh, &[0, 1]);
+    let map = PeriodicMap::build(&mut mesh, &pairs, &PeriodicMatchOptions::default()).unwrap();
+    let tol = 1e-9;
+    let aperture = boundary_triangles_on_plane(&mesh, 2, size[2], tol);
+    let ground = boundary_triangles_on_plane(&mesh, 2, 0.0, tol);
+    let space = HcurlSpace::build(&mesh, ElementOrder::P2);
+    let mask = space.pec_interior_mask(&mesh, &[&ground]).unwrap();
+    // A free x-directed edge through the cell centre, one cell above the ground.
+    let feed = mesh
+        .edges()
+        .iter()
+        .position(|e| {
+            let near = |q: [f64; 3], p: [f64; 3]| {
+                (q[0] - p[0]).abs() < tol && (q[1] - p[1]).abs() < tol && (q[2] - p[2]).abs() < tol
+            };
+            let a = mesh.nodes[e[0] as usize];
+            let b = mesh.nodes[e[1] as usize];
+            (near(a, [0.75, 0.75, 0.25]) && near(b, [1.0, 0.75, 0.25]))
+                || (near(b, [0.75, 0.75, 0.25]) && near(a, [1.0, 0.75, 0.25]))
+        })
+        .expect("a free feed edge above the ground");
+    assert!(
+        mask[space.edge_dofs(feed)[0] as usize],
+        "the feed's W DOF must be free"
+    );
+    let eps = vec![ONE; mesh.n_tets()];
+    let p2 = FloquetCell::assemble_radiator::<B>(
+        &mesh,
+        &map,
+        &eps,
+        None,
+        Some(&mask),
+        FloquetPortSpec {
+            triangles: &aperture,
+            eps_r: 1.0,
+        },
+        FloquetSettings::default(),
+        ElementOrder::P2,
+        &device(),
+    )
+    .unwrap();
+    let onset = p2
+        .grating_lobe_onset(K0, 0.0)
+        .expect("an onset below grazing with k·d > π");
+    // Below the onset: evanescent-only higher orders, a finite passive Z.
+    let z = p2
+        .edge_scan_impedance(K0, onset / 2.0, 0.0, feed)
+        .expect("below the grating onset the scan solves");
+    assert!(z.re > 0.0, "a passive radiator has Re Z > 0 (got {z})");
+    // At it: the anomaly still fires on the p=2 scan-impedance path.
+    let r = p2.edge_scan_impedance(K0, onset, 0.0, feed);
+    assert!(
+        matches!(r, Err(FloquetError::RayleighAnomaly { .. })),
+        "expected RayleighAnomaly at the grating onset, got {r:?}"
+    );
 }

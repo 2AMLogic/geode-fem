@@ -10,10 +10,11 @@
 //! curves (Dirichlet arcs, antiperiodic radial edges, sliding-band coupling
 //! circle) are physical line groups.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::f64::consts::PI;
 
 use super::{MeshError, msh_tags, read_tagged_tet_mesh};
-use crate::analytic::waveguide::TriMesh;
+use crate::analytic::waveguide::{TRI_LOCAL_EDGES, TriMesh};
 
 /// Gmsh element types this reader parses: 2-node line, 3-node triangle,
 /// point. Anything else (6-node triangles, quads, 3-node lines, tets, ...)
@@ -87,6 +88,88 @@ impl TaggedTriMesh {
             .map(|t| tri_signed_area(&self.mesh, t as usize).abs())
             .sum()
     }
+
+    /// Total revolved 3-D volume `Σ 2π r̄ |T|` of the triangles carrying 2-D
+    /// tag `tag`, treating planar node coordinates `[x, y]` as meridian
+    /// `(r, z)`.
+    pub fn revolved_volume_with_tag(&self, tag: i32) -> f64 {
+        self.tris_with_tag(tag)
+            .into_iter()
+            .map(|t| {
+                let tri = self.mesh.tris[t as usize];
+                let r_mean = (self.mesh.nodes[tri[0] as usize][0]
+                    + self.mesh.nodes[tri[1] as usize][0]
+                    + self.mesh.nodes[tri[2] as usize][0])
+                    / 3.0;
+                2.0 * PI * r_mean * tri_signed_area(&self.mesh, t as usize).abs()
+            })
+            .sum()
+    }
+
+    /// Count how many 2-node line elements in `lines` are not an edge of any
+    /// triangle in `self.mesh.tris` (dangling outside the meshed 2-D region).
+    pub fn dangling_lines(&self, lines: &[[u32; 2]]) -> usize {
+        let key = |a: u32, b: u32| if a < b { [a, b] } else { [b, a] };
+        let mut edges: HashSet<[u32; 2]> = HashSet::with_capacity(3 * self.mesh.tris.len());
+        for tri in &self.mesh.tris {
+            for &(la, lb) in &TRI_LOCAL_EDGES {
+                edges.insert(key(tri[la], tri[lb]));
+            }
+        }
+        lines
+            .iter()
+            .filter(|&&[a, b]| !edges.contains(&key(a, b)))
+            .count()
+    }
+
+    /// Validate that this tagged triangle mesh is a valid axisymmetric `(r, z)`
+    /// meridian mesh: every node has finite `r >= 0` and finite `z`, and every
+    /// triangle has valid node indices, positive finite area, and positive mean
+    /// radius (valid triangles touching `r = 0` at one or two vertices are
+    /// accepted).
+    ///
+    /// # Errors
+    ///
+    /// [`MeshError::Parse`] if any node has negative or non-finite coordinates,
+    /// or if any triangle has out-of-range node indices or zero/non-finite area.
+    pub fn validate_axisymmetric(&self) -> Result<(), MeshError> {
+        let n_nodes = self.mesh.n_nodes();
+        for (i, &[r, z]) in self.mesh.nodes.iter().enumerate() {
+            if !(r.is_finite() && z.is_finite()) {
+                return Err(MeshError::Parse(format!(
+                    "node {i} has non-finite meridian coordinates [{r}, {z}]"
+                )));
+            }
+            if r < 0.0 {
+                return Err(MeshError::Parse(format!(
+                    "node {i} has negative radial coordinate r = {r} (axisymmetric mesh requires r >= 0)"
+                )));
+            }
+        }
+        for (t, tri) in self.mesh.tris.iter().enumerate() {
+            if let Some(&bad) = tri.iter().find(|&&v| (v as usize) >= n_nodes) {
+                return Err(MeshError::Parse(format!(
+                    "triangle {t} references node {bad} out of range for {n_nodes} nodes"
+                )));
+            }
+            let area = tri_signed_area(&self.mesh, t).abs();
+            if !(area.is_finite() && area > 0.0) {
+                return Err(MeshError::Parse(format!(
+                    "triangle {t} is degenerate (area = {area})"
+                )));
+            }
+            let r_mean = (self.mesh.nodes[tri[0] as usize][0]
+                + self.mesh.nodes[tri[1] as usize][0]
+                + self.mesh.nodes[tri[2] as usize][0])
+                / 3.0;
+            if !(r_mean.is_finite() && r_mean > 0.0) {
+                return Err(MeshError::Parse(format!(
+                    "triangle {t} has non-positive mean radius r_mean = {r_mean}"
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Signed area of triangle `t` (positive for counter-clockwise nodes).
@@ -122,6 +205,26 @@ pub fn tri_signed_area(mesh: &TriMesh, t: usize) -> f64 {
 /// [`MeshError`] from the underlying reader; or a node with |z| > 1e-12
 /// (not a planar mesh).
 pub fn read_tagged_tri_mesh(source: &[u8]) -> Result<TaggedTriMesh, MeshError> {
+    read_tagged_tri_mesh_impl(source, false)
+}
+
+/// Load a tagged Gmsh MSH 4.1 ASCII meridian mesh, with coordinates stored as
+/// `(r, z, 0)`. Each curve and surface may belong to at most one physical group.
+///
+/// # Errors
+///
+/// Returns the errors of [`read_tagged_tri_mesh`], or [`MeshError::Parse`] for
+/// multiple physical groups on an entity or invalid meridian geometry.
+pub fn read_axisymmetric_tri_mesh(source: &[u8]) -> Result<TaggedTriMesh, MeshError> {
+    let mesh = read_tagged_tri_mesh_impl(source, true)?;
+    mesh.validate_axisymmetric()?;
+    Ok(mesh)
+}
+
+fn read_tagged_tri_mesh_impl(
+    source: &[u8],
+    axisymmetric: bool,
+) -> Result<TaggedTriMesh, MeshError> {
     let text = std::str::from_utf8(source)
         .map_err(|e| MeshError::Parse(format!("mesh is not UTF-8: {e}")))?;
     let type_counts = msh_tags::element_type_counts(text)?;
@@ -134,6 +237,11 @@ pub fn read_tagged_tri_mesh(source: &[u8]) -> Result<TaggedTriMesh, MeshError> {
     if type_counts.get(&2).copied().unwrap_or(0) == 0 {
         return Err(MeshError::Parse("2-D mesh has no 3-node triangles".into()));
     }
+    let entity_phys = if axisymmetric {
+        msh_tags::parse_single_physical_tags_2d(text)?
+    } else {
+        msh_tags::parse_entities_physical_tags(text)?
+    };
     let tagged = read_tagged_tet_mesh(source)?;
     if !tagged.mesh.tets.is_empty() {
         return Err(MeshError::Parse(format!(
@@ -143,6 +251,12 @@ pub fn read_tagged_tri_mesh(source: &[u8]) -> Result<TaggedTriMesh, MeshError> {
     }
     let mut nodes = Vec::with_capacity(tagged.mesh.nodes.len());
     for (i, p) in tagged.mesh.nodes.iter().enumerate() {
+        if !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite()) {
+            return Err(MeshError::Parse(format!(
+                "node {i} has non-finite coordinates [{}, {}, {}]",
+                p[0], p[1], p[2]
+            )));
+        }
         if p[2].abs() > PLANAR_Z_TOL {
             return Err(MeshError::Parse(format!(
                 "node {i} has z = {} (not planar)",
@@ -151,7 +265,6 @@ pub fn read_tagged_tri_mesh(source: &[u8]) -> Result<TaggedTriMesh, MeshError> {
         }
         nodes.push([p[0], p[1]]);
     }
-    let entity_phys = msh_tags::parse_entities_physical_tags(text)?;
     let (lines, line_physical_tags) =
         msh_tags::parse_line_elements_with_entity_tags(text, &entity_phys)?;
     let mut mesh = TriMesh {
@@ -292,6 +405,43 @@ $EndElements
         assert!(matches!(
             read_tagged_tri_mesh(bad.as_bytes()),
             Err(MeshError::Parse(msg)) if msg.contains("not planar")
+        ));
+    }
+
+    #[test]
+    fn rejects_non_finite_node_coordinates() {
+        let bad_z = SQUARE.replace("1 1 0\n0 1 0", "1 1 0\n0 1 NaN");
+        assert!(matches!(
+            read_tagged_tri_mesh(bad_z.as_bytes()),
+            Err(MeshError::Parse(msg)) if msg.contains("non-finite")
+        ));
+        let bad_x = SQUARE.replace("1 0 0\n1 1 0", "inf 0 0\n1 1 0");
+        assert!(matches!(
+            read_tagged_tri_mesh(bad_x.as_bytes()),
+            Err(MeshError::Parse(msg)) if msg.contains("non-finite")
+        ));
+    }
+
+    #[test]
+    fn validate_axisymmetric_and_helpers_on_meridian_square() {
+        let mut m = read_tagged_tri_mesh(SQUARE.as_bytes()).expect("parse");
+        // Unit square [0,1] x [0,1] touches r = 0 along its left edge and revolves
+        // to a solid cylinder of radius 1 and height 1: volume = pi * 1^2 * 1 = pi.
+        m.validate_axisymmetric().expect("r >= 0 with axis touch");
+        assert!((m.revolved_volume_with_tag(7) - PI).abs() < 1e-14);
+        assert_eq!(m.dangling_lines(&m.lines_with_tag(9)), 0);
+        assert_eq!(m.dangling_lines(&[[0, 1], [1, 3]]), 1);
+
+        m.mesh.nodes[0][0] = -1e-6;
+        assert!(matches!(
+            m.validate_axisymmetric(),
+            Err(MeshError::Parse(msg)) if msg.contains("negative radial coordinate")
+        ));
+
+        m.mesh.nodes[0][0] = f64::NAN;
+        assert!(matches!(
+            m.validate_axisymmetric(),
+            Err(MeshError::Parse(msg)) if msg.contains("non-finite")
         ));
     }
 }

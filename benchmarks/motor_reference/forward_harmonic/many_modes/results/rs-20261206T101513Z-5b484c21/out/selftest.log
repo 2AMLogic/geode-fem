@@ -1,0 +1,6 @@
+$ /usr/bin/python3 -c import resource
+block = bytearray(300 << 20)
+block[::4096] = b'x' * len(block[::4096])
+print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+
+317396

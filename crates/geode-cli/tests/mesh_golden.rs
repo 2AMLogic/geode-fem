@@ -22,6 +22,12 @@
 //!   1 GHz within a coarse sanity band (a Gmsh-generated mesh is not
 //!   node-identical to the committed fixture, so the per-point 1 % bands
 //!   of `spiral_golden.rs` do not apply).
+//! * **IHP inductor flow** (needs `python3`, no Gmsh or KLayout): the
+//!   Spot-job driver `scripts/ihp-inductor/run_flow.py` (issue #1288)
+//!   passes only on a full GDS → layout → `geode mesh --stackup` →
+//!   `geode check` run whose edge DOF count is recorded; its stub-tool
+//!   cases, `RunFlowWithStubTools` in
+//!   `scripts/ihp-inductor/test_run_flow.py`, are run from here.
 //! * **Benchmark** (`#[ignore]`d): the generic 3.5-turn spiral
 //!   (`spiral_layout_benchmark.json`, the `spiral_3p5_generic.yaml`
 //!   geometry) held to the issue-#211 oracle bands — within 10 % of the
@@ -44,50 +50,18 @@ use std::process::{Command, Output};
 
 use geode_core::analytic::spiral::{SquareSpiral, mohan_current_sheet_l};
 
-fn manifest_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
+#[path = "support/cli.rs"]
+mod cli_support;
+#[path = "support/gmsh.rs"]
+mod gmsh;
+#[path = "support/scratch.rs"]
+mod scratch_support;
+use cli_support::{geode, json, manifest_dir, ok_status};
+use gmsh::gmsh_or_skip;
+use scratch_support::Scratch;
 
 fn fixtures() -> PathBuf {
     manifest_dir().join("tests/fixtures")
-}
-
-fn geode(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_geode"))
-        .args(args)
-        .output()
-        .expect("spawn geode")
-}
-
-/// Fresh scratch dir for one test.
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("mesh_golden-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-fn json(out: &Output) -> serde_json::Value {
-    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
-        panic!(
-            "stdout is not JSON ({e}): {}\nstderr: {}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        )
-    })
-}
-
-fn ok(out: Output, what: &str) -> serde_json::Value {
-    assert!(
-        out.status.success(),
-        "{what} failed ({}):\nstderr: {}\nstdout: {}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr),
-        String::from_utf8_lossy(&out.stdout)
-    );
-    let v = json(&out);
-    assert_eq!(v["status"], "ok");
-    v
 }
 
 fn assert_error(out: &Output, code: &str) -> String {
@@ -99,35 +73,6 @@ fn assert_error(out: &Output, code: &str) -> String {
     let msg = v["error"]["message"].as_str().unwrap().to_owned();
     assert!(!msg.contains("  "), "stray whitespace: {msg:?}");
     msg
-}
-
-/// `true` if a Gmsh binary is runnable. Otherwise skip loudly — or fail
-/// when `GEODE_REQUIRE_GMSH=1` (CI).
-fn gmsh_or_skip(test: &str) -> bool {
-    let bin = std::env::var_os("GEODE_GMSH")
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "gmsh".into());
-    let found = Command::new(&bin)
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success());
-    if found {
-        return true;
-    }
-    let msg = format!(
-        "gmsh ({}) is not runnable: install Gmsh (`apt-get install gmsh` / `brew install gmsh`) \
-         or set GEODE_GMSH",
-        bin.to_string_lossy()
-    );
-    if std::env::var("GEODE_REQUIRE_GMSH").is_ok_and(|v| v == "1") {
-        panic!("GEODE_REQUIRE_GMSH=1 but {msg}");
-    }
-    eprintln!(
-        "\n########################################################################\n\
-         ## SKIPPING {test}: {msg}\n\
-         ########################################################################\n"
-    );
-    false
 }
 
 /// A two-pad (gap-port capacitor) layout, mm units, with a matched UPML.
@@ -164,7 +109,7 @@ fn s(p: &Path) -> &str {
 
 #[test]
 fn missing_gmsh_is_a_clear_actionable_error() {
-    let dir = scratch("missing-gmsh");
+    let dir = Scratch::new("geode-mesh-", "missing-gmsh");
     let layout = dir.join("layout.json");
     write_json(&layout, &tiny_layout());
     let mesh = dir.join("m.msh");
@@ -206,7 +151,7 @@ fn missing_gmsh_is_a_clear_actionable_error() {
 #[test]
 fn hung_gmsh_times_out_with_gmsh_failed() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = scratch("gmsh-timeout");
+    let dir = Scratch::new_in("geode-mesh-", "gmsh-timeout", env!("CARGO_TARGET_TMPDIR"));
     let layout = dir.join("layout.json");
     write_json(&layout, &tiny_layout());
     let mesh = dir.join("m.msh");
@@ -240,7 +185,7 @@ fn hung_gmsh_times_out_with_gmsh_failed() {
 
 #[test]
 fn invalid_layouts_fail_before_gmsh_with_codes() {
-    let dir = scratch("invalid");
+    let dir = Scratch::new("geode-mesh-", "invalid");
     let bogus = dir.join("no-such-gmsh");
     let run = |name: &str, edit: &dyn Fn(&mut serde_json::Value)| {
         let mut v = tiny_layout();
@@ -262,15 +207,30 @@ fn invalid_layouts_fail_before_gmsh_with_codes() {
         }),
         "invalid_spec",
     );
-    assert!(msg.contains("rectilinear"), "{msg}");
+    // 45° edges are accepted now; any other angle is not.
+    assert!(
+        msg.contains("conductors[pads] polygon a") && msg.contains("±45°"),
+        "{msg}"
+    );
     let msg = assert_error(
         &run("holes.json", &|v| {
             v["conductors"][0]["polygons"][0]["holes"] =
-                serde_json::json!([[[1, 1], [2, 1], [2, 2], [1, 2]]]);
+                serde_json::json!([[[30, 1], [31, 1], [31, 2], [30, 2]]]);
         }),
         "invalid_spec",
     );
-    assert!(msg.contains("holes"), "{msg}");
+    assert!(
+        msg.contains("conductors[pads] polygon a") && msg.contains("not strictly inside"),
+        "{msg}"
+    );
+    let msg = assert_error(
+        &run("bow.json", &|v| {
+            v["conductors"][0]["polygons"][0]["outer"] =
+                serde_json::json!([[0, 0], [4, 4], [4, 0], [0, 4]]);
+        }),
+        "invalid_spec",
+    );
+    assert!(msg.contains("self-intersecting"), "{msg}");
     let msg = assert_error(
         &run("v2.json", &|v| v["schema_version"] = 2.into()),
         "invalid_spec",
@@ -278,12 +238,286 @@ fn invalid_layouts_fail_before_gmsh_with_codes() {
     assert!(msg.contains("schema_version 2"), "{msg}");
 }
 
+/// Run `geode mesh` far enough to write the `.geo` script (a stub Gmsh
+/// answers `--version` and then fails, so no real Gmsh is needed) and
+/// return the script without its version header.
+#[cfg(unix)]
+fn geo_script_of(layout: &Path, analysis: &str, tag: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Scratch::new_in("geode-mesh-", tag, env!("CARGO_TARGET_TMPDIR"));
+    let mesh = dir.join("m.msh");
+    let stub = dir.join("fake-gmsh");
+    std::fs::write(
+        &stub,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 4.12.1; exit 0; fi\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = geode(&[
+        "mesh",
+        s(layout),
+        "--analysis",
+        analysis,
+        "--mesh-out",
+        s(&mesh),
+        "--gmsh",
+        s(&stub),
+    ]);
+    assert_error(&out, "gmsh_failed");
+    let text = std::fs::read_to_string(dir.join("m.geo")).expect("script written before Gmsh");
+    text.split_once('\n').expect("header line").1.to_owned()
+}
+
+/// Layout v1 inputs (rectilinear, no holes) keep a byte-identical `.geo`
+/// script, physical-group table included (issue #1287): the polygon
+/// footprint path must not touch them. The goldens were generated by the
+/// pre-#1287 generator.
+#[cfg(unix)]
+#[test]
+fn v1_layouts_keep_byte_identical_geo_scripts() {
+    let examples = manifest_dir().join("examples/mesh");
+    let cases = [
+        (
+            examples.join("guard_ring.layout.json"),
+            "capacitance",
+            "guard_ring",
+        ),
+        (
+            examples.join("shielded_microstrip.layout.json"),
+            "inductance",
+            "shielded_microstrip",
+        ),
+        (
+            examples.join("spiral_inductor.layout.json"),
+            "driven",
+            "spiral_inductor",
+        ),
+        (
+            fixtures().join("spiral_layout_smoke.json"),
+            "driven",
+            "spiral_layout_smoke",
+        ),
+        (
+            fixtures().join("spiral_layout_benchmark.json"),
+            "driven",
+            "spiral_layout_benchmark",
+        ),
+    ];
+    for (layout, analysis, name) in cases {
+        let got = geo_script_of(&layout, analysis, &format!("geo-{name}"));
+        let golden_path = fixtures().join("mesh_geo").join(format!("{name}.geo"));
+        let golden = std::fs::read_to_string(&golden_path)
+            .unwrap_or_else(|e| panic!("{}: {e}", golden_path.display()));
+        assert!(
+            got == golden,
+            "{name}: v1 .geo script changed vs {}",
+            golden_path.display()
+        );
+        assert!(!got.contains("Plane Surface"), "{name}");
+    }
+}
+
+/// Total area of the triangles carrying physical group `name`.
+fn group_area(m: &geode_core::mesh::TaggedTetMesh, name: &str) -> f64 {
+    let tag = m
+        .physical_group_tag(2, name)
+        .unwrap_or_else(|| panic!("no group {name}"));
+    m.triangles_with_tag(tag)
+        .iter()
+        .map(|t| {
+            let p = |i: u32| m.mesh.nodes[i as usize];
+            let (a, b, c) = (p(t[0]), p(t[1]), p(t[2]));
+            let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let x = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            0.5 * (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt()
+        })
+        .sum()
+}
+
+/// A 45° octagonal ring with an octagonal hole on a slab interface, a
+/// separate-net pad inside the hole, and a port to a feed pad: the hole's
+/// enclosed interface face must stay out of the ring's group, and the
+/// inner pad must be tagged to its own group (issue #1287).
+#[test]
+fn octagon_ring_with_hole_meshes_and_tags_by_footprint() {
+    if !gmsh_or_skip("octagon_ring_with_hole_meshes_and_tags_by_footprint") {
+        return;
+    }
+    let dir = Scratch::new("geode-mesh-", "hole45");
+    let (mesh, spec) = (dir.join("h.msh"), dir.join("h.spec.json"));
+    let report = ok_status(
+        &geode(&[
+            "mesh",
+            s(&fixtures().join("mesh_hole_45.layout.json")),
+            "--mesh-out",
+            s(&mesh),
+            "--spec-out",
+            s(&spec),
+        ]),
+        "geode mesh",
+    );
+    let names: Vec<&str> = report["physical_groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| {
+            assert!(g["n_elements"].as_u64().unwrap() > 0, "{g}");
+            g["name"].as_str().unwrap()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        ["substrate", "air", "m1", "core", "p1", "outer_boundary"]
+    );
+    let geo = std::fs::read_to_string(dir.join("h.geo")).unwrap();
+    assert!(geo.contains("Plane Surface"), "{geo}");
+    let tagged = geode_core::mesh::read_tagged_tet_mesh(&std::fs::read(&mesh).unwrap()).unwrap();
+    // ring: octagon r=10 cut 4 (400 - 4·8) minus hole octagon r=5 cut 2
+    // (100 - 4·2); feed 10 × 8; core 4 × 4. Flat sheets: exact up to
+    // float noise, and a mis-tagged hole interior would add 80.
+    let want = |name: &str, area: f64| {
+        let got = group_area(&tagged, name);
+        assert!(
+            (got - area).abs() < 1e-6 * area,
+            "{name}: area {got} vs {area}"
+        );
+    };
+    want("m1", (400.0 - 32.0) - (100.0 - 8.0) + 80.0);
+    want("core", 16.0);
+    ok_status(&geode(&["check", s(&spec)]), "geode check");
+}
+
+/// `edge_radius` (issue #1482): the generated script rounds the plate's
+/// four convex corners with tangent arcs (no Gmsh needed), and a radius
+/// too large for the feature is rejected before Gmsh runs.
+#[cfg(unix)]
+#[test]
+fn edge_radius_emits_arcs_and_rejects_oversized_radius() {
+    let geo = geo_script_of(
+        &fixtures().join("mesh_rounded_plate.layout.json"),
+        "capacitance",
+        "rounded-plate-geo",
+    );
+    assert_eq!(geo.matches("Circle(").count(), 4, "{geo}");
+    assert!(geo.contains("Plane Surface(s_c1_0)"), "{geo}");
+
+    let dir = Scratch::new("geode-mesh-", "rounded-too-big");
+    let mut layout: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(fixtures().join("mesh_rounded_plate.layout.json")).unwrap(),
+    )
+    .unwrap();
+    // Shortest plate edge is 4: radius 2.5 > 2 is too large.
+    layout["conductors"][1]["polygons"][0]["edge_radius"] = serde_json::json!(2.5);
+    let path = dir.join("big.layout.json");
+    write_json(&path, &layout);
+    let out = geode(&[
+        "mesh",
+        s(&path),
+        "--analysis",
+        "capacitance",
+        "--mesh-out",
+        s(&dir.join("m.msh")),
+    ]);
+    let msg = assert_error(&out, "invalid_spec");
+    assert!(
+        msg.contains("edge_radius") && msg.contains("too large"),
+        "{msg}"
+    );
+}
+
+/// The rounded plate meshes and its tagged sheet area matches the exact
+/// rounded-rectangle area `w h - (4 - pi) r^2` (linear elements inscribe the
+/// arcs, so the mesh area sits just below it).
+///
+/// NOT a peak-field check: the `E_max / E_ref` enhancement needs the
+/// peak-field observable of #1477 (children A/B), which is not on `main`.
+#[test]
+fn rounded_plate_meshes_with_the_exact_rounded_area() {
+    if !gmsh_or_skip("rounded_plate_meshes_with_the_exact_rounded_area") {
+        return;
+    }
+    let dir = Scratch::new("geode-mesh-", "rounded-plate");
+    let mesh = dir.join("r.msh");
+    ok_status(
+        &geode(&[
+            "mesh",
+            s(&fixtures().join("mesh_rounded_plate.layout.json")),
+            "--analysis",
+            "capacitance",
+            "--mesh-out",
+            s(&mesh),
+        ]),
+        "geode mesh",
+    );
+    let tagged = geode_core::mesh::read_tagged_tet_mesh(&std::fs::read(&mesh).unwrap()).unwrap();
+    let exact = 10.0 * 4.0 - (4.0 - std::f64::consts::PI);
+    let got = group_area(&tagged, "plate");
+    assert!(
+        got <= exact * (1.0 + 1e-9) && got > exact * 0.995,
+        "plate area {got} vs exact {exact}"
+    );
+}
+
+/// Two conductor layers joined by a via on one net mesh as one conductor
+/// group (issue #1287): one `sig` shell, ground sheet separate, and the
+/// capacitance starter spec loads (one terminal, no shared nodes).
+#[test]
+fn via_stack_on_one_net_meshes_as_one_conductor_group() {
+    if !gmsh_or_skip("via_stack_on_one_net_meshes_as_one_conductor_group") {
+        return;
+    }
+    let dir = Scratch::new("geode-mesh-", "viastack");
+    let (mesh, spec) = (dir.join("v.msh"), dir.join("v.spec.json"));
+    let report = ok_status(
+        &geode(&[
+            "mesh",
+            s(&fixtures().join("mesh_via_stack.layout.json")),
+            "--analysis",
+            "capacitance",
+            "--mesh-out",
+            s(&mesh),
+            "--spec-out",
+            s(&spec),
+        ]),
+        "geode mesh",
+    );
+    let groups: Vec<(String, String)> = report["physical_groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| {
+            assert!(g["n_elements"].as_u64().unwrap() > 0, "{g}");
+            (
+                g["name"].as_str().unwrap().to_owned(),
+                g["role"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let want = [
+        ("substrate", "dielectric"),
+        ("ild", "dielectric"),
+        ("air", "dielectric"),
+        ("gnd", "pec_sheet"),
+        ("sig", "pec_shell"),
+        ("outer_boundary", "outer_boundary"),
+    ];
+    assert_eq!(groups, want.map(|(n, r)| (n.to_owned(), r.to_owned())));
+    let tagged = geode_core::mesh::read_tagged_tet_mesh(&std::fs::read(&mesh).unwrap()).unwrap();
+    assert!(group_area(&tagged, "sig") > 0.0);
+    ok_status(&geode(&["check", s(&spec)]), "geode check");
+}
+
 #[test]
 fn tiny_upml_layout_meshes_checks_and_drives_unedited() {
     if !gmsh_or_skip("tiny_upml_layout_meshes_checks_and_drives_unedited") {
         return;
     }
-    let dir = scratch("tiny");
+    let dir = Scratch::new("geode-mesh-", "tiny");
     let layout = dir.join("layout.json");
     write_json(&layout, &tiny_layout());
     let (mesh, spec) = (dir.join("tiny.msh"), dir.join("tiny.spec.json"));
@@ -295,7 +529,7 @@ fn tiny_upml_layout_meshes_checks_and_drives_unedited() {
         "--spec-out",
         s(&spec),
     ];
-    let report = ok(geode(&args), "geode mesh");
+    let report = ok_status(&geode(&args), "geode mesh");
     assert_eq!(report["kind"], "mesh");
     assert!(!report["gmsh"]["version"].as_str().unwrap().is_empty());
     assert!(
@@ -336,19 +570,19 @@ fn tiny_upml_layout_meshes_checks_and_drives_unedited() {
 
     // Reproducible: the same layout re-meshes to the same bytes.
     let sha = report["mesh"]["sha256"].as_str().unwrap().to_owned();
-    let again = ok(geode(&args), "geode mesh (re-run)");
+    let again = ok_status(&geode(&args), "geode mesh (re-run)");
     assert_eq!(
         again["mesh"]["sha256"],
         sha.as_str(),
         "mesh is not reproducible"
     );
 
-    let check = ok(geode(&["check", s(&spec)]), "geode check");
+    let check = ok_status(&geode(&["check", s(&spec)]), "geode check");
     assert_eq!(check["ports"][0]["width"], 20.0);
     assert_eq!(check["ports"][0]["length"], 2.0);
     assert_eq!(check["absorbing_regions"].as_array().unwrap().len(), 2);
 
-    let driven = ok(geode(&["driven", s(&spec)]), "geode driven");
+    let driven = ok_status(&geode(&["driven", s(&spec)]), "geode driven");
     let p = &driven["results"][0]["ports"][0];
     let z = [
         p["z_ohm"][0].as_f64().unwrap(),
@@ -400,12 +634,12 @@ fn thick_conductors_are_hollow_without_interface_faces() {
     if !gmsh_or_skip("thick_conductors_are_hollow_without_interface_faces") {
         return;
     }
-    let dir = scratch("hollow");
+    let dir = Scratch::new("geode-mesh-", "hollow");
     let layout = dir.join("layout.json");
     write_json(&layout, &hollow_layout());
     let mesh = dir.join("hollow.msh");
-    let report = ok(
-        geode(&["mesh", s(&layout), "--mesh-out", s(&mesh)]),
+    let report = ok_status(
+        &geode(&["mesh", s(&layout), "--mesh-out", s(&mesh)]),
         "geode mesh",
     );
     let geo = std::fs::read_to_string(dir.join("hollow.geo")).unwrap();
@@ -539,8 +773,8 @@ fn mesh_and_drive_pierced(dir: &Path, stem: &str, layout: &serde_json::Value) ->
         dir.join(format!("{stem}.leon.json")),
     );
     write_json(&lp, layout);
-    ok(
-        geode(&[
+    ok_status(
+        &geode(&[
             "mesh",
             s(&lp),
             "--mesh-out",
@@ -551,7 +785,7 @@ fn mesh_and_drive_pierced(dir: &Path, stem: &str, layout: &serde_json::Value) ->
         "geode mesh",
     );
     leontovich_variant_of(&spec, &leon, &["m1", "via"]);
-    let report = ok(geode(&["driven", s(&leon)]), "geode driven (Leontovich)");
+    let report = ok_status(&geode(&["driven", s(&leon)]), "geode driven (Leontovich)");
     let (_, r) = l_r(&report);
     assert!(r.is_finite() && r > 0.0, "R = {r}");
     (mesh, r)
@@ -576,7 +810,7 @@ fn sheet_pierced_by_thick_via_is_cut_and_drives_with_leontovich() {
     if !gmsh_or_skip("sheet_pierced_by_thick_via_is_cut_and_drives_with_leontovich") {
         return;
     }
-    let dir = scratch("pierced");
+    let dir = Scratch::new("geode-mesh-", "pierced");
     let pads = serde_json::json!([
         {"name": "a", "outer": rect_json(0.0, 0.0, 10.0, 4.0)},
         {"name": "b", "outer": rect_json(0.0, 6.0, 10.0, 10.0)}
@@ -758,11 +992,11 @@ fn leontovich_variant_of(spec: &Path, out: &Path, expect: &[&str]) {
 }
 
 /// Mesh a spiral layout fixture; return (report, spec path, dir).
-fn mesh_spiral(fixture: &str, tag: &str) -> (serde_json::Value, PathBuf, PathBuf) {
-    let dir = scratch(tag);
+fn mesh_spiral(fixture: &str, tag: &str) -> (serde_json::Value, PathBuf, Scratch) {
+    let dir = Scratch::new("geode-mesh-", tag);
     let (mesh, spec) = (dir.join("spiral.msh"), dir.join("spiral.spec.json"));
-    let report = ok(
-        geode(&[
+    let report = ok_status(
+        &geode(&[
             "mesh",
             s(&fixtures().join(fixture)),
             "--mesh-out",
@@ -826,7 +1060,7 @@ fn assert_spiral_structure(report: &serde_json::Value, spec: &Path) {
     assert!(count("m2") > count("m1") && count("m1") > count("via"));
     assert!(count("port") >= 2 && count("outer_boundary") >= 12);
 
-    let check = ok(geode(&["check", s(spec)]), "geode check");
+    let check = ok_status(&geode(&["check", s(spec)]), "geode check");
     assert_eq!(check["analysis"], "driven");
     assert_eq!(check["ports"][0]["physical_group"], "port");
     assert_eq!(check["ports"][0]["width"], 6.0);
@@ -872,7 +1106,7 @@ fn spiral_smoke_layout_golden() {
     // Coarse physics sanity at 1 GHz with the benchmark's conductor model.
     let leon = dir.join("leontovich.json");
     leontovich_variant(&spec, &leon);
-    let (l, r, q) = l_r_q(&ok(geode(&["driven", s(&leon)]), "geode driven"));
+    let (l, r, q) = l_r_q(&ok_status(&geode(&["driven", s(&leon)]), "geode driven"));
     let (wl, wr, wq) = committed_1ghz("results_smoke.toml");
     eprintln!(
         "smoke layout @ 1 GHz: L {l:.5} nH (committed fixture {wl:.5}, {:+.2}%), \
@@ -907,7 +1141,7 @@ fn spiral_benchmark_layout_within_oracle_bands() {
     // oracle bands and the committed benchmark sweep.
     let leon = dir.join("leontovich.json");
     leontovich_variant(&spec, &leon);
-    let (l, r, q) = l_r_q(&ok(geode(&["driven", s(&leon)]), "geode driven"));
+    let (l, r, q) = l_r_q(&ok_status(&geode(&["driven", s(&leon)]), "geode driven"));
     let (wl, wr, wq) = committed_1ghz("results.toml");
     let spiral = |n_turns: f64| SquareSpiral {
         n_turns,
@@ -950,7 +1184,10 @@ fn spiral_benchmark_layout_within_oracle_bands() {
 
     // (b) The unedited (PEC) starter spec vs the same PEC model on the
     // committed benchmark mesh.
-    let (l_pec, _) = l_r(&ok(geode(&["driven", s(&spec)]), "geode driven (PEC)"));
+    let (l_pec, _) = l_r(&ok_status(
+        &geode(&["driven", s(&spec)]),
+        "geode driven (PEC)",
+    ));
     let mut committed: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(fixtures().join("spiral_golden_benchmark.json")).unwrap(),
     )
@@ -965,8 +1202,8 @@ fn spiral_benchmark_layout_within_oracle_bands() {
     });
     let committed_pec = dir.join("committed_pec.json");
     write_json(&committed_pec, &committed);
-    let (l_ref, _) = l_r(&ok(
-        geode(&["driven", s(&committed_pec)]),
+    let (l_ref, _) = l_r(&ok_status(
+        &geode(&["driven", s(&committed_pec)]),
         "geode driven (committed, PEC)",
     ));
     eprintln!(
@@ -978,4 +1215,207 @@ fn spiral_benchmark_layout_within_oracle_bands() {
         rel(l_pec, l_ref).abs() < 0.02,
         "PEC L off the committed mesh"
     );
+}
+
+/// `scripts/gds2geode-layout.py` (issue #1288): flatten the committed
+/// two-bar GDS (one bar placed through a sub-cell three times) to layout
+/// JSON with KLayout and check `geode mesh` accepts it. Layout
+/// validation runs before Gmsh is looked up, so an empty `PATH`
+/// reaching `gmsh_not_found` proves the layout parsed and validated.
+/// Skips loudly when `klayout` is not on `PATH` (never a silent pass);
+/// `GEODE_REQUIRE_KLAYOUT=1` turns the skip into a failure.
+#[test]
+fn gds_script_emits_a_layout_geode_mesh_accepts() {
+    let klayout = Command::new("klayout").arg("-v").output();
+    if klayout.is_err() {
+        assert!(
+            std::env::var_os("GEODE_REQUIRE_KLAYOUT").is_none(),
+            "klayout required (GEODE_REQUIRE_KLAYOUT) but not on PATH"
+        );
+        eprintln!("SKIPPED gds_script_emits_a_layout_geode_mesh_accepts: no `klayout` on PATH");
+        return;
+    }
+    let root = manifest_dir().join("../..");
+    let gds = fixtures().join("gds");
+    let dir = Scratch::new("geode-mesh-", "gds-script");
+    let layout = dir.join("layout.json");
+    let run = Command::new("klayout")
+        .args(["-b", "-r"])
+        .arg(root.join("scripts/gds2geode-layout.py"))
+        .arg("-rd")
+        .arg(format!("gds={}", s(&gds.join("two_bars.gds"))))
+        .arg("-rd")
+        .arg("cell=TOP")
+        .arg("-rd")
+        .arg(format!("layermap={}", s(&gds.join("two_bars.layermap"))))
+        .arg("-rd")
+        .arg(format!("out={}", s(&layout)))
+        .output()
+        .expect("spawn klayout");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&layout).unwrap()).unwrap();
+    assert_eq!(v["length_unit_m"], 1e-6);
+    let cond = v["conductors"].as_array().unwrap();
+    assert_eq!(cond.len(), 1, "layer 99 is absent from the GDS and skipped");
+    assert_eq!(cond[0]["name"], "TopMetal1");
+    // Three flattened 10 x 2 um bars (one via an instance of SUB each).
+    let polys = cond[0]["polygons"].as_array().unwrap();
+    assert_eq!(polys.len(), 3);
+    for p in polys {
+        let xs: Vec<f64> = p["outer"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pt| pt[0].as_f64().unwrap())
+            .collect();
+        let w = xs.iter().cloned().fold(f64::MIN, f64::max)
+            - xs.iter().cloned().fold(f64::MAX, f64::min);
+        assert!((w - 10.0).abs() < 1e-9, "bar width {w}");
+    }
+
+    let out = Command::new(env!("CARGO_BIN_EXE_geode"))
+        .args([
+            "mesh",
+            s(&layout),
+            "--analysis",
+            "capacitance",
+            "--mesh-out",
+            s(&dir.join("m.msh")),
+        ])
+        .env("PATH", "")
+        .env_remove("GEODE_GMSH")
+        .output()
+        .unwrap();
+    assert_error(&out, "gmsh_not_found");
+}
+
+/// `scripts/ihp-inductor/run_flow.py` (issue #1288): the IHP inductor
+/// verification flow's contract, driven with stub tools. A run passes only
+/// when the GDS identity check, the KLayout conversion, `geode mesh` and
+/// `geode check` all succeed and the check report's edge DOF count reaches
+/// `dof.txt` and `summary.json`; a GDS of another hash, or a failing
+/// `geode`, is never a pass. The cases are the `RunFlowWithStubTools` class
+/// of `scripts/ihp-inductor/test_run_flow.py`, which shares its stubs and
+/// readers with the real-KLayout cases and needs no KLayout; it writes its
+/// stub executables under `TMPDIR`, here Cargo's target directory, which is
+/// executable where a hardened `/tmp` is not. Skips loudly without
+/// `python3` (`GEODE_REQUIRE_PYTHON=1` turns the skip into a failure).
+#[test]
+fn ihp_inductor_flow_records_the_dof_and_never_passes_a_failed_step() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        assert!(
+            std::env::var_os("GEODE_REQUIRE_PYTHON").is_none(),
+            "python3 required (GEODE_REQUIRE_PYTHON) but not on PATH"
+        );
+        eprintln!(
+            "SKIPPED ihp_inductor_flow_records_the_dof_and_never_passes_a_failed_step: no \
+             `python3` on PATH"
+        );
+        return;
+    }
+    let out = Command::new("python3")
+        .arg(
+            manifest_dir()
+                .join("../..")
+                .join("scripts/ihp-inductor/test_run_flow.py"),
+        )
+        .arg("RunFlowWithStubTools")
+        .arg("-v")
+        .env("TMPDIR", env!("CARGO_TARGET_TMPDIR"))
+        .output()
+        .expect("spawn python3");
+    let log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{log}");
+    assert!(!log.contains("Ran 0 tests"), "{log}");
+}
+
+/// A small substrate + sheet cell for the periodic layout option
+/// (Epic #837 Phase 4a, issue #1315).
+fn periodic_layout(axes: &[&str]) -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": 1,
+        "length_unit_m": 1e-6,
+        "dielectrics": [
+            {"name": "substrate", "z_bottom": -10, "thickness": 10, "eps_r": [11.9, 0]},
+            {"name": "air", "z_bottom": 0, "thickness": 20}
+        ],
+        "conductors": [{"name": "m1", "z_bottom": 1, "polygons": [
+            {"name": "a", "outer": [[0, 0], [10, 0], [10, 4], [0, 4]]}]}],
+        "margin": 5,
+        "periodic": axes,
+        "mesh": {"size_max": 5, "size_conductor": 1}
+    })
+}
+
+/// Real-Gmsh check of the `Periodic Surface ... Translate` convention the
+/// `.geo` goldens cannot exercise (issue #1315): `geode mesh --analysis
+/// eigen` then `geode check` must pair every periodic wall with the
+/// *declared* translation (`translation_inferred = false`), without
+/// snapping any node. A wrong sign or axis fails `check` loudly.
+#[test]
+fn periodic_layouts_mesh_and_check_with_declared_translations() {
+    if !gmsh_or_skip("periodic_layouts_mesh_and_check_with_declared_translations") {
+        return;
+    }
+    // (axes, expected (master, slave, translation) per pair; cell = 20 x 14)
+    type ExpectedPair = (&'static str, &'static str, [f64; 3]);
+    let cases: [(&[&str], &[ExpectedPair]); 2] = [
+        (&["x"], &[("x_lo", "x_hi", [20.0, 0.0, 0.0])]),
+        (
+            &["x", "y"],
+            &[
+                ("x_lo", "x_hi", [20.0, 0.0, 0.0]),
+                ("y_lo", "y_hi", [0.0, 14.0, 0.0]),
+            ],
+        ),
+    ];
+    for (axes, expect) in cases {
+        let tag = format!("periodic-{}", axes.join(""));
+        let dir = Scratch::new("geode-mesh-", &tag);
+        let layout = dir.join("layout.json");
+        write_json(&layout, &periodic_layout(axes));
+        let (mesh, spec) = (dir.join("p.msh"), dir.join("p.spec.json"));
+        let report = ok_status(
+            &geode(&[
+                "mesh",
+                s(&layout),
+                "--analysis",
+                "eigen",
+                "--mesh-out",
+                s(&mesh),
+                "--spec-out",
+                s(&spec),
+            ]),
+            "geode mesh --analysis eigen",
+        );
+        assert_eq!(report["kind"], "mesh", "{axes:?}");
+
+        let check = ok_status(&geode(&["check", s(&spec)]), "geode check");
+        assert_eq!(check["kind"], "check", "{axes:?}");
+        let periodic = &check["periodic"];
+        let pairs = periodic["pairs"].as_array().expect("periodic.pairs");
+        assert_eq!(pairs.len(), expect.len(), "{axes:?}: {periodic:#}");
+        for (pair, (master, slave, t)) in pairs.iter().zip(expect) {
+            assert_eq!(pair["master"], *master, "{axes:?}");
+            assert_eq!(pair["slave"], *slave, "{axes:?}");
+            assert_eq!(pair["translation_inferred"], false, "{axes:?}: {pair:#}");
+            assert_eq!(pair["n_snapped"], 0, "{axes:?}: {pair:#}");
+            for (got, want) in pair["translation"].as_array().unwrap().iter().zip(t) {
+                assert_eq!(got.as_f64().unwrap(), *want, "{axes:?}: {pair:#}");
+            }
+        }
+        assert!(
+            periodic["warnings"].as_array().unwrap().is_empty(),
+            "{axes:?}: {periodic:#}"
+        );
+    }
 }

@@ -29,8 +29,11 @@
 //! is this file's `--nocapture` output.
 #![allow(clippy::needless_range_loop)]
 
+mod common;
+
 use std::f64::consts::PI;
 
+use common::{Lcg, norm, spmv};
 use geode_core::analytic::slotless_pm::MU_0;
 use geode_core::analytic::waveguide::TriMesh;
 use geode_core::assembly::magnetostatic::radial_magnetization_source;
@@ -202,34 +205,8 @@ fn rel_diff(a: &[f64], b: &[f64]) -> f64 {
     (num / den).sqrt()
 }
 
-fn norm(v: &[f64]) -> f64 {
-    v.iter().map(|x| x * x).sum::<f64>().sqrt()
-}
-
 fn orders(step_max: usize) -> Vec<usize> {
     (3..=step_max).step_by(6).collect()
-}
-
-struct Lcg(u64);
-impl Lcg {
-    fn next(&mut self) -> f64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        ((self.0 >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0
-    }
-}
-
-fn spmv(k: &faer::sparse::SparseColMat<usize, f64>, x: &[f64]) -> Vec<f64> {
-    let kr = k.as_ref();
-    let mut out = vec![0.0; kr.nrows()];
-    for j in 0..kr.ncols() {
-        for idx in kr.col_ptr()[j]..kr.col_ptr()[j + 1] {
-            out[kr.row_idx()[idx]] += kr.val()[idx] * x[j];
-        }
-    }
-    out
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -431,6 +408,42 @@ fn saddle_tangent_fd_check() {
 // ─────────────────────────────────────────────────────────────────────
 // 4. Coupling torque vs the energy derivative and Arkkio
 // ─────────────────────────────────────────────────────────────────────
+
+/// The sparse-column constraint path in `solve_constrained` must agree with
+/// the dense formulation `C = Pᵀ G` (`reduced_constraints`) to round-off: the
+/// converged state satisfies the dense KKT conditions `R + C λ = 0`,
+/// `Cᵀ a + d = 0`, and `C` is exactly the sparse columns' dense expansion.
+#[test]
+fn sparse_constraints_match_dense_kkt() {
+    let n = 24usize;
+    let k = n as i64 + 5;
+    let m = sector_mesh(n, 1);
+    let ords = orders(45);
+    let hp = problem(&m, CouplingMode::Harmonic(ords.clone()));
+    let sol = hp.solve_at(k, &tight(), None).unwrap();
+    let (_mesh, sys) = hp.system_at(k).unwrap();
+    let g = hp.band().harmonic_constraints(k, &ords, false).unwrap();
+    let (c, d) = sys.reduced_constraints(&g).unwrap();
+    let a = sys.restrict(sol.a_z());
+    let mut r = sys.residual(&sys.lift(&a));
+    let r_scale = norm(&r);
+    for j in 0..c.ncols() {
+        for i in 0..r.len() {
+            r[i] += c[(i, j)] * sol.multipliers[j];
+        }
+    }
+    let stationarity = norm(&r) / r_scale.max(1e-300);
+    let viol = (0..c.ncols())
+        .map(|j| ((0..a.len()).map(|i| c[(i, j)] * a[i]).sum::<f64>() + d[j]).abs())
+        .fold(0.0_f64, f64::max);
+    let a_scale = a.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    println!("\n[sparse C] KKT stationarity {stationarity:.3e}, constraint violation {viol:.3e}");
+    assert!(stationarity < 1e-8, "dense stationarity {stationarity:e}");
+    assert!(
+        viol <= 1e-10 * a_scale.max(1e-300),
+        "dense violation {viol:e}"
+    );
+}
 
 #[test]
 fn coupling_torque_matches_energy_derivative() {

@@ -2,20 +2,17 @@
 //! Phase 5): the spec's optional `sensitivity` section
 //! ([`crate::spec::SensitivitySpec`], resolved to
 //! [`crate::problem::SensitivityTarget`]) adds a `sensitivities` block
-//! ([`SensitivityReport`]) to the capacitance, inductance, eigen and driven
+//! ([`SensitivityReport`]) to the capacitance, conduction, inductance, eigen and driven
 //! reports.
 //!
 //! No new adjoint math lives here: each analysis wires the library's
 //! existing FD-validated gradient (Epic #569) and only aggregates / scales
 //! it.
 //!
-//! * **Capacitance** (one terminal) —
-//!   [`geode_core::adjoint::capacitance_adjoint_gradient_p2`]: the
-//!   two-terminal **P2** capacitance `C = 2W/V²` and `∂C/∂ε_k` from one
-//!   forward + one adjoint solve. The P2 `C` is the observable, named
-//!   `"c_farad_p2"` (reported per entry) to distinguish it from the
-//!   report's `c_farad`, which is the P1 extraction and differs by the P1
-//!   discretization error.
+//! * **Capacitance** — [`geode_core::adjoint::capacitance_matrix_gradient_p2`]
+//!   contracts the unit-voltage P2 fields for every Maxwell matrix entry.
+//!   The observable `"c_farad_p2"` distinguishes these values from the
+//!   report's P1 `c_farad` matrix.
 //! * **Inductance** —
 //!   [`geode_core::adjoint::inductance_adjoint_sensitivity`]: the full
 //!   `∂L_ij/∂ν_k` tensor from the self-adjoint energy form (no extra
@@ -26,6 +23,12 @@
 //!   the simple-eigenvalue gap guard), chained through
 //!   [`geode_core::eigen::transmon::frequency_hz_from_lambda`]:
 //!   `f = c√λ/(2πL)` ⇒ `∂f/∂ε = (f / 2λ) ∂λ/∂ε`.
+//! * **Eigen** (lossy / open, issue #1329) —
+//!   [`geode_core::eigen::sensitivity::LossyEigenSensitivity`]: the
+//!   unconjugated Hellmann–Feynman `∂λ/∂ε = −λ xᵀM_k x` on the
+//!   complex-symmetric pencil (`xᵀMx = 1`), chained to `∂f/∂ε` and the
+//!   cancellation-free `∂Q/∂ε` (`q_gradient`). A box UPML is frozen at the
+//!   shift (fixed `Λ`), and the FD check re-solves the same frozen pencil.
 //!
 //! * **Driven** (one lumped port, issue #739) —
 //!   [`geode_core::driven::adjoint::driven_material_adjoint_gradient_ports`]
@@ -55,23 +58,32 @@ use std::time::Instant;
 
 use burn::tensor::backend::BackendTypes;
 use faer::c64;
-use geode_core::adjoint::{capacitance_adjoint_gradient_p2, inductance_adjoint_sensitivity};
-use geode_core::assembly::electrostatic::{Electrode, assemble_electrostatic_p2};
+use geode_core::adjoint::{capacitance_matrix_gradient_p2, inductance_adjoint_sensitivity};
+use geode_core::assembly::conduction::{
+    ConductionOptions, ConductionTerminal, assemble_conduction,
+};
+use geode_core::assembly::electrostatic::{
+    ElectrostaticError, assemble_electrostatic_p2_sheets, extract_capacitance_p2_dofs,
+};
 use geode_core::assembly::magnetostatic3d::{
     CurrentTerminal, assemble_magnetostatic3d, extract_inductance,
 };
+use geode_core::assembly::nedelec::tet_centroids;
+use geode_core::constants::C_M_PER_S;
 use geode_core::driven::adjoint::driven_material_adjoint_gradient_ports;
 use geode_core::driven::extraction::{s_parameter_operator, s_parameter_point, s11_sq_objective};
 use geode_core::driven::ports::assemble_port_flux;
 use geode_core::driven::solve::{CurrentSource, DrivenBcs, DrivenMaterials, SolverMode};
-use geode_core::eigen::sensitivity::EigenSensitivity;
+use geode_core::eigen::sensitivity::{
+    EigenSensitivity, LossyEigenSensitivity, eps_direction_mass, region_eps_direction,
+};
 use geode_core::eigen::transmon::frequency_hz_from_lambda;
 
 use crate::backend::CompiledBackend;
 use crate::error::CliError;
 use crate::problem::{CapacitanceTarget, Problem, SensitivityTarget};
 use crate::report::{
-    FdCheckSummary, SensitivityEntry, SensitivityParameterSummary, SensitivityReport,
+    FdCheckSummary, SensitivityEntry, SensitivityParameterSummary, SensitivityReport, WarningResult,
 };
 use crate::spec::SensitivityParameterKind;
 
@@ -85,9 +97,15 @@ pub const FD_SCALE_FLOOR: f64 = 1e-2;
 /// component (e.g. a mutual inductance w.r.t. a region only one path's
 /// field fills) from being judged against central-difference round-off.
 pub fn rel_error(a: f64, b: f64, floor: f64) -> f64 {
+    if !a.is_finite() || !b.is_finite() || !floor.is_finite() {
+        return f64::NAN;
+    }
     let scale = a.abs().max(b.abs()).max(floor);
     if scale == 0.0 {
         0.0
+    } else if a.is_sign_negative() != b.is_sign_negative() {
+        // Scale first when subtraction could overflow.
+        a.abs() / scale + b.abs() / scale
     } else {
         (a - b).abs() / scale
     }
@@ -116,6 +134,46 @@ pub(crate) fn with_region_value(
         .collect()
 }
 
+/// The two bypass-mode warnings of a driven sensitivity under
+/// `sweep.adaptive` (Epic #841 Phase 4, issue #1627): which rows carry
+/// gradients and that those are full-order solves
+/// (`sensitivity_full_order_gradients`), and the cost note when no
+/// `sensitivity.frequencies` restricts the set
+/// (`sensitivity_full_order_cost`). `frequency_indices` are the
+/// differentiated frequencies (the resolved `sensitivity.frequencies`,
+/// else every swept frequency).
+pub(crate) fn bypass_warnings(p: &Problem, frequency_indices: &[usize]) -> Vec<WarningResult> {
+    let hz: Vec<String> = frequency_indices
+        .iter()
+        .map(|&fi| format!("{}", p.frequencies[fi].hz))
+        .collect();
+    let mut out = vec![WarningResult {
+        kind: "sensitivity_full_order_gradients",
+        wave_port: None,
+        physical_group: None,
+        message: format!(
+            "`sweep.adaptive`: the sweep's `results` rows may be reduced-order interpolations \
+             (full-order only at its snapshot / fallback rows) — the sensitivity gradients at \
+             {} Hz are independent full-order solves (Epic #841 Phase 4)",
+            hz.join(", ")
+        ),
+    }];
+    if frequency_indices.len() == p.frequencies.len() {
+        out.push(WarningResult {
+            kind: "sensitivity_full_order_cost",
+            wave_port: None,
+            physical_group: None,
+            message: format!(
+                "`sweep.adaptive` with no `sensitivity.frequencies`: the gradients run a \
+                 full-order solve at every one of the {} swept frequencies, at the dense \
+                 sweep's cost — name `sensitivity.frequencies` to differentiate a subset",
+                p.frequencies.len()
+            ),
+        });
+    }
+    out
+}
+
 /// Wrap gradients into the report, running the FD self-check with
 /// `forward(parameter, perturbed_value)` (component values in the
 /// observable unit, same order as `g.components`) when requested.
@@ -126,6 +184,7 @@ fn finish(
     observable_unit: &'static str,
     method: &'static str,
     g: Gradients,
+    energy_matrix_order: Option<usize>,
     describe: impl Fn(&[usize]) -> String,
     mut forward: impl FnMut(usize, f64) -> Result<Vec<f64>, CliError>,
     t0: Instant,
@@ -151,6 +210,10 @@ fn finish(
                 frequency_hz: None,
                 fd_gradient: None,
                 fd_rel_error: None,
+                q_value: None,
+                q_gradient: None,
+                q_fd_gradient: None,
+                q_fd_rel_error: None,
             });
         }
     }
@@ -163,12 +226,44 @@ fn finish(
             for (k, prm) in sens.parameters.iter().enumerate() {
                 let h = step * prm.value.abs();
                 let (p_plus, p_minus) = (prm.value + h, prm.value - h);
+                let width = p_plus - p_minus;
+                if !(p_minus < prm.value && prm.value < p_plus && width.is_finite()) {
+                    return Err(CliError::FdCheckFailed {
+                        detail: format!(
+                            "relative step {step:e} does not give distinct finite perturbations around {} for parameter `{}`",
+                            prm.value, prm.physical_group
+                        ),
+                        tolerance: tol,
+                    });
+                }
                 let plus = forward(k, p_plus)?;
                 let minus = forward(k, p_minus)?;
                 for c in 0..n_comp {
-                    let fd = (plus[c] - minus[c]) / (p_plus - p_minus);
+                    let fd = (plus[c] - minus[c]) / width;
                     let e = &mut entries[k * n_comp + c];
-                    let floor = FD_SCALE_FLOOR * (e.value / prm.value).abs();
+                    // Scale first to avoid overflow in resistance / sigma.
+                    // A tiny numerator can divide first to avoid underflow.
+                    let value = e.value.abs();
+                    let parameter = prm.value.abs();
+                    let floor = if value >= f64::MIN_POSITIVE / FD_SCALE_FLOOR {
+                        FD_SCALE_FLOOR * value / parameter
+                    } else {
+                        FD_SCALE_FLOOR * (value / parameter)
+                    };
+                    // In an energy Gram matrix a transfer entry can cancel to
+                    // zero. Cauchy-Schwarz bounds its contraction scale by
+                    // the geometric mean of the two driving-point energies.
+                    let mut floor = floor;
+                    if let Some(n) = energy_matrix_order
+                        && c / n != c % n
+                    {
+                        let (i, j) = (c / n, c % n);
+                        let noise = |values: &[f64]| {
+                            (f64::EPSILON * values[i * n + i].sqrt()) * values[j * n + j].sqrt()
+                        };
+                        let fd_noise = (noise(&plus) + noise(&minus)) / width;
+                        floor = floor.max((fd_noise / tol).min(f64::MAX));
+                    }
                     let rel = rel_error(e.gradient, fd, floor);
                     // A NaN disagreement ranks as the worst possible.
                     let key = if rel.is_nan() { f64::INFINITY } else { rel };
@@ -217,7 +312,7 @@ fn finish(
                 axis: None,
                 pinned: Vec::new(),
                 moved_groups: None,
-                unit: None,
+                unit: (p.kind == SensitivityParameterKind::Sigma).then_some("S/m"),
             })
             .collect(),
         entries,
@@ -229,7 +324,109 @@ fn finish(
     })
 }
 
-/// `∂C/∂ε_r` of the two-terminal (one terminal + ground) P2 capacitance.
+/// Report the forward energy contractions in SI. Both observables share
+/// the same perturbed matrix solves, including the original scaled r_ext.
+pub fn conduction(
+    p: &Problem,
+    sens: &SensitivityTarget,
+    terminals: &[ConductionTerminal],
+    g: &[Vec<f64>],
+    resistance: Option<f64>,
+    dg: &[Vec<Vec<f64>>],
+) -> Result<(SensitivityReport, Option<SensitivityReport>), CliError> {
+    let t0 = Instant::now();
+    let mesh = &p.tagged.mesh;
+    let scale = p.length_unit_m();
+    let sigma = &p
+        .conduction
+        .as_ref()
+        .expect("resolved conduction")
+        .sigma_s_m;
+    let n = terminals.len();
+    // The core certifies the regional integral in mesh units. Apply the
+    // same representability requirement after converting to SI, before
+    // either report can treat a rounded-away derivative as a genuine zero.
+    let grad = dg
+        .iter()
+        .zip(&sens.parameters)
+        .map(|(matrix, prm)| scale_gradient(matrix, scale, &prm.physical_group, "conductivity"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let resistance_gradients = resistance.map(|r| Gradients {
+        components: vec![(vec![], r)],
+        grad: grad.iter().map(|d| vec![-(d[0] * r) * r]).collect(),
+    });
+    let gradients = Gradients {
+        components: (0..n * n)
+            .map(|c| (vec![c / n, c % n], g[c / n][c % n]))
+            .collect(),
+        grad,
+    };
+    let mut perturbed_r = std::collections::HashMap::new();
+    let forward = |k: usize, value: f64| -> Result<Vec<f64>, CliError> {
+        let shifted =
+            with_region_value(sigma, &sens.region_of_tet, sens.parameters[k].region, value);
+        let system = assemble_conduction(mesh, &shifted, terminals, ConductionOptions::default())?;
+        let matrix = system.conductance_matrix(mesh)?;
+        let values: Vec<_> = matrix.g.iter().flatten().map(|x| x * scale).collect();
+        if resistance.is_some() {
+            perturbed_r.insert((k, value.to_bits()), values[0].recip());
+        }
+        Ok(values)
+    };
+    let conductance = finish(
+        sens,
+        "g_siemens",
+        "S",
+        "self_adjoint_energy",
+        gradients,
+        Some(n),
+        |ij| format!("G[{}][{}]", terminals[ij[0]].name, terminals[ij[1]].name),
+        forward,
+        t0,
+    )?;
+    let Some(gradients) = resistance_gradients else {
+        return Ok((conductance, None));
+    };
+    let mut report = finish(
+        sens,
+        "resistance_ohm",
+        "ohm",
+        "self_adjoint_energy",
+        gradients,
+        None,
+        |_| "resistance_ohm".into(),
+        |k, value| Ok(vec![perturbed_r[&(k, value.to_bits())]]),
+        Instant::now(),
+    )?;
+    if let Some(fd) = &mut report.fd_check {
+        fd.n_forward_solves = 0; // counted in the conductance check
+    }
+    Ok((conductance, Some(report)))
+}
+
+/// Convert a regional energy derivative to SI without losing a nonzero entry.
+fn scale_gradient(
+    matrix: &[Vec<f64>],
+    scale: f64,
+    region: &str,
+    quantity: &str,
+) -> Result<Vec<f64>, CliError> {
+    let n = matrix.len();
+    let mut result = Vec::with_capacity(n * n);
+    for (c, &value) in matrix.iter().flatten().enumerate() {
+        let scaled = value * scale;
+        if value != 0.0 && scaled.abs() < f64::MIN_POSITIVE {
+            return Err(ElectrostaticError::NotConverged(format!(
+                "unresolved {quantity} sensitivity in region `{region}`, drives ({}, {}): energy underflow in SI",
+                c / n, c % n
+            )).into());
+        }
+        result.push(scaled);
+    }
+    Ok(result)
+}
+
+/// Regional permittivity derivatives of the P2 Maxwell capacitance matrix.
 pub fn capacitance(
     p: &Problem,
     target: &CapacitanceTarget,
@@ -238,31 +435,60 @@ pub fn capacitance(
     let t0 = Instant::now();
     let mesh = &p.tagged.mesh;
     let scale = p.length_unit_m();
-    // `problem::load` enforced exactly one terminal for a sensitivity spec.
-    let electrodes = [Electrode {
-        name: target.terminals[0].surface.name.clone(),
-        nodes: target.terminals[0].nodes.clone(),
-        voltage: 1.0,
-    }];
+    let n = target.terminals.len();
+    let electrodes = target.electrodes();
+    let triangles: Vec<_> = target
+        .terminals
+        .iter()
+        .map(|term| term.surface.triangles.as_slice())
+        .collect();
+    let ground_triangles: Vec<_> = target
+        .ground
+        .iter()
+        .flat_map(|g| &g.surface.triangles)
+        .copied()
+        .collect();
+    let rho = vec![0.0; mesh.n_tets()];
+    let assemble = |eps: &[f64]| {
+        assemble_electrostatic_p2_sheets(
+            mesh,
+            eps,
+            &rho,
+            &electrodes,
+            &triangles,
+            &target.ground_nodes,
+            &ground_triangles,
+        )
+    };
     let eps_r: Vec<f64> = p.eps.iter().map(|e| e.re).collect();
-    let res = capacitance_adjoint_gradient_p2(
-        mesh,
-        &eps_r,
-        &electrodes,
-        &target.ground_nodes,
-        &sens.region_of_tet,
-        sens.n_regions,
-    )?;
+    let (sys, dofs) = assemble(&eps_r)?;
+    let res =
+        capacitance_matrix_gradient_p2(mesh, &sys, &dofs, &sens.region_of_tet, sens.n_regions)?;
     let g = Gradients {
-        components: vec![(Vec::new(), res.capacitance * scale)],
+        components: res
+            .matrix
+            .c
+            .iter()
+            .flatten()
+            .enumerate()
+            .map(|(c, value)| {
+                let index = if n == 1 { vec![] } else { vec![c / n, c % n] };
+                (index, value * scale)
+            })
+            .collect(),
         grad: sens
             .parameters
             .iter()
-            .map(|prm| vec![res.grad[prm.region] * scale])
-            .collect(),
+            .map(|prm| {
+                scale_gradient(
+                    &res.grad[prm.region],
+                    scale,
+                    &prm.physical_group,
+                    "permittivity",
+                )
+            })
+            .collect::<Result<_, _>>()?,
     };
-    // FD: the shipped P2 forward (assemble → solve → C = 2W/V²).
-    let rho = vec![0.0_f64; mesh.n_tets()];
     let forward = |k: usize, value: f64| -> Result<Vec<f64>, CliError> {
         let er = with_region_value(
             &eps_r,
@@ -270,9 +496,9 @@ pub fn capacitance(
             sens.parameters[k].region,
             value,
         );
-        let sys = assemble_electrostatic_p2(mesh, &er, &rho, &electrodes, &target.ground_nodes)?;
-        let u = sys.solve()?;
-        Ok(vec![2.0 * sys.field_energy(&u) * scale])
+        let (sys, dofs) = assemble(&er)?;
+        let matrix = extract_capacitance_p2_dofs(&sys, &dofs)?;
+        Ok(matrix.c.iter().flatten().map(|v| v * scale).collect())
     };
     finish(
         sens,
@@ -280,7 +506,11 @@ pub fn capacitance(
         "F",
         "adjoint_p2",
         g,
-        |_| format!("C({})", electrodes[0].name),
+        Some(n),
+        |ij| match ij {
+            [i, j] => format!("C[{}][{}]", electrodes[*i].name, electrodes[*j].name),
+            _ => format!("C({})", electrodes[0].name),
+        },
         forward,
         t0,
     )
@@ -310,9 +540,9 @@ pub fn inductance(
     )?;
     let n = terminals.len();
     let mut components = Vec::with_capacity(n * n);
-    for i in 0..n {
-        for j in 0..n {
-            components.push((vec![i, j], res.l[i][j] * scale));
+    for (i, row) in res.l.iter().enumerate().take(n) {
+        for (j, l_ij) in row.iter().enumerate().take(n) {
+            components.push((vec![i, j], l_ij * scale));
         }
     }
     let grad = sens
@@ -350,6 +580,7 @@ pub fn inductance(
         "H",
         "self_adjoint_energy",
         g,
+        None,
         |idx| format!("L[{}][{}]", names[idx[0]], names[idx[1]]),
         forward,
         t0,
@@ -431,18 +662,205 @@ pub fn eigen(
         "Hz",
         "hellmann_feynman",
         g,
+        None,
         |idx| format!("mode {} frequency", idx[0]),
         forward,
         t0,
     )
 }
 
+/// `∂f/∂ε_r` and `∂Q/∂ε_r` of the `sensitivity.modes` resonances of a
+/// **lossy / open** cavity (issue #1329): the unconjugated Hellmann–Feynman
+/// `∂λ/∂ε = −λ xᵀ M_k x` on the complex-symmetric pencil
+/// ([`LossyEigenSensitivity`]), chained through `k₀ = √λ` to
+/// `f = Re k₀ · c / (2π L)` and the cancellation-free `Q`. `lambdas` /
+/// `vectors` are every returned mode's complex eigenvalue and bilinear-`M`
+/// normalized interior eigenvector (`xᵀ M x = 1`). The parameter is the real
+/// part of a region's `ε_r` (its `Im ε_r` is held fixed). A box-UPML stretch
+/// is frozen at the shift (fixed `Λ`), so `ε_tensor = ε Λ` is linear in the
+/// scalar `ε`. `resolve(eps)` re-solves the same frozen pencil for the FD
+/// check and returns its complex eigenvalues.
+pub fn eigen_lossy(
+    p: &Problem,
+    lambdas: &[c64],
+    vectors: &[&[c64]],
+    sens: &SensitivityTarget,
+    mut resolve: impl FnMut(&[c64]) -> Result<Vec<c64>, CliError>,
+) -> Result<SensitivityReport, CliError> {
+    let t0 = Instant::now();
+    let mesh = &p.tagged.mesh;
+    let k0_to_hz = C_M_PER_S / (2.0 * std::f64::consts::PI * p.length_unit_m());
+    let device = <CompiledBackend as BackendTypes>::Device::default();
+    let shift_k0 = p.eigen.as_ref().map_or(1.0, |t| t.shift.k0);
+
+    // Direction tensors ∂ε_tensor/∂ε_k per design region.
+    let unit_tensors = p.needs_tensor_materials().then(|| {
+        let unit = vec![c64::new(1.0, 0.0); mesh.n_tets()];
+        p.material_tensors(&unit, &tet_centroids(mesh), shift_k0).0
+    });
+    let zero_t = [[c64::new(0.0, 0.0); 3]; 3];
+    let dm: Vec<_> = sens
+        .parameters
+        .iter()
+        .map(|prm| -> Result<_, CliError> {
+            let dir: Vec<[[c64; 3]; 3]> = match &unit_tensors {
+                Some(unit) => unit
+                    .iter()
+                    .enumerate()
+                    .map(|(t, &u)| {
+                        // `eps_r_diag` tets ignore the scalar ε.
+                        let live = sens.region_of_tet[t] == prm.region
+                            && p.eps_diag.get(t).copied().flatten().is_none();
+                        if live { u } else { zero_t }
+                    })
+                    .collect(),
+                None => region_eps_direction(&sens.region_of_tet, prm.region),
+            };
+            eps_direction_mass::<CompiledBackend>(mesh, &dir, &p.pec_mask, &device)
+                .map_err(CliError::EigenSensitivity)
+        })
+        .collect::<Result<_, _>>()?;
+
+    let mut components = Vec::with_capacity(sens.modes.len());
+    let mut q_base: Vec<Option<f64>> = Vec::with_capacity(sens.modes.len());
+    // grad[parameter][component] of f and Q.
+    let mut dfreq = vec![Vec::new(); sens.parameters.len()];
+    let mut dqual = vec![Vec::new(); sens.parameters.len()];
+    for &m in &sens.modes {
+        let es = LossyEigenSensitivity {
+            lambdas,
+            mode_index: m,
+            eigenvector: vectors[m],
+            min_rel_gap: sens.min_rel_gap,
+        };
+        let mut f0 = 0.0;
+        let mut q0 = f64::INFINITY;
+        for (k, dmk) in dm.iter().enumerate() {
+            let dl = es
+                .dlambda(None, Some(dmk.as_ref()))
+                .map_err(CliError::EigenSensitivity)?;
+            let g = es
+                .observable_gradient(dl)
+                .map_err(CliError::EigenSensitivity)?;
+            f0 = g.k0.re * k0_to_hz;
+            q0 = g.q;
+            dfreq[k].push(g.dk0.re * k0_to_hz);
+            dqual[k].push(g.dq);
+        }
+        components.push((vec![m], f0));
+        q_base.push(q0.is_finite().then_some(q0));
+    }
+    let g = Gradients {
+        components,
+        grad: dfreq,
+    };
+
+    // FD: re-solve the frozen pencil with the region's Re ε moved (Im ε,
+    // the UPML stretch and the shift unchanged) and follow each mode to
+    // the nearest perturbed eigenvalue. The Q's ride along in a cache so
+    // the Q check costs no extra solve.
+    let base: Vec<c64> = sens.modes.iter().map(|&m| lambdas[m]).collect();
+    let cache: std::cell::RefCell<std::collections::HashMap<(usize, u64), Vec<f64>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    let forward = |k: usize, value: f64| -> Result<Vec<f64>, CliError> {
+        let region = sens.parameters[k].region;
+        let eps: Vec<c64> = p
+            .eps
+            .iter()
+            .zip(&sens.region_of_tet)
+            .map(|(&e, &r)| {
+                if r == region {
+                    c64::new(value, e.im)
+                } else {
+                    e
+                }
+            })
+            .collect();
+        let solved = resolve(&eps)?;
+        let mut f = Vec::with_capacity(base.len());
+        let mut q = Vec::with_capacity(base.len());
+        for &l0 in &base {
+            let nearest = solved
+                .iter()
+                .copied()
+                .min_by(|a, b| (a - l0).norm().total_cmp(&(b - l0).norm()))
+                .unwrap_or(c64::new(f64::NAN, f64::NAN));
+            let (re, im) = geode_util::eigen::k_from_lambda(nearest);
+            f.push(re * k0_to_hz);
+            q.push(geode_util::eigen::q_factor(c64::new(re, im)));
+        }
+        cache.borrow_mut().insert((k, value.to_bits()), q);
+        Ok(f)
+    };
+    let mut report = finish(
+        sens,
+        "frequency_hz",
+        "Hz",
+        "hellmann_feynman_unconjugated",
+        g,
+        None,
+        |idx| format!("mode {} frequency", idx[0]),
+        forward,
+        t0,
+    )?;
+
+    // Q alongside f: value and ∂Q/∂p on every entry, then the Q FD check.
+    let n_comp = sens.modes.len();
+    for (k, row) in dqual.iter().enumerate() {
+        for (c, dq) in row.iter().enumerate() {
+            let e = &mut report.entries[k * n_comp + c];
+            e.q_value = q_base[c];
+            e.q_gradient = *dq;
+        }
+    }
+    if let Some((step, tol)) = sens.fd_check {
+        let cache = cache.borrow();
+        for (k, prm) in sens.parameters.iter().enumerate() {
+            let h = step * prm.value.abs();
+            let (p_plus, p_minus) = (prm.value + h, prm.value - h);
+            let (Some(plus), Some(minus)) = (
+                cache.get(&(k, p_plus.to_bits())),
+                cache.get(&(k, p_minus.to_bits())),
+            ) else {
+                continue;
+            };
+            for c in 0..n_comp {
+                let e = &mut report.entries[k * n_comp + c];
+                let (Some(q), Some(dq)) = (e.q_value, e.q_gradient) else {
+                    continue;
+                };
+                let fd = (plus[c] - minus[c]) / (p_plus - p_minus);
+                let floor = FD_SCALE_FLOOR * (q / prm.value).abs();
+                let rel = rel_error(dq, fd, floor);
+                if rel.is_nan() || rel > tol {
+                    return Err(CliError::FdCheckFailed {
+                        detail: format!(
+                            "parameter `{}` ({}), mode {} Q: gradient {dq:.6e} vs central FD \
+                             {fd:.6e} (rel {rel:.3e})",
+                            prm.physical_group,
+                            prm.kind.name(),
+                            e.index[0]
+                        ),
+                        tolerance: tol,
+                    });
+                }
+                e.q_fd_gradient = Some(fd);
+                e.q_fd_rel_error = Some(rel);
+            }
+        }
+    }
+    Ok(report)
+}
+
 /// `∂|S11|²/∂ε_r` of the single lumped port at every swept frequency
 /// (issue #739): one entry per (parameter, frequency) with `index =
 /// [frequency index]` (into the report's `results`). `problem::load`
 /// admitted the section only for exactly one lumped port, no wave ports,
-/// no `absorbing_regions`, a direct solver and a dense sweep. Up to `jobs`
-/// frequencies are differentiated concurrently.
+/// no `absorbing_regions` and a direct solver. Under the `sweep.adaptive`
+/// bypass (Epic #841 Phase 4, issue #1627) the values and gradients stay
+/// full-order solves of this path either way — only the report's sweep
+/// rows turn into ROM interpolations, and the report carries the bypass
+/// warnings. Up to `jobs` frequencies are differentiated concurrently.
 pub fn driven(
     p: &Problem,
     sens: &SensitivityTarget,
@@ -532,7 +950,7 @@ pub fn driven(
         let op = s_parameter_operator::<B>(
             mesh,
             DrivenMaterials::Scalar(&eps),
-            None,
+            p.sigma(),
             &bcs,
             &lumped,
             &walls,
@@ -546,21 +964,83 @@ pub fn driven(
         })
     };
     let hz: Vec<f64> = p.frequencies.iter().map(|f| f.hz).collect();
-    finish(
+    let mut report = finish(
         sens,
         "s11_mag_sq",
         "1",
         "adjoint_port_loaded",
         g,
+        None,
         |idx| format!("|S11|² at {} Hz", hz[idx[0]]),
         forward,
         t0,
-    )
+    )?;
+    // The `sweep.adaptive` bypass (Epic #841 Phase 4, issue #1627): this
+    // path's values and gradients are its own full-order solves either
+    // way, so only the warnings separate it from the dense report.
+    if p.spec.sweep.as_ref().is_some_and(|s| s.adaptive.is_some()) {
+        report.warnings = bypass_warnings(p, &sens.frequency_indices);
+    }
+    Ok(report)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conduction_fd_detects_omitted_region() {
+        let spec = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "mesh": {"path": "../geode-core/tests/fixtures/coax_capacitance_smoke.msh", "length_unit_m": 1e-3},
+            "conduction": {"terminals":["inner","outer"]},
+            "materials": [
+                {"physical_group":"dielectric_inner","conductivity_s_m":2.0},
+                {"physical_group":"dielectric_outer","conductivity_s_m":1.0}
+            ],
+            "sensitivity": {"parameters":[{"kind":"sigma","physical_group":"dielectric_inner"}],"fd_check":{}}
+        })).unwrap();
+        let p = crate::problem::load_parsed(
+            spec,
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+            None,
+        )
+        .unwrap();
+        let target = p.conduction.as_ref().unwrap();
+        let terminals: Vec<_> = target
+            .terminals
+            .iter()
+            .map(|t| ConductionTerminal {
+                name: t.surface.name.clone(),
+                nodes: t.nodes.clone(),
+                r_ext: None,
+            })
+            .collect();
+        let mesh = &p.tagged.mesh;
+        let sys = assemble_conduction(
+            mesh,
+            &target.sigma_s_m,
+            &terminals,
+            ConductionOptions::default(),
+        )
+        .unwrap();
+        // Omit the design region from the contraction, but leave the
+        // resolved spec intact for the independent forward perturbations.
+        let wrong = sys
+            .conductance_sensitivity(mesh, &vec![None; mesh.n_tets()], 1)
+            .unwrap();
+        let g = crate::error::scaled_matrix(&wrong.matrix.g, p.length_unit_m(), "G").unwrap();
+        let error = conduction(
+            &p,
+            p.sensitivity.as_ref().unwrap(),
+            &terminals,
+            &g,
+            None,
+            &wrong.dg_dsigma,
+        )
+        .unwrap_err();
+        assert!(matches!(error, CliError::FdCheckFailed { .. }), "{error}");
+    }
 
     #[test]
     fn rel_error_is_symmetric_and_zero_safe() {
@@ -570,6 +1050,10 @@ mod tests {
         assert!((rel_error(0.9, 1.0, 0.0) - 0.1).abs() < 1e-15);
         assert_eq!(rel_error(1.0, 0.0, 0.0), 1.0);
         assert!(rel_error(1.0, f64::NAN, 0.0).is_nan());
+        assert!(rel_error(0.0, f64::NAN, 0.0).is_nan());
+        assert!(rel_error(0.0, f64::INFINITY, 0.0).is_nan());
+        assert!(rel_error(1.0, 2.0, f64::INFINITY).is_nan());
+        assert_eq!(rel_error(f64::MAX, -f64::MAX, 0.0), 2.0);
         // The floor only matters for components far below it.
         assert!((rel_error(1.0, 0.9, 1e-3) - 0.1).abs() < 1e-15);
         assert!((rel_error(1e-8, 2e-8, 1.0) - 1e-8).abs() < 1e-20);
