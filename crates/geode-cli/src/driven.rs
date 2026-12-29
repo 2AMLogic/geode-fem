@@ -780,7 +780,9 @@ fn sweep_with_rom(
             None,
         ),
     };
-    let wall_time_s = t0.elapsed().as_secs_f64();
+    // The reduced-order gradient evaluation is charged to the sensitivity.
+    let gradient_s = rom.as_ref().map_or(0.0, |r| r.wall_time_s);
+    let wall_time_s = t0.elapsed().as_secs_f64() - gradient_s;
 
     let n = p.ports.len();
     let mut results = Vec::with_capacity(rows.len());

@@ -1353,8 +1353,12 @@ fn rom_gradient_fd_checks() {
     let (r, _) = driven(&spec, &["--check-gradient"]);
     let fd = &r["sensitivities"]["fd_check"];
     assert_eq!(fd["tolerance"].as_f64().unwrap(), 1e-4);
-    assert_eq!(fd["n_forward_solves"], 4);
+    // Two perturbed sweeps per parameter plus the dense reference.
+    assert_eq!(fd["n_forward_solves"], 5);
     assert!(fd["max_rel_error"].as_f64().unwrap() <= 1e-4);
+    // The sweep-time gradient evaluation is charged to the sensitivity
+    // (the report assembly alone takes microseconds).
+    assert!(r["sensitivities"]["wall_time_s"].as_f64().unwrap() > 1e-3);
 
     let lossless = rom_spec(&dir, "one-sided.json", |v| {
         v["materials"][0]["conductivity_s_m"] = 0.0.into();
@@ -1362,6 +1366,7 @@ fn rom_gradient_fd_checks() {
     });
     let (r, _) = driven(&lossless, &[]);
     assert!(r["sensitivities"]["fd_check"]["max_rel_error"].is_f64());
+    assert_eq!(r["sensitivities"]["fd_check"]["n_forward_solves"], 5);
 
     let tight = rom_spec(&dir, "tight.json", |v| {
         v["sensitivity"]["fd_check"] = serde_json::json!({ "tolerance": 1e-13 });
@@ -1376,7 +1381,11 @@ fn rom_gradient_flags_dense_fallback_rows() {
     let spec = rom_spec(&dir, "fallback.json", |v| {
         v["sweep"]["adaptive"] = serde_json::json!({ "tolerance": 1e-12, "max_snapshots": 3 });
     });
-    let (r, _) = driven(&spec, &[]);
+    let (r, stderr) = driven(&spec, &[]);
+    for w in r["sensitivities"]["warnings"].as_array().unwrap() {
+        let line = format!("warning: {}", w["message"].as_str().unwrap());
+        assert!(stderr.contains(&line), "{line} not in {stderr}");
+    }
     check_rom_report(&r, &(0..11).collect::<Vec<_>>());
     let fallback = r["solver"]["adaptive"]["fallback_frequencies_hz"]
         .as_array()

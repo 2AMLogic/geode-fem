@@ -232,6 +232,10 @@ fn find_observable(p: &Problem, at: &str, label: &str) -> Result<usize, CliError
         })
 }
 
+/// Why neither the spec nor a remesh rung may set `sensitivity.rom_gradient`.
+const NO_ROM_GRADIENT: &str = "does not support `sensitivity.rom_gradient`: each design step \
+                               differentiates the full-order forward — remove `rom_gradient`";
+
 /// Validate the spec's `optimize` section against its `sensitivity`
 /// section and resolve it ([`Plan`]). `geode check` runs this too.
 ///
@@ -256,10 +260,7 @@ pub fn resolve(p: &Problem) -> Result<Plan, CliError> {
         ));
     };
     if sens.rom_gradient {
-        return Err(invalid(
-            "does not support `sensitivity.rom_gradient`: each design step differentiates the \
-             full-order forward — remove `rom_gradient`",
-        ));
+        return Err(invalid(NO_ROM_GRADIENT));
     }
     // The design loop moves a scalar per-region `eps_r` (`Evaluator::morph`,
     // `best_spec_json`): it has no per-component design variable for the
@@ -1196,6 +1197,9 @@ fn check_rung(base: &Problem, r: &Problem, at: &str) -> Result<(), CliError> {
             "remesh: {at} has no `sensitivity` section"
         )));
     };
+    if b.rom_gradient {
+        return Err(invalid(format!("remesh: {at} {NO_ROM_GRADIENT}")));
+    }
     let names = |s: &crate::problem::SensitivityTarget| -> Vec<String> {
         s.parameters.iter().map(param_name).collect()
     };

@@ -6,6 +6,8 @@
 //! with reduced solves only. [`crate::s_sensitivity::driven`] turns them into
 //! the report, exactly as it does the full-order sweep's points.
 
+use std::time::Instant;
+
 use burn::tensor::backend::BackendTypes;
 use faer::c64;
 use geode_core::driven::extraction::SMatrix;
@@ -35,6 +37,9 @@ pub(crate) struct RomPoint {
 /// [`SensitivityTarget::frequency_indices`] entry (same order).
 pub(crate) struct RomSensitivity {
     pub(crate) points: Vec<RomPoint>,
+    /// Wall time of [`evaluate`], seconds: gradient work done during the
+    /// sweep, reported in `sensitivities.wall_time_s`.
+    pub(crate) wall_time_s: f64,
 }
 
 /// Evaluate `rom` (built with adjoints on `p`'s operator) at the selected
@@ -47,6 +52,7 @@ pub(crate) fn evaluate(
     rom: &DrivenRom<'_>,
     fallback: &[usize],
 ) -> Result<RomSensitivity, CliError> {
+    let t0 = Instant::now();
     type B = CompiledBackend;
     let device = <B as BackendTypes>::Device::default();
     let design = crate::s_sensitivity::design(p, sens)?;
@@ -126,7 +132,10 @@ pub(crate) fn evaluate(
             })
         })
         .collect::<Result<Vec<_>, CliError>>()?;
-    Ok(RomSensitivity { points })
+    Ok(RomSensitivity {
+        points,
+        wall_time_s: t0.elapsed().as_secs_f64(),
+    })
 }
 
 impl RomSensitivity {

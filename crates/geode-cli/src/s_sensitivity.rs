@@ -1822,7 +1822,10 @@ pub fn driven(
                  {parity:.3e} (relative) > {FORWARD_PARITY_TOL:e}"
             )));
         }
-        warnings.extend(r.warnings(p, sens));
+        for w in r.warnings(p, sens) {
+            eprintln!("warning: {}", w.message);
+            warnings.push(w);
+        }
     } else if bypass {
         // The gradient's own forward must still be a true full-order
         // solve (the dense invariant, now against the freshly solved
@@ -1914,7 +1917,10 @@ pub fn driven(
         Some((step, tol)) => {
             let mut max_rel = 0.0_f64;
             let mut worst: Option<String> = None;
-            let mut n_solves = 0;
+            // Forward sweeps run for the check. With reduced-order
+            // gradients the dense reference is one of them: only the check
+            // needs it.
+            let mut n_solves = usize::from(rom.is_some());
             // The FD forward only needs the differentiated frequencies (a
             // hybrid spec keeps the whole sweep: tracking). Its unperturbed
             // base is the full-order reference under the bypass — the
@@ -2043,7 +2049,7 @@ pub fn driven(
             .collect(),
         entries,
         fd_check,
-        wall_time_s: t0.elapsed().as_secs_f64(),
+        wall_time_s: t0.elapsed().as_secs_f64() + rom.map_or(0.0, |r| r.wall_time_s),
         observables: sens
             .observables
             .iter()
