@@ -1,13 +1,17 @@
+### Phase 2 tapeout gate: not evaluated (no GEODE result at L2 p=2, Palace's finest run)
+
+The same-order verdicts below compare the two solvers on one discretisation. They do not show that L or Q is converged.
+
 ### GEODE vs Palace, same mesh and order, f <= 40 GHz
 
-| Mesh | Order | Worst dL | at GHz | Worst dQ | at GHz | Verdict |
+| Mesh | Order | Worst dL | at GHz | Worst dQ | at GHz | Same-order verdict |
 |---|---|---|---|---|---|---|
 | L0 | 1 | 6.62e-10 | 2 | 3.64e-10 | 2 | L pass, Q pass |
 | L0 | 2 | 2.48e-07 | 1 | 9.58e-07 | 1 | L pass, Q pass |
 | L1 | 1 | 6.82e-10 | 3 | 6.81e-10 | 2 | L pass, Q pass |
-| L1 | 2 | - | - | - | - | not evaluated (no usable common point, or a non-finite value) |
+| L1 | 2 | - | - | - | - | L not evaluated (no common point), Q not evaluated (no common point) |
 | L2 | 1 | 7.79e-10 | 2 | 1.32e-09 | 2 | L pass, Q pass |
-| L2 | 2 | - | - | - | - | not evaluated (no usable common point, or a non-finite value) |
+| L2 | 2 | - | - | - | - | L not evaluated (no common point), Q not evaluated (no common point) |
 
 ### Finest run of each solver (different orders: not the gate)
 

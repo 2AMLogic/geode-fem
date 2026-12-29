@@ -84,6 +84,15 @@ def palace(work, level, order, ranks, memory, freqs):
         raise SystemExit(f"{PALACE_IMAGE} is not built at {PALACE_COMMIT}")
     script = (f"palace -np {ranks} {config}; rc=$?; "
               "echo cgroup_peak_bytes=$(cat /sys/fs/cgroup/memory.peak); exit $rc")
+    # Drop the previous attempt's outputs, so a run that fails or is killed
+    # cannot leave them to be compared. compare.py reads the "started" log.
+    out = HERE / "results" / level / f"palace_p{order}"
+    out.mkdir(parents=True, exist_ok=True)
+    for name in ("port-S.csv", "port-V.csv", "port-I.csv"):
+        (out / name).unlink(missing_ok=True)
+    shutil.copy(d / config, out / "config.json")
+    (out / "palace.log").write_text("started\n")
+    shutil.rmtree(d / f"postpro_p{order}", ignore_errors=True)
     start = time.time()
     with open(d / f"palace_p{order}.log", "w") as f:
         rc = subprocess.run(
@@ -92,10 +101,7 @@ def palace(work, level, order, ranks, memory, freqs):
              "--entrypoint", "/bin/sh", PALACE_IMAGE, "-c", script],
             stdout=f, stderr=subprocess.STDOUT).returncode
         f.write(f"exit={rc} wall_s={time.time() - start:.1f} ranks={ranks} memory_limit={memory}\n")
-    out = HERE / "results" / level / f"palace_p{order}"
-    out.mkdir(parents=True, exist_ok=True)
     shutil.copy(d / f"palace_p{order}.log", out / "palace.log")
-    shutil.copy(d / config, out / "config.json")
     for name in ("port-S.csv", "port-V.csv", "port-I.csv"):
         src = d / f"postpro_p{order}" / name
         if src.is_file():
@@ -105,6 +111,10 @@ def palace(work, level, order, ranks, memory, freqs):
 
 
 def geode(work, level, order, binary, procs, freqs, tag):
+    found = shutil.which(binary)
+    if not found:
+        raise SystemExit(f"--geode {binary}: not an executable")
+    binary = os.path.abspath(found)  # each solve runs inside the mesh directory
     d = work / level
     spec = json.loads((d / f"geode_p{order}.json").read_text())
     grid = freqs or spec["frequencies"]["values"]
@@ -118,10 +128,18 @@ def geode(work, level, order, binary, procs, freqs, tag):
         report = d / f"geode_p{order}_{name}_report.json"
         report.unlink(missing_ok=True)
         log = d / f"geode_p{order}_{name}.log"
+        # The published sample records this attempt until it succeeds, so a
+        # failed or killed retry never leaves an older result in its place.
+        published = out / f"{name}.json"
+        failed = {"status": "failed", "frequency_hz": f_ghz * 1e9}
+        published.write_text(json.dumps(failed) + "\n")
         rc = timed([binary, "driven", str(spec_path), "--threads", "1", "-o", str(report)], log, d)
         shutil.copy(log, out / f"{name}.log")
-        if report.is_file():
-            shutil.copy(report, out / f"{name}.json")
+        if rc == 0 and report.is_file():
+            shutil.copy(report, published)
+        else:
+            rc = rc or 1
+            published.write_text(json.dumps({**failed, "exit": rc}) + "\n")
         print(f"geode {level} p{order} {f_ghz} GHz: exit {rc}: {log.read_text().strip().splitlines()[-1]}", flush=True)
         return rc
 

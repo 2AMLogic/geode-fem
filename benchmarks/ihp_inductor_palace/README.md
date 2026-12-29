@@ -3,6 +3,11 @@
 Phase 2 of #1251. Both solvers run a driven sweep of the same inductor from
 the same mesh file and the same physical inputs.
 
+**Phase 2 tapeout gate: not evaluated.** The tapeout decision needs GEODE at
+the discretisation Palace was refined to (L2, order 2), and GEODE has no
+result there. The same-order passes below show that the two solvers agree, not
+that L or Q is converged.
+
 **Result.** On the same mesh at the same element order, GEODE and Palace
 differ by at most 9.6e-7 in L and Q through 40 GHz, far inside the 2 % / 5 %
 limits. **This is not a mesh-converged GEODE result.** A converged Q needs
@@ -19,6 +24,7 @@ difference between the solvers.
 | [`layermap.json`](layermap.json) | GDS layers to conductor layers |
 | [`run.py`](run.py) | Fetches the pinned inputs, meshes, runs Palace or `geode driven` |
 | [`compare.py`](compare.py) | Regenerates the tables from the raw outputs (standard library only) |
+| [`test_failures.py`](test_failures.py) | Checks that failed and undefined samples never reach a verdict |
 | [`results/tables.md`](results/tables.md), [`results/table.csv`](results/table.csv) | Generated: gate, L and Q, mesh changes, SRF, full grid |
 | `results/L<n>/mesh_info.json` | Mesh sizes, tet count, physical tags, sha256 of both mesh files |
 | `results/L<n>/{geode,palace}_p<k>.json` | The solver inputs |
@@ -101,7 +107,12 @@ and mesh all differ).
 
 The full tables are in [`results/tables.md`](results/tables.md).
 
-### Gate (same mesh, same order, all 14 points through 40 GHz)
+### Same-order comparison (all 14 points through 40 GHz)
+
+These verdicts apply the 2 % / 5 % limits to one discretisation at a time. They
+are not the tapeout gate, which is **not evaluated**: GEODE's order-1 Q still
+moves 6.4 % from L1 to L2, differs from Palace's finest by 12.4 % at 40 GHz,
+and GEODE has no order-2 result on L1 or L2.
 
 | Mesh | p | DOFs | Worst ΔL (GHz) | Worst ΔQ (GHz) | Verdict |
 |---|---|---|---|---|---|
@@ -192,7 +203,7 @@ for o in 1 2; do $R palace L0 --order $o --ranks 2; done
 $R palace L1 --order 1 --ranks 4
 $R palace L1 --order 2 --ranks 2 --freqs 1 10 20 40 60
 $R palace L2 --order 1 --ranks 4
-$R palace L2 --order 2 --ranks 4 --memory 10g --freqs 40
+$R palace L2 --order 2 --ranks 4 --memory 10g --freqs 1 10 20 40
 for l in L0 L1; do $R geode $l --order 1 --geode target/release/geode; done
 $R geode L2 --order 1 --geode target/release/geode --freqs 1 2 3 4 5 7 10 13 16 20 25 30 35 40
 $R geode L0 --order 2 --geode target/release/geode
@@ -200,6 +211,9 @@ $R geode L0 --order 2 --geode target/release/geode
 mv benchmarks/ihp_inductor_palace/results/L1/geode_p2{,_oom}
 python3 -I benchmarks/ihp_inductor_palace/compare.py
 ```
+
+A run that fails leaves no earlier result behind: `compare.py` lists its
+frequencies under "Unavailable samples" and does not pass a verdict over them.
 
 The Palace image pin is checked before each run. See
 [`benchmarks/gpu_driven_scaling`](../gpu_driven_scaling/README.md#the-cpu-image-on-a-fleet-worker-1929)
