@@ -1,0 +1,557 @@
+>> /usr/lib64/mpich/bin/mpirun -n 2 /opt/palace/bin/palace-x86_64.bin palace_p1.json
+
+_____________     _______
+_____   __   \____ __   /____ ____________
+____   /_/  /  __ ` /  /  __ ` /  ___/  _ \
+___   _____/  /_/  /  /  /_/  /  /__/  ___/
+  /__/     \___,__/__/\___,__/\_____\_____/
+
+Git changeset ID: v0.17.0-99-gfba6a5b9d
+Running with 2 MPI processes, 1 OpenMP thread
+Device configuration: omp,cpu
+Memory configuration: host-std
+libCEED backend: /cpu/self/opt/blocked
+
+Added 1882 boundary elements for material interfaces to the mesh
+
+Characteristic length and time scales:
+ Lc = 3.999e-04 m, tc = 1.334e-03 ns
+Finished partitioning mesh into 2 subdomains
+
+Mesh curvature order: 1
+Mesh bounding box:
+ (Xmin, Ymin, Zmin) = (-9.200e-05, -9.200e-05, +0.000e+00) m
+ (Xmax, Ymax, Zmax) = (+1.800e-04, +1.800e-04, +3.999e-04) m
+
+Parallel Mesh Stats:
+
+                minimum     average     maximum       total
+ vertices           938        1000        1062        2000
+ edges             6150        6313        6476       12626
+ faces            10036       10139       10243       20279
+ elements          4827        4828        4830        9657
+ neighbors            1           1           1
+
+            minimum     maximum
+ h       0.00241675    0.282772
+ kappa      1.01218     196.848
+
+Estimated current per-rank memory usage is: Min. 37.1M, Max. 42.7M, Avg. 39.9M, Total 79.8M
+Estimated current per-node memory usage is: Min. 79.9M, Max. 79.9M, Avg. 79.9M, Total 79.9M
+
+Configuring Robin finite conductivity BC at attributes:
+ 6: σ = 2.164e+07 S/m, n = (+0.2,+0.0,+1.0)
+ 7: σ = 2.780e+07 S/m, n = (+0.1,+0.1,-1.0)
+ 8: σ = 3.143e+06 S/m, n = (+0.7,-0.7,+0.0)
+ 9: σ = 3.030e+07 S/m, n = (-0.5,+0.2,+0.9)
+
+Configuring Robin impedance BC for lumped ports at attributes:
+ 10: Rs = 2.763e+01 Ω/sq, n = (+0.0,-1.0,+0.0)
+ 11: Rs = 2.763e+01 Ω/sq, n = (+0.0,-1.0,+0.0)
+
+Configuring lumped port circuit properties:
+ Index = 1: R = 5.000e+01 Ω
+ Index = 2: R = 5.000e+01 Ω
+
+Configuring lumped port excitation source term at attributes:
+ 10: Index = 1
+ 11: Index = 2
+
+Configuring Dirichlet PEC BC at attributes:
+ 12
+
+Computing frequency response for:
+Excitation 1/2 with index 1 has contributions from:
+ Lumped port  1
+Excitation 2/2 with index 2 has contributions from:
+ Lumped port  2
+
+Assembling system matrices, number of global unknowns:
+ H1 (p = 1): 2000, ND (p = 1): 12626, RT (p = 1): 20279
+ Operator assembly level: Partial
+ Mesh geometries:
+  Tetrahedron: P = 6, Q = 4 (quadrature order = 2)
+
+Sweeping excitation index 1 (1/2):
+
+Assembling multigrid hierarchy:
+ Level 0 (p = 1): 12626 unknowns
+ Level 0 (auxiliary) (p = 1): 2000 unknowns
+
+It 1/18: ω/2π = 1.000e+00 GHz (total elapsed time = 1.78e-01 s, solve 1/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 8.655845e+00
+  1 (restart 0) KSP residual norm 1.459619e-07
+  2 (restart 0) KSP residual norm 1.815387e-14
+GMRES solver converged in 2 iterations (avg. reduction factor: 4.580e-08)
+ Sol. ||E|| = 8.655845e+00 (||RHS|| = 3.253377e-02)
+ Field energy E (1.085e-12 J) + H (3.281e-12 J) = 4.366e-12 J
+ S[1][1] = +4.148e-03+1.817e-02i, |S[1][1]| = -3.459e+01, arg(S[1][1]) = +7.714e+01
+ S[2][1] = +9.941e-01-3.179e-02i, |S[2][1]| = -4.687e-02, arg(S[2][1]) = -1.831e+00
+ Updating solution error estimates
+
+It 2/18: ω/2π = 2.000e+00 GHz (total elapsed time = 2.53e+00 s, solve 2/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 1.077941e+00
+  1 (restart 0) KSP residual norm 2.578404e-09
+GMRES solver converged in 1 iteration (avg. reduction factor: 3.179e-10)
+ Sol. ||E|| = 8.111217e+00 (||RHS|| = 6.506755e-02)
+ Field energy E (9.899e-13 J) + H (3.232e-12 J) = 4.222e-12 J
+ S[1][1] = +6.577e-03+3.459e-02i, |S[1][1]| = -2.907e+01, arg(S[1][1]) = +7.923e+01
+ S[2][1] = +9.892e-01-5.938e-02i, |S[2][1]| = -7.909e-02, arg(S[2][1]) = -3.436e+00
+ Updating solution error estimates
+
+It 3/18: ω/2π = 3.000e+00 GHz (total elapsed time = 4.12e+00 s, solve 3/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 6.615851e-01
+  1 (restart 0) KSP residual norm 9.837952e-10
+GMRES solver converged in 1 iteration (avg. reduction factor: 1.266e-10)
+ Sol. ||E|| = 7.771292e+00 (||RHS|| = 9.760132e-02)
+ Field energy E (9.343e-13 J) + H (3.201e-12 J) = 4.135e-12 J
+ S[1][1] = +9.855e-03+5.078e-02i, |S[1][1]| = -2.573e+01, arg(S[1][1]) = +7.902e+01
+ S[2][1] = +9.841e-01-8.573e-02i, |S[2][1]| = -1.068e-01, arg(S[2][1]) = -4.979e+00
+ Updating solution error estimates
+
+It 4/18: ω/2π = 4.000e+00 GHz (total elapsed time = 6.03e+00 s, solve 4/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 4.374345e-01
+  1 (restart 0) KSP residual norm 3.560204e-10
+GMRES solver converged in 1 iteration (avg. reduction factor: 4.695e-11)
+ Sol. ||E|| = 7.583163e+00 (||RHS|| = 1.301351e-01)
+ Field energy E (9.059e-13 J) + H (3.178e-12 J) = 4.084e-12 J
+ S[1][1] = +1.403e-02+6.657e-02i, |S[1][1]| = -2.335e+01, arg(S[1][1]) = +7.810e+01
+ S[2][1] = +9.786e-01-1.115e-01i, |S[2][1]| = -1.323e-01, arg(S[2][1]) = -6.499e+00
+ Updating solution error estimates
+
+It 5/18: ω/2π = 5.000e+00 GHz (total elapsed time = 7.67e+00 s, solve 5/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 3.218376e-01
+  1 (restart 0) KSP residual norm 2.081873e-10
+GMRES solver converged in 1 iteration (avg. reduction factor: 2.783e-11)
+ Sol. ||E|| = 7.480575e+00 (||RHS|| = 1.626689e-01)
+ Field energy E (8.923e-13 J) + H (3.159e-12 J) = 4.051e-12 J
+ S[1][1] = +1.902e-02+8.194e-02i, |S[1][1]| = -2.150e+01, arg(S[1][1]) = +7.693e+01
+ S[2][1] = +9.725e-01-1.368e-01i, |S[2][1]| = -1.574e-01, arg(S[2][1]) = -8.007e+00
+ Updating solution error estimates
+
+It 6/18: ω/2π = 7.000e+00 GHz (total elapsed time = 9.14e+00 s, solve 6/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 4.878998e-01
+  1 (restart 0) KSP residual norm 2.149263e-10
+GMRES solver converged in 1 iteration (avg. reduction factor: 2.903e-11)
+ Sol. ||E|| = 7.403903e+00 (||RHS|| = 2.277364e-01)
+ Field energy E (8.879e-13 J) + H (3.128e-12 J) = 4.016e-12 J
+ S[1][1] = +3.127e-02+1.115e-01i, |S[1][1]| = -1.873e+01, arg(S[1][1]) = +7.433e+01
+ S[2][1] = +9.582e-01-1.864e-01i, |S[2][1]| = -2.097e-01, arg(S[2][1]) = -1.101e+01
+ Updating solution error estimates
+
+It 7/18: ω/2π = 1.000e+01 GHz (total elapsed time = 1.06e+01 s, solve 7/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 6.015731e-01
+  1 (restart 0) KSP residual norm 1.476756e-10
+GMRES solver converged in 1 iteration (avg. reduction factor: 1.986e-11)
+ Sol. ||E|| = 7.436355e+00 (||RHS|| = 3.253377e-01)
+ Field energy E (9.094e-13 J) + H (3.091e-12 J) = 4.001e-12 J
+ S[1][1] = +5.504e-02+1.528e-01i, |S[1][1]| = -1.579e+01, arg(S[1][1]) = +7.019e+01
+ S[2][1] = +9.311e-01-2.580e-01i, |S[2][1]| = -2.983e-01, arg(S[2][1]) = -1.549e+01
+ Updating solution error estimates
+
+It 8/18: ω/2π = 1.300e+01 GHz (total elapsed time = 1.25e+01 s, solve 8/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 5.643546e-01
+  1 (restart 0) KSP residual norm 7.657143e-11
+GMRES solver converged in 1 iteration (avg. reduction factor: 1.014e-11)
+ Sol. ||E|| = 7.555035e+00 (||RHS|| = 4.229391e-01)
+ Field energy E (9.504e-13 J) + H (3.059e-12 J) = 4.010e-12 J
+ S[1][1] = +8.501e-02+1.904e-01i, |S[1][1]| = -1.362e+01, arg(S[1][1]) = +6.594e+01
+ S[2][1] = +8.972e-01-3.261e-01i, |S[2][1]| = -4.031e-01, arg(S[2][1]) = -1.997e+01
+ Updating solution error estimates
+
+It 9/18: ω/2π = 1.600e+01 GHz (total elapsed time = 1.42e+01 s, solve 9/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 5.592643e-01
+  1 (restart 0) KSP residual norm 4.275734e-11
+GMRES solver converged in 1 iteration (avg. reduction factor: 5.534e-12)
+ Sol. ||E|| = 7.726733e+00 (||RHS|| = 5.205404e-01)
+ Field energy E (1.006e-12 J) + H (3.029e-12 J) = 4.034e-12 J
+ S[1][1] = +1.209e-01+2.236e-01i, |S[1][1]| = -1.190e+01, arg(S[1][1]) = +6.160e+01
+ S[2][1] = +8.566e-01-3.899e-01i, |S[2][1]| = -5.269e-01, arg(S[2][1]) = -2.448e+01
+ Updating solution error estimates
+
+It 10/18: ω/2π = 2.000e+01 GHz (total elapsed time = 1.60e+01 s, solve 10/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 7.530415e-01
+  1 (restart 0) KSP residual norm 4.859521e-11
+GMRES solver converged in 1 iteration (avg. reduction factor: 6.063e-12)
+ Sol. ||E|| = 8.015352e+00 (||RHS|| = 6.506755e-01)
+ Field energy E (1.099e-12 J) + H (2.988e-12 J) = 4.087e-12 J
+ S[1][1] = +1.773e-01+2.600e-01i, |S[1][1]| = -1.004e+01, arg(S[1][1]) = +5.571e+01
+ S[2][1] = +7.923e-01-4.674e-01i, |S[2][1]| = -7.253e-01, arg(S[2][1]) = -3.054e+01
+ Updating solution error estimates
+
+It 11/18: ω/2π = 2.500e+01 GHz (total elapsed time = 1.78e+01 s, solve 11/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 9.652438e-01
+  1 (restart 0) KSP residual norm 3.292975e-11
+GMRES solver converged in 1 iteration (avg. reduction factor: 3.898e-12)
+ Sol. ||E|| = 8.448034e+00 (||RHS|| = 8.133444e-01)
+ Field energy E (1.243e-12 J) + H (2.932e-12 J) = 4.175e-12 J
+ S[1][1] = +2.601e-01+2.904e-01i, |S[1][1]| = -8.182e+00, arg(S[1][1]) = +4.815e+01
+ S[2][1] = +6.971e-01-5.495e-01i, |S[2][1]| = -1.036e+00, arg(S[2][1]) = -3.825e+01
+ Updating solution error estimates
+
+It 12/18: ω/2π = 3.000e+01 GHz (total elapsed time = 1.94e+01 s, solve 12/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 1.000816e+00
+  1 (restart 0) KSP residual norm 3.638562e-11
+GMRES solver converged in 1 iteration (avg. reduction factor: 4.071e-12)
+ Sol. ||E|| = 8.937456e+00 (||RHS|| = 9.760132e-01)
+ Field energy E (1.414e-12 J) + H (2.867e-12 J) = 4.281e-12 J
+ S[1][1] = +3.538e-01+3.007e-01i, |S[1][1]| = -6.663e+00, arg(S[1][1]) = +4.037e+01
+ S[2][1] = +5.879e-01-6.117e-01i, |S[2][1]| = -1.428e+00, arg(S[2][1]) = -4.613e+01
+ Updating solution error estimates
+
+It 13/18: ω/2π = 3.500e+01 GHz (total elapsed time = 2.10e+01 s, solve 13/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 1.041113e+00
+  1 (restart 0) KSP residual norm 1.995415e-11
+GMRES solver converged in 1 iteration (avg. reduction factor: 2.109e-12)
+ Sol. ||E|| = 9.460656e+00 (||RHS|| = 1.138682e+00)
+ Field energy E (1.608e-12 J) + H (2.787e-12 J) = 4.395e-12 J
+ S[1][1] = +4.541e-01+2.875e-01i, |S[1][1]| = -5.393e+00, arg(S[1][1]) = +3.234e+01
+ S[2][1] = +4.689e-01-6.506e-01i, |S[2][1]| = -1.917e+00, arg(S[2][1]) = -5.422e+01
+ Updating solution error estimates
+
+It 14/18: ω/2π = 4.000e+01 GHz (total elapsed time = 2.24e+01 s, solve 14/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 1.082456e+00
+  1 (restart 0) KSP residual norm 1.607555e-11
+GMRES solver converged in 1 iteration (avg. reduction factor: 1.609e-12)
+ Sol. ||E|| = 9.994066e+00 (||RHS|| = 1.301351e+00)
+ Field energy E (1.817e-12 J) + H (2.689e-12 J) = 4.506e-12 J
+ S[1][1] = +5.553e-01+2.482e-01i, |S[1][1]| = -4.319e+00, arg(S[1][1]) = +2.409e+01
+ S[2][1] = +3.455e-01-6.636e-01i, |S[2][1]| = -2.521e+00, arg(S[2][1]) = -6.250e+01
+ Updating solution error estimates
+
+It 15/18: ω/2π = 4.500e+01 GHz (total elapsed time = 2.39e+01 s, solve 15/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 1.120930e+00
+  1 (restart 0) KSP residual norm 1.501637e-11
+GMRES solver converged in 1 iteration (avg. reduction factor: 1.428e-12)
+ Sol. ||E|| = 1.051333e+01 (||RHS|| = 1.464020e+00)
+ Field energy E (2.033e-12 J) + H (2.570e-12 J) = 4.603e-12 J
+ S[1][1] = +6.504e-01+1.818e-01i, |S[1][1]| = -3.410e+00, arg(S[1][1]) = +1.562e+01
+ S[2][1] = +2.242e-01-6.494e-01i, |S[2][1]| = -3.260e+00, arg(S[2][1]) = -7.095e+01
+ Updating solution error estimates
+
+It 16/18: ω/2π = 5.000e+01 GHz (total elapsed time = 2.52e+01 s, solve 16/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 1.152498e+00
+  1 (restart 0) KSP residual norm 1.536934e-11
+GMRES solver converged in 1 iteration (avg. reduction factor: 1.398e-12)
+ Sol. ||E|| = 1.099455e+01 (||RHS|| = 1.626689e+00)
+ Field energy E (2.242e-12 J) + H (2.433e-12 J) = 4.675e-12 J
+ S[1][1] = +7.317e-01+8.955e-02i, |S[1][1]| = -2.648e+00, arg(S[1][1]) = +6.977e+00
+ S[2][1] = +1.124e-01-6.093e-01i, |S[2][1]| = -4.158e+00, arg(S[2][1]) = -7.954e+01
+ Updating solution error estimates
+
+It 17/18: ω/2π = 5.500e+01 GHz (total elapsed time = 2.65e+01 s, solve 17/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 1.173491e+00
+  1 (restart 0) KSP residual norm 1.013217e-11
+GMRES solver converged in 1 iteration (avg. reduction factor: 8.875e-13)
+ Sol. ||E|| = 1.141649e+01 (||RHS|| = 1.789358e+00)
+ Field energy E (2.435e-12 J) + H (2.279e-12 J) = 4.714e-12 J
+ S[1][1] = +7.920e-01-2.459e-02i, |S[1][1]| = -2.021e+00, arg(S[1][1]) = -1.778e+00
+ S[2][1] = +1.715e-02-5.470e-01i, |S[2][1]| = -5.236e+00, arg(S[2][1]) = -8.820e+01
+ Updating solution error estimates
+
+It 18/18: ω/2π = 6.000e+01 GHz (total elapsed time = 2.81e+01 s, solve 18/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 1.181255e+00
+  1 (restart 0) KSP residual norm 7.777126e-12
+GMRES solver converged in 1 iteration (avg. reduction factor: 6.611e-13)
+ Sol. ||E|| = 1.176309e+01 (||RHS|| = 1.952026e+00)
+ Field energy E (2.600e-12 J) + H (2.115e-12 J) = 4.714e-12 J
+ S[1][1] = +8.255e-01-1.542e-01i, |S[1][1]| = -1.517e+00, arg(S[1][1]) = -1.058e+01
+ S[2][1] = -5.633e-02-4.686e-01i, |S[2][1]| = -6.522e+00, arg(S[2][1]) = -9.686e+01
+ Updating solution error estimates
+
+Sweeping excitation index 2 (2/2):
+
+It 1/18: ω/2π = 1.000e+00 GHz (total elapsed time = 2.93e+01 s, solve 19/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 9.781749e+00
+  1 (restart 0) KSP residual norm 2.332879e-07
+  2 (restart 0) KSP residual norm 1.950143e-14
+GMRES solver converged in 2 iterations (avg. reduction factor: 4.747e-08)
+ Sol. ||E|| = 8.653917e+00 (||RHS|| = 3.253377e-02)
+ Field energy E (1.085e-12 J) + H (3.282e-12 J) = 4.366e-12 J
+ S[1][2] = +9.941e-01-3.179e-02i, |S[1][2]| = -4.687e-02, arg(S[1][2]) = -1.831e+00
+ S[2][2] = +4.135e-03+1.817e-02i, |S[2][2]| = -3.459e+01, arg(S[2][2]) = +7.718e+01
+ Updating solution error estimates
+
+It 2/18: ω/2π = 2.000e+00 GHz (total elapsed time = 3.05e+01 s, solve 20/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 1.082564e+00
+  1 (restart 0) KSP residual norm 2.407098e-09
+GMRES solver converged in 1 iteration (avg. reduction factor: 2.969e-10)
+ Sol. ||E|| = 8.107154e+00 (||RHS|| = 6.506755e-02)
+ Field energy E (9.896e-13 J) + H (3.233e-12 J) = 4.223e-12 J
+ S[1][2] = +9.892e-01-5.938e-02i, |S[1][2]| = -7.909e-02, arg(S[1][2]) = -3.436e+00
+ S[2][2] = +6.541e-03+3.461e-02i, |S[2][2]| = -2.906e+01, arg(S[2][2]) = +7.930e+01
+ Updating solution error estimates
+
+It 3/18: ω/2π = 3.000e+00 GHz (total elapsed time = 3.16e+01 s, solve 21/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 6.646349e-01
+  1 (restart 0) KSP residual norm 9.515644e-10
+GMRES solver converged in 1 iteration (avg. reduction factor: 1.225e-10)
+ Sol. ||E|| = 7.765838e+00 (||RHS|| = 9.760132e-02)
+ Field energy E (9.340e-13 J) + H (3.203e-12 J) = 4.137e-12 J
+ S[1][2] = +9.841e-01-8.573e-02i, |S[1][2]| = -1.068e-01, arg(S[1][2]) = -4.979e+00
+ S[2][2] = +9.793e-03+5.083e-02i, |S[2][2]| = -2.572e+01, arg(S[2][2]) = +7.910e+01
+ Updating solution error estimates
+
+It 4/18: ω/2π = 4.000e+00 GHz (total elapsed time = 3.27e+01 s, solve 22/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 4.396286e-01
+  1 (restart 0) KSP residual norm 3.689755e-10
+GMRES solver converged in 1 iteration (avg. reduction factor: 4.870e-11)
+ Sol. ||E|| = 7.576757e+00 (||RHS|| = 1.301351e-01)
+ Field energy E (9.054e-13 J) + H (3.180e-12 J) = 4.086e-12 J
+ S[1][2] = +9.786e-01-1.115e-01i, |S[1][2]| = -1.323e-01, arg(S[1][2]) = -6.499e+00
+ S[2][2] = +1.394e-02+6.665e-02i, |S[2][2]| = -2.334e+01, arg(S[2][2]) = +7.819e+01
+ Updating solution error estimates
+
+It 5/18: ω/2π = 5.000e+00 GHz (total elapsed time = 3.39e+01 s, solve 23/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 3.235500e-01
+  1 (restart 0) KSP residual norm 2.145851e-10
+GMRES solver converged in 1 iteration (avg. reduction factor: 2.871e-11)
+ Sol. ||E|| = 7.473377e+00 (||RHS|| = 1.626689e-01)
+ Field energy E (8.917e-13 J) + H (3.162e-12 J) = 4.054e-12 J
+ S[1][2] = +9.725e-01-1.368e-01i, |S[1][2]| = -1.574e-01, arg(S[1][2]) = -8.007e+00
+ S[2][2] = +1.889e-02+8.205e-02i, |S[2][2]| = -2.149e+01, arg(S[2][2]) = +7.704e+01
+ Updating solution error estimates
+
+It 6/18: ω/2π = 7.000e+00 GHz (total elapsed time = 3.49e+01 s, solve 24/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 4.904945e-01
+  1 (restart 0) KSP residual norm 2.267315e-10
+GMRES solver converged in 1 iteration (avg. reduction factor: 3.066e-11)
+ Sol. ||E|| = 7.395140e+00 (||RHS|| = 2.277364e-01)
+ Field energy E (8.870e-13 J) + H (3.131e-12 J) = 4.018e-12 J
+ S[1][2] = +9.582e-01-1.864e-01i, |S[1][2]| = -2.097e-01, arg(S[1][2]) = -1.101e+01
+ S[2][2] = +3.105e-02+1.117e-01i, |S[2][2]| = -1.872e+01, arg(S[2][2]) = +7.446e+01
+ Updating solution error estimates
+
+It 7/18: ω/2π = 1.000e+01 GHz (total elapsed time = 3.60e+01 s, solve 25/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 6.043268e-01
+  1 (restart 0) KSP residual norm 1.505939e-10
+GMRES solver converged in 1 iteration (avg. reduction factor: 2.028e-11)
+ Sol. ||E|| = 7.424803e+00 (||RHS|| = 3.253377e-01)
+ Field energy E (9.078e-13 J) + H (3.095e-12 J) = 4.002e-12 J
+ S[1][2] = +9.311e-01-2.580e-01i, |S[1][2]| = -2.983e-01, arg(S[1][2]) = -1.549e+01
+ S[2][2] = +5.464e-02+1.532e-01i, |S[2][2]| = -1.578e+01, arg(S[2][2]) = +7.037e+01
+ Updating solution error estimates
+
+It 8/18: ω/2π = 1.300e+01 GHz (total elapsed time = 3.71e+01 s, solve 26/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 5.663863e-01
+  1 (restart 0) KSP residual norm 7.539247e-11
+GMRES solver converged in 1 iteration (avg. reduction factor: 9.999e-12)
+ Sol. ||E|| = 7.540015e+00 (||RHS|| = 4.229391e-01)
+ Field energy E (9.478e-13 J) + H (3.063e-12 J) = 4.010e-12 J
+ S[1][2] = +8.972e-01-3.261e-01i, |S[1][2]| = -4.031e-01, arg(S[1][2]) = -1.997e+01
+ S[2][2] = +8.436e-02+1.909e-01i, |S[2][2]| = -1.361e+01, arg(S[2][2]) = +6.616e+01
+ Updating solution error estimates
+
+It 9/18: ω/2π = 1.600e+01 GHz (total elapsed time = 3.82e+01 s, solve 27/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 5.608358e-01
+  1 (restart 0) KSP residual norm 4.303761e-11
+GMRES solver converged in 1 iteration (avg. reduction factor: 5.584e-12)
+ Sol. ||E|| = 7.707586e+00 (||RHS|| = 5.205404e-01)
+ Field energy E (1.002e-12 J) + H (3.032e-12 J) = 4.034e-12 J
+ S[1][2] = +8.566e-01-3.899e-01i, |S[1][2]| = -5.269e-01, arg(S[1][2]) = -2.448e+01
+ S[2][2] = +1.199e-01+2.244e-01i, |S[2][2]| = -1.189e+01, arg(S[2][2]) = +6.187e+01
+ Updating solution error estimates
+
+It 10/18: ω/2π = 2.000e+01 GHz (total elapsed time = 3.95e+01 s, solve 28/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 7.545291e-01
+  1 (restart 0) KSP residual norm 5.011989e-11
+GMRES solver converged in 1 iteration (avg. reduction factor: 6.273e-12)
+ Sol. ||E|| = 7.989801e+00 (||RHS|| = 6.506755e-01)
+ Field energy E (1.093e-12 J) + H (2.992e-12 J) = 4.085e-12 J
+ S[1][2] = +7.923e-01-4.674e-01i, |S[1][2]| = -7.253e-01, arg(S[1][2]) = -3.054e+01
+ S[2][2] = +1.759e-01+2.613e-01i, |S[2][2]| = -1.003e+01, arg(S[2][2]) = +5.605e+01
+ Updating solution error estimates
+
+It 11/18: ω/2π = 2.500e+01 GHz (total elapsed time = 4.07e+01 s, solve 29/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 9.660734e-01
+  1 (restart 0) KSP residual norm 3.119399e-11
+GMRES solver converged in 1 iteration (avg. reduction factor: 3.708e-12)
+ Sol. ||E|| = 8.413293e+00 (||RHS|| = 8.133444e-01)
+ Field energy E (1.233e-12 J) + H (2.937e-12 J) = 4.170e-12 J
+ S[1][2] = +6.971e-01-5.495e-01i, |S[1][2]| = -1.036e+00, arg(S[1][2]) = -3.825e+01
+ S[2][2] = +2.582e-01+2.927e-01i, |S[2][2]| = -8.172e+00, arg(S[2][2]) = +4.858e+01
+ Updating solution error estimates
+
+It 12/18: ω/2π = 3.000e+01 GHz (total elapsed time = 4.19e+01 s, solve 30/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 1.000286e+00
+  1 (restart 0) KSP residual norm 3.705067e-11
+GMRES solver converged in 1 iteration (avg. reduction factor: 4.166e-12)
+ Sol. ||E|| = 8.892566e+00 (||RHS|| = 9.760132e-01)
+ Field energy E (1.400e-12 J) + H (2.871e-12 J) = 4.272e-12 J
+ S[1][2] = +5.879e-01-6.117e-01i, |S[1][2]| = -1.428e+00, arg(S[1][2]) = -4.613e+01
+ S[2][2] = +3.513e-01+3.043e-01i, |S[2][2]| = -6.654e+00, arg(S[2][2]) = +4.090e+01
+ Updating solution error estimates
+
+It 13/18: ω/2π = 3.500e+01 GHz (total elapsed time = 4.31e+01 s, solve 31/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 1.038930e+00
+  1 (restart 0) KSP residual norm 1.990670e-11
+GMRES solver converged in 1 iteration (avg. reduction factor: 2.117e-12)
+ Sol. ||E|| = 9.405040e+00 (||RHS|| = 1.138682e+00)
+ Field energy E (1.589e-12 J) + H (2.791e-12 J) = 4.380e-12 J
+ S[1][2] = +4.689e-01-6.506e-01i, |S[1][2]| = -1.917e+00, arg(S[1][2]) = -5.422e+01
+ S[2][2] = +4.513e-01+2.929e-01i, |S[2][2]| = -5.384e+00, arg(S[2][2]) = +3.299e+01
+ Updating solution error estimates
+
+It 14/18: ω/2π = 4.000e+01 GHz (total elapsed time = 4.41e+01 s, solve 32/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 1.078286e+00
+  1 (restart 0) KSP residual norm 1.579187e-11
+GMRES solver converged in 1 iteration (avg. reduction factor: 1.591e-12)
+ Sol. ||E|| = 9.927544e+00 (||RHS|| = 1.301351e+00)
+ Field energy E (1.792e-12 J) + H (2.693e-12 J) = 4.484e-12 J
+ S[1][2] = +3.455e-01-6.636e-01i, |S[1][2]| = -2.521e+00, arg(S[1][2]) = -6.250e+01
+ S[2][2] = +5.525e-01+2.559e-01i, |S[2][2]| = -4.309e+00, arg(S[2][2]) = +2.485e+01
+ Updating solution error estimates
+
+It 15/18: ω/2π = 4.500e+01 GHz (total elapsed time = 4.53e+01 s, solve 33/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 1.114430e+00
+  1 (restart 0) KSP residual norm 1.491178e-11
+GMRES solver converged in 1 iteration (avg. reduction factor: 1.429e-12)
+ Sol. ||E|| = 1.043614e+01 (||RHS|| = 1.464020e+00)
+ Field energy E (2.000e-12 J) + H (2.573e-12 J) = 4.573e-12 J
+ S[1][2] = +2.242e-01-6.494e-01i, |S[1][2]| = -3.260e+00, arg(S[1][2]) = -7.095e+01
+ S[2][2] = +6.483e-01+1.921e-01i, |S[2][2]| = -3.400e+00, arg(S[2][2]) = +1.650e+01
+ Updating solution error estimates
+
+It 16/18: ω/2π = 5.000e+01 GHz (total elapsed time = 4.66e+01 s, solve 34/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 1.143333e+00
+  1 (restart 0) KSP residual norm 1.439154e-11
+GMRES solver converged in 1 iteration (avg. reduction factor: 1.319e-12)
+ Sol. ||E|| = 1.090736e+01 (||RHS|| = 1.626689e+00)
+ Field energy E (2.202e-12 J) + H (2.434e-12 J) = 4.635e-12 J
+ S[1][2] = +1.124e-01-6.093e-01i, |S[1][2]| = -4.158e+00, arg(S[1][2]) = -7.954e+01
+ S[2][2] = +7.309e-01+1.027e-01i, |S[2][2]| = -2.637e+00, arg(S[2][2]) = +8.000e+00
+ Updating solution error estimates
+
+It 17/18: ω/2π = 5.500e+01 GHz (total elapsed time = 4.81e+01 s, solve 35/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 1.161363e+00
+  1 (restart 0) KSP residual norm 9.973846e-12
+GMRES solver converged in 1 iteration (avg. reduction factor: 8.811e-13)
+ Sol. ||E|| = 1.132039e+01 (||RHS|| = 1.789358e+00)
+ Field energy E (2.386e-12 J) + H (2.277e-12 J) = 4.663e-12 J
+ S[1][2] = +1.715e-02-5.470e-01i, |S[1][2]| = -5.236e+00, arg(S[1][2]) = -8.820e+01
+ S[2][2] = +7.935e-01-8.373e-03i, |S[2][2]| = -2.009e+00, arg(S[2][2]) = -6.046e-01
+ Updating solution error estimates
+
+It 18/18: ω/2π = 6.000e+01 GHz (total elapsed time = 4.92e+01 s, solve 36/36)
+
+  Residual norms for GMRES solve
+  0 (restart 0) KSP residual norm 1.165921e+00
+  1 (restart 0) KSP residual norm 7.345891e-12
+GMRES solver converged in 1 iteration (avg. reduction factor: 6.300e-13)
+ Sol. ||E|| = 1.165955e+01 (||RHS|| = 1.952026e+00)
+ Field energy E (2.543e-12 J) + H (2.108e-12 J) = 4.651e-12 J
+ S[1][2] = -5.633e-02-4.686e-01i, |S[1][2]| = -6.522e+00, arg(S[1][2]) = -9.686e+01
+ S[2][2] = +8.301e-01-1.350e-01i, |S[2][2]| = -1.504e+00, arg(S[2][2]) = -9.239e+00
+ Updating solution error estimates
+
+Completed 0 iterations of adaptive mesh refinement (AMR):
+ Indicator norm = 5.549e-01, global unknowns = 12626
+ Max. iterations = 0, tol. = 1.000e-02
+
+Estimated peak per-rank memory usage is: Min. 275.6M, Max. 301.5M, Avg. 288.6M, Total 577.1M
+Estimated peak per-node memory usage is: Min. 577.1M, Max. 577.1M, Avg. 577.1M, Total 577.1M
+
+Elapsed Time Report (s)           Min.        Max.        Avg.
+==============================================================
+Initialization                   0.162       0.270       0.216
+  Mesh Preprocessing             0.223       0.332       0.278
+Operator Construction            0.775       0.823       0.799
+Linear Solve                     1.584       1.727       1.655
+  Setup                          5.300       5.364       5.332
+  Preconditioner                33.825      33.954      33.890
+Estimation                       0.403       0.408       0.405
+  Construction                   1.025       1.025       1.025
+  Solve                          7.683       7.744       7.714
+Postprocessing                   0.633       0.671       0.652
+Disk IO                          0.145       0.146       0.146
+--------------------------------------------------------------
+Total                           52.299      52.300      52.300
+
+Peak Memory                   Per-Node       Total   Total HWM
+==============================================================
+Initialization                    5.5M        5.5M        5.5M
+  Mesh Preprocessing             10.1M       10.1M       15.6M
+Operator Construction            12.4M       12.4M       28.0M
+Linear Solve                      0.0K        0.0K       28.0M
+  Setup                          40.7M       40.7M       68.7M
+  Preconditioner                423.7M      423.7M      492.4M
+Estimation                        0.0K        0.0K      492.4M
+  Construction                   20.4M       20.4M      512.8M
+  Solve                           0.0K        0.0K      512.8M
+Postprocessing                    0.0K        0.0K      512.8M
+Disk IO                           4.7M        4.7M      517.5M
+--------------------------------------------------------------
+Total                           538.4M      538.4M      538.4M
+
+cgroup_peak_bytes=580304896
+exit=0 wall_s=54.1 ranks=2 memory_limit=14g

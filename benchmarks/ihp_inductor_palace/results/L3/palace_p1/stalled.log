@@ -1,0 +1,87 @@
+>> /usr/lib64/mpich/bin/mpirun -n 2 /opt/palace/bin/palace-x86_64.bin palace_p1.json
+
+_____________     _______
+_____   __   \____ __   /____ ____________
+____   /_/  /  __ ` /  /  __ ` /  ___/  _ \
+___   _____/  /_/  /  /  /_/  /  /__/  ___/
+  /__/     \___,__/__/\___,__/\_____\_____/
+
+
+[38;2;255;255;000m--> Warning![0m
+Output folder is not empty; program will overwrite content! (postpro_p1)
+Git changeset ID: v0.17.0-99-gfba6a5b9d
+Running with 2 MPI processes, 1 OpenMP thread
+Device configuration: omp,cpu
+Memory configuration: host-std
+libCEED backend: /cpu/self/opt/blocked
+
+Added 27100 boundary elements for material interfaces to the mesh
+
+Characteristic length and time scales:
+ Lc = 3.999e-04 m, tc = 1.334e-03 ns
+Finished partitioning mesh into 2 subdomains
+
+Mesh curvature order: 1
+Mesh bounding box:
+ (Xmin, Ymin, Zmin) = (-9.200e-05, -9.200e-05, +0.000e+00) m
+ (Xmax, Ymax, Zmax) = (+1.800e-04, +1.800e-04, +3.999e-04) m
+
+Parallel Mesh Stats:
+
+                minimum     average     maximum       total
+ vertices         15092       15558       16025       31117
+ edges           102854      104208      105562      208416
+ faces           172684      173571      174458      347142
+ elements         84922       84923       84925      169847
+ neighbors            1           1           1
+
+            minimum     maximum
+ h       0.00153642     0.11732
+ kappa      1.01813     474.547
+
+Estimated current per-rank memory usage is: Min. 67.5M, Max. 146.9M, Avg. 107.2M, Total 214.4M
+Estimated current per-node memory usage is: Min. 214.5M, Max. 214.5M, Avg. 214.5M, Total 214.5M
+
+Configuring Robin finite conductivity BC at attributes:
+ 6: σ = 2.164e+07 S/m, n = (+0.1,+0.0,+1.0)
+ 7: σ = 2.780e+07 S/m, n = (+0.2,+0.4,-0.9)
+ 8: σ = 3.143e+06 S/m, n = (+0.7,-0.7,+0.0)
+ 9: σ = 3.030e+07 S/m, n = (-0.6,+0.1,+0.8)
+
+Configuring Robin impedance BC for lumped ports at attributes:
+ 10: Rs = 2.763e+01 Ω/sq, n = (+0.0,-1.0,+0.0)
+ 11: Rs = 2.763e+01 Ω/sq, n = (+0.0,-1.0,+0.0)
+
+Configuring lumped port circuit properties:
+ Index = 1: R = 5.000e+01 Ω
+ Index = 2: R = 5.000e+01 Ω
+
+Configuring lumped port excitation source term at attributes:
+ 10: Index = 1
+ 11: Index = 2
+
+Configuring Dirichlet PEC BC at attributes:
+ 12
+
+Computing frequency response for:
+Excitation 1/2 with index 1 has contributions from:
+ Lumped port  1
+Excitation 2/2 with index 2 has contributions from:
+ Lumped port  2
+
+Assembling system matrices, number of global unknowns:
+ H1 (p = 1): 31117, ND (p = 1): 208416, RT (p = 1): 347142
+ Operator assembly level: Partial
+ Mesh geometries:
+  Tetrahedron: P = 6, Q = 4 (quadrature order = 2)
+
+Sweeping excitation index 1 (1/2):
+
+Assembling multigrid hierarchy:
+ Level 0 (p = 1): 208416 unknowns
+ Level 0 (auxiliary) (p = 1): 31117 unknowns
+
+It 1/18: ω/2π = 1.000e+00 GHz (total elapsed time = 4.52e+00 s, solve 1/36)
+
+  Residual norms for GMRES solve
+stopped by operator after >10 min at the first solve: 4.5 s elapsed reported, container 5.5 GiB of a 14 GiB limit at ~2% CPU on a host at load ~80 (2 ranks); an earlier 4-rank attempt behaved the same (6.5 GiB)

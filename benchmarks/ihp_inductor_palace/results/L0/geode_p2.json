@@ -1,0 +1,113 @@
+{
+ "schema_version": 1,
+ "mesh": {
+  "path": "mesh.msh",
+  "length_unit_m": 1e-06
+ },
+ "materials": [
+  {
+   "physical_group": "substrate",
+   "eps_r": [
+    11.9,
+    0.0
+   ],
+   "conductivity_s_m": 2.0
+  },
+  {
+   "physical_group": "epi",
+   "eps_r": [
+    11.9,
+    0.0
+   ],
+   "conductivity_s_m": 5.0
+  },
+  {
+   "physical_group": "oxide",
+   "eps_r": [
+    4.1,
+    0.0
+   ]
+  },
+  {
+   "physical_group": "passivation",
+   "eps_r": [
+    6.6,
+    0.0
+   ]
+  },
+  {
+   "physical_group": "air",
+   "eps_r": [
+    1.0,
+    0.0
+   ]
+  }
+ ],
+ "boundary_conditions": {
+  "pec": [
+   "outer"
+  ],
+  "leontovich": [
+   {
+    "physical_group": "Metal1",
+    "conductivity_s_m": 21640000.0
+   },
+   {
+    "physical_group": "TopMetal1",
+    "conductivity_s_m": 27800000.0
+   },
+   {
+    "physical_group": "TopVia2",
+    "conductivity_s_m": 3143000.0
+   },
+   {
+    "physical_group": "TopMetal2",
+    "conductivity_s_m": 30300000.0
+   }
+  ]
+ },
+ "ports": [
+  {
+   "physical_group": "port1",
+   "e_hat": [
+    0.0,
+    0.0,
+    1.0
+   ],
+   "resistance_ohm": 50.0
+  },
+  {
+   "physical_group": "port2",
+   "e_hat": [
+    0.0,
+    0.0,
+    1.0
+   ],
+   "resistance_ohm": 50.0
+  }
+ ],
+ "frequencies": {
+  "unit": "ghz",
+  "values": [
+   1,
+   2,
+   3,
+   4,
+   5,
+   7,
+   10,
+   13,
+   16,
+   20,
+   25,
+   30,
+   35,
+   40,
+   45,
+   50,
+   55,
+   60
+  ]
+ },
+ "element_order": 2
+}

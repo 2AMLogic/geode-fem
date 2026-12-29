@@ -1,0 +1,33 @@
+{
+ "level": "L1",
+ "size_conductor_um": 6.0,
+ "size_max_um": 50.0,
+ "domain_um": [
+  -92.0,
+  -92.0,
+  0.0,
+  180.0,
+  180.0,
+  399.88030000000003
+ ],
+ "n_tets": 33949,
+ "physical_tags": {
+  "substrate": 1,
+  "epi": 2,
+  "oxide": 3,
+  "passivation": 4,
+  "air": 5,
+  "Metal1": 6,
+  "TopMetal1": 7,
+  "TopVia2": 8,
+  "TopMetal2": 9,
+  "port1": 10,
+  "port2": 11,
+  "outer": 12
+ },
+ "gmsh": "4.15.2-nox",
+ "mesh_sha256": {
+  "mesh.msh": "2c7dca98e1a04cca66063d34627475da33bce08b128df3e93fe58e7998ef1521",
+  "mesh22.msh": "64f4653109563e8899fa6bc4cac2683ebaa704216b571e91337ee62e5565152a"
+ }
+}

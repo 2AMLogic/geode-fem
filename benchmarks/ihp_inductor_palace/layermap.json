@@ -1,0 +1,9 @@
+{
+  "layers": [
+    {"layer": 8,   "datatype": 0, "name": "Metal1"},
+    {"layer": 126, "datatype": 0, "name": "TopMetal1"},
+    {"layer": 133, "datatype": 0, "name": "TopVia2"},
+    {"layer": 134, "datatype": 0, "name": "TopMetal2"}
+  ],
+  "template": {"margin": 50.0, "mesh": {"size_max": 20.0, "size_conductor": 3.0}}
+}
