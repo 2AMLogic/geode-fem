@@ -203,6 +203,66 @@ fn capacitance_gradient_matches_fd_euler_and_closed_form() {
     assert!(rel(c, f64_at(&r["c_farad"][0][0])) < 0.02);
 }
 
+#[test]
+fn triax_p2_capacitance_matrix_gradient_matches_fd_and_shielding() {
+    let spec = edited("capacitance_coax_sensitivity_smoke.json", "triax", |v| {
+        v["capacitance"]["terminals"] = json!(["inner", "shield"]);
+        v["sensitivity"].as_object_mut().unwrap().remove("fd_check");
+        v["materials"].as_array_mut().unwrap().push(json!({
+            "physical_group": "dielectric_outer", "eps_r": [3.0, 0.0]
+        }));
+    });
+    let report = ok(
+        &geode(&["capacitance", spec.to_str().unwrap(), "--check-gradient"]),
+        "triax gradient",
+    );
+    let s = checked_sensitivities(&report);
+    assert_eq!(s["observable"], "c_farad_p2");
+    assert_eq!(s["entries"].as_array().unwrap().len(), 8);
+    let (c00, _) = entry(s, 0, &[0, 0]);
+    assert!(c00 > 0.0);
+    for i in 0..2 {
+        for j in 0..2 {
+            let (c, inner) = entry(s, 0, &[i, j]);
+            let (_, outer) = entry(s, 1, &[i, j]);
+            assert_eq!((c, inner), entry(s, 0, &[j, i]));
+            assert_eq!((c, outer), entry(s, 1, &[j, i]));
+            assert!(rel(2.0 * inner + 3.0 * outer, c) < EULER_REL_TOL);
+            if (i, j) == (1, 1) {
+                assert!(outer > 0.0);
+                assert!(c > c00);
+            } else {
+                assert!(outer.abs() < EULER_REL_TOL * c00);
+            }
+        }
+    }
+    // A closed shield isolates the inner conductor from the outer ground.
+    let (mutual, _) = entry(s, 0, &[0, 1]);
+    assert!(rel(mutual, -c00) < EULER_REL_TOL);
+    // Only the outer dielectric changes the shield-to-ground row sum.
+    let (_, inner_mutual) = entry(s, 0, &[1, 0]);
+    let (_, inner_self) = entry(s, 0, &[1, 1]);
+    assert!((inner_mutual + inner_self).abs() < EULER_REL_TOL * c00);
+    let (_, outer_mutual) = entry(s, 1, &[1, 0]);
+    let (_, outer_self) = entry(s, 1, &[1, 1]);
+    let outer_coax = 2.0 * std::f64::consts::PI * EPS_0 * 1e-3 / (2.5_f64 / 1.6).ln();
+    assert!(rel(outer_mutual + outer_self, outer_coax) < 0.02);
+}
+
+#[test]
+fn capacitance_rejects_unrepresentable_si_gradient_without_fd_check() {
+    let spec = edited(
+        "capacitance_coax_sensitivity_smoke.json",
+        "underflow",
+        |v| {
+            v["mesh"]["length_unit_m"] = json!(1e-300);
+            v["sensitivity"].as_object_mut().unwrap().remove("fd_check");
+        },
+    );
+    let message = run_err("capacitance", &spec, "solve_failed");
+    assert!(message.contains("energy underflow in SI"), "{message}");
+}
+
 // ---------------------------------------------------------------------
 // Inductance
 // ---------------------------------------------------------------------
@@ -528,12 +588,6 @@ fn check_err(spec: &Path) -> String {
 #[test]
 fn unsupported_combinations_are_rejected_naming_the_gap() {
     let cap = "capacitance_coax_sensitivity_smoke.json";
-    // N-terminal capacitance matrix: library gap.
-    let msg = check_err(&edited(cap, "nterm", |v| {
-        v["capacitance"]["terminals"] = json!(["inner", "shield"]);
-    }));
-    assert!(msg.contains("exactly one terminal"), "{msg}");
-    assert!(msg.contains("N-terminal"), "{msg}");
     // Wrong parameter kind for the analysis.
     let msg = check_err(&edited(cap, "kind", |v| {
         v["sensitivity"]["parameters"][0]["kind"] = json!("nu_r");

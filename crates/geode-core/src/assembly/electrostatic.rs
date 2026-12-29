@@ -1636,54 +1636,6 @@ impl ElectrostaticP2System {
         Ok(u)
     }
 
-    /// Solve with re-folded pinned potentials (the per-excitation solve of
-    /// the capacitance extraction) — P2 twin of
-    /// [`ElectrostaticSystem::solve_with_pinned`]. `pinned_value[g]`
-    /// supplies the Dirichlet potential for pinned DOF `g` (ignored for
-    /// free DOFs); the charge RHS is zero (capacitance runs are
-    /// source-free).
-    fn solve_with_pinned(&self, pinned_value: &[f64]) -> Result<Vec<f64>, ElectrostaticError> {
-        use faer::linalg::solvers::Solve;
-
-        let mut b_free = vec![0.0_f64; self.n_free];
-        let k_ref = self.k_full.as_ref();
-        let cp = k_ref.col_ptr();
-        let row_idx = k_ref.row_idx();
-        let vals = k_ref.val();
-        for j in 0..self.n_dof {
-            if self.free_of_global[j].is_some() {
-                continue;
-            }
-            let vj = pinned_value[j];
-            if vj == 0.0 {
-                continue;
-            }
-            for k in cp[j]..cp[j + 1] {
-                let i = row_idx[k];
-                if let Some(fi) = self.free_of_global[i] {
-                    b_free[fi] -= vals[k] * vj;
-                }
-            }
-        }
-
-        let lu = self
-            .k
-            .as_ref()
-            .sp_lu()
-            .map_err(|e| ElectrostaticError::Factorization(format!("{e:?}")))?;
-        let mut rhs: Mat<f64> = Mat::from_fn(self.n_free, 1, |i, _| b_free[i]);
-        lu.solve_in_place(rhs.as_mut());
-
-        let mut u = vec![0.0_f64; self.n_dof];
-        for (g, slot) in self.free_of_global.iter().enumerate() {
-            match slot {
-                Some(fi) => u[g] = rhs[(*fi, 0)],
-                None => u[g] = pinned_value[g],
-            }
-        }
-        Ok(u)
-    }
-
     /// Total field energy `W = ½ uᵀ K u` using the **full** stiffness, for
     /// a full-length `[n_dof]` quadratic potential.
     pub fn field_energy(&self, u: &[f64]) -> f64 {
@@ -2013,7 +1965,7 @@ fn p2_sheets_impl(
 }
 
 /// [`extract_capacitance_p2`] with explicit pinned DOF sets (for example
-/// from [`assemble_electrostatic_p2_sheets`]); sparse LU per excitation.
+/// from [`assemble_electrostatic_p2_sheets`]); one sparse LU shared by all excitations.
 ///
 /// # Errors
 ///
@@ -2022,7 +1974,7 @@ pub fn extract_capacitance_p2_dofs(
     sys: &ElectrostaticP2System,
     dofs: &P2SheetDofs,
 ) -> Result<CapacitanceMatrix, ElectrostaticError> {
-    maxwell_p2_lu(sys, &dofs.names, &dofs.conductors, &dofs.ground)
+    maxwell_p2_lu(sys, dofs).map(|(matrix, _)| matrix)
 }
 
 /// [`extract_capacitance_p2_dofs`] with AMG-preconditioned CG instead of a
@@ -2082,39 +2034,48 @@ pub fn extract_capacitance_p2(
     conductors: &[Electrode],
     ground: &[u32],
 ) -> Result<CapacitanceMatrix, ElectrostaticError> {
-    let ground_dofs = sys.dof_map.electrode_dofs(ground);
-    let cond_dofs: Vec<Vec<usize>> = conductors
-        .iter()
-        .map(|c| sys.dof_map.electrode_dofs(&c.nodes))
-        .collect();
-    let names: Vec<String> = conductors.iter().map(|c| c.name.clone()).collect();
-    maxwell_p2_lu(sys, &names, &cond_dofs, &ground_dofs)
+    let dofs = P2SheetDofs {
+        names: conductors.iter().map(|c| c.name.clone()).collect(),
+        conductors: conductors
+            .iter()
+            .map(|c| sys.dof_map.electrode_dofs(&c.nodes))
+            .collect(),
+        ground: sys.dof_map.electrode_dofs(ground),
+    };
+    extract_capacitance_p2_dofs(sys, &dofs)
 }
 
 /// The P2 energy-method Maxwell matrix with sparse-LU excitations on
 /// explicit pinned DOF sets.
-fn maxwell_p2_lu(
+pub(crate) fn maxwell_p2_lu(
     sys: &ElectrostaticP2System,
-    names: &[String],
-    cond_dofs: &[Vec<usize>],
-    ground_dofs: &[usize],
-) -> Result<CapacitanceMatrix, ElectrostaticError> {
-    let n = cond_dofs.len();
+    dofs: &P2SheetDofs,
+) -> Result<(CapacitanceMatrix, Vec<Vec<f64>>), ElectrostaticError> {
+    use faer::linalg::solvers::Solve;
 
-    // One unit-voltage solve per conductor.
-    let mut us: Vec<Vec<f64>> = Vec::with_capacity(n);
+    let n = dofs.conductors.len();
+    let lu = sys
+        .k
+        .as_ref()
+        .sp_lu()
+        .map_err(|e| ElectrostaticError::Factorization(format!("{e:?}")))?;
+    let mut us = Vec::with_capacity(n);
     for i in 0..n {
-        let mut pinned_value = vec![0.0_f64; sys.n_dof];
-        for &d in ground_dofs {
-            pinned_value[d] = 0.0;
-        }
-        for (k, dofs) in cond_dofs.iter().enumerate() {
-            let v = if k == i { 1.0 } else { 0.0 };
-            for &d in dofs {
-                pinned_value[d] = v;
+        let mut u = vec![0.0; sys.n_dof];
+        for (k, terminal) in dofs.conductors.iter().enumerate() {
+            for &d in terminal {
+                u[d] = if i == k { 1.0 } else { 0.0 };
             }
         }
-        us.push(sys.solve_with_pinned(&pinned_value)?);
+        let b = fold_pinned_columns(&sys.k_full, &sys.free_of_global, sys.n_free, &u);
+        let mut rhs = Mat::from_fn(sys.n_free, 1, |i, _| b[i]);
+        lu.solve_in_place(rhs.as_mut());
+        for (g, slot) in sys.free_of_global.iter().enumerate() {
+            if let Some(fi) = slot {
+                u[g] = rhs[(*fi, 0)];
+            }
+        }
+        us.push(u);
     }
 
     // Energy-method matrix: C_ij = u⁽ⁱ⁾ᵀ K u⁽ʲ⁾ (full K).
@@ -2127,11 +2088,14 @@ fn maxwell_p2_lu(
         }
     }
 
-    Ok(CapacitanceMatrix {
-        names: names.to_vec(),
-        c,
-        c_flux_diag: vec![None; n],
-    })
+    Ok((
+        CapacitanceMatrix {
+            names: dofs.names.clone(),
+            c,
+            c_flux_diag: vec![None; n],
+        },
+        us,
+    ))
 }
 
 // ─────────────────────────────────────────────────────────────────────────

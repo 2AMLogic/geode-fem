@@ -65,8 +65,7 @@ pub(super) fn validate_sensitivity(spec: &ProblemSpec, analysis: Analysis) -> Re
         Analysis::Extract => {
             return Err(invalid(
                 "`sensitivity` is not supported for an `extract` spec in schema v1: there is no \
-                 Z / L0 / SRF / Q gradient — supported analyses are `capacitance` (one \
-                 terminal), `inductance`, lossless `eigen` and one-lumped-port `driven` (|S11|²; \
+                 Z / L0 / SRF / Q gradient — supported analyses are 3-D `capacitance`, `inductance`, lossless `eigen` and one-lumped-port `driven` (|S11|²; \
                  drop the `extract` section and run `geode driven`)",
             ));
         }
@@ -124,18 +123,9 @@ pub(super) fn validate_sensitivity(spec: &ProblemSpec, analysis: Analysis) -> Re
             if spec.mesh.geometry == MeshGeometry::Axisymmetric {
                 return Err(invalid(
                     "`sensitivity` is not supported with mesh.geometry = \"axisymmetric\" in \
-                     schema v1: the library's capacitance adjoint (capacitance_adjoint_gradient_p2) \
+                     schema v1: the library's capacitance adjoint (capacitance_matrix_gradient_p2) \
                      is 3-D tetrahedral P2 only",
                 ));
-            }
-            let n = spec.capacitance.as_ref().map_or(0, |c| c.terminals.len());
-            if n != 1 {
-                return Err(invalid(format!(
-                    "`sensitivity` on a capacitance spec needs exactly one terminal (the \
-                     two-terminal capacitance C between it and `ground`; got {n} terminals): the \
-                     library's capacitance adjoint (capacitance_adjoint_gradient_p2) has no \
-                     N-terminal Maxwell-matrix gradient"
-                )));
             }
         }
         // Lossless and lossy / open pencils both differentiate (the lossy path

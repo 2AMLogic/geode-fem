@@ -1,7 +1,7 @@
 # Material sensitivities — `∂C/∂ε_r`, `∂L_ij/∂ν_r` and `∂|S11|²/∂ε_r`
 
 A `sensitivity` section (issues #707 / #739) is not an analysis of its
-own: it rides on a `capacitance` (one terminal), `inductance`, lossless
+own: it rides on a 3-D `capacitance`, `inductance`, lossless
 `eigen` or one-lumped-port `driven` spec and adds a `sensitivities` block to that report — the exact discrete
 gradient of the observable with respect to per-region material
 parameters, from the library's FD-validated adjoint machinery. All three
@@ -57,8 +57,8 @@ parameters are dimensionless):
 | spiral `\|S11\|²` | `substrate` `eps_r`, 20 GHz (`index [1]`) | 0.9309 | −5.510e-5 | 7.6e-8 (1.1e-6 plain) |
 | spiral `\|S11\|²` | `dielectric` `eps_r`, 20 GHz | 0.9309 | −1.329e-3 | 2.4e-8 (4.2e-8 plain) |
 
-The capacitance observable is the **P2** two-terminal `C` (the library's
-capacitance adjoint), reported in each entry's `value`; the report's
+Each capacitance entry reports its **P2** Maxwell matrix element in
+`value` (a scalar for this one-terminal example). The report's
 `c_farad` is the P1 extraction (81.90 fF here, the closed form is 81.66
 fF). The driven entries' `value` is the report's own `|results[i].s[0][0]|²`;
 their gradients sit below the `fd_rel_error` floor (`0.01·|value/p|`), so
@@ -153,6 +153,6 @@ rel 4.5e-3.
 
 Edit the spec's `materials[].eps_r` (or `mu_r`), run, read
 `sensitivities.entries[]`, step, repeat. Drop `fd_check` once a setup is
-trusted: the gradient then costs one extra adjoint solve (capacitance),
+trusted. The gradient then costs one P2 unit drive per terminal on a shared LU (capacitance),
 one LU + forward + adjoint back-solve per frequency (driven), or nothing
 beyond the forward solves (inductance, eigen).

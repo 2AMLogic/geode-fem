@@ -988,6 +988,22 @@ pub struct Problem {
 }
 
 impl Problem {
+    /// Enable the command-line FD check, preserving explicit spec settings.
+    pub fn enable_gradient_check(&mut self) -> Result<(), CliError> {
+        let Some(sens) = &mut self.sensitivity else {
+            return Err(CliError::InvalidSpec(
+                "--check-gradient needs a `sensitivity` section in the spec (the gradients it \
+                 verifies)"
+                    .to_string(),
+            ));
+        };
+        sens.fd_check.get_or_insert((
+            crate::spec::default_fd_relative_step(),
+            crate::spec::default_fd_tolerance(),
+        ));
+        Ok(())
+    }
+
     /// Number of edge DOFs kept after PEC elimination.
     pub fn n_interior(&self) -> usize {
         self.pec_mask.iter().filter(|&&keep| keep).count()
