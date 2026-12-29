@@ -145,6 +145,7 @@ use crate::report::{
     RoughnessKResult, SensitivityReport, SolverStats, WarningResult, WaveChannelResult,
     WaveModeSummary, WavePortSummary,
 };
+use crate::rom_sensitivity::RomSensitivity;
 use crate::spec::{AdaptiveSweepSpec, Analysis, SolverSpec};
 use serde_json::json;
 
@@ -277,8 +278,12 @@ pub fn run(
     // The default preconditioner's fallback note (issue #930), once per
     // run and before the sweep, like the wave ports' degeneracy notes.
     let preconditioner_warnings = p.preconditioner_warnings();
+    // `sensitivity.rom_gradient` (issue #2090; lumped ports only): the
+    // gradients come off the sweep's own reduced-order model.
+    let mut rom_sensitivity = None;
     let (results, solver, wave_ports, mut warnings) = if p.wave_ports.is_empty() {
-        let (results, solver) = sweep(&p, out.as_ref(), "driven", opts)?;
+        let (results, solver, rom) = sweep_with_rom(&p, out.as_ref(), "driven", opts)?;
+        rom_sensitivity = rom;
         (results, solver, Vec::new(), Vec::new())
     } else {
         if out.is_some() {
@@ -321,7 +326,14 @@ pub fn run(
         .as_ref()
         .map(|sens| {
             if sens.n_port {
-                crate::s_sensitivity::driven(&p, sens, &results, opts.jobs, &solves)
+                crate::s_sensitivity::driven(
+                    &p,
+                    sens,
+                    &results,
+                    opts.jobs,
+                    &solves,
+                    rom_sensitivity.as_ref(),
+                )
             } else {
                 crate::sensitivity::driven(&p, sens, opts.jobs)
             }
@@ -716,6 +728,18 @@ pub fn sweep(
     command: &'static str,
     opts: SweepOptions,
 ) -> Result<(Vec<FrequencyResult>, SolverStats), CliError> {
+    let (results, solver, _) = sweep_with_rom(p, out, command, opts)?;
+    Ok((results, solver))
+}
+
+/// [`sweep`], also returning the reduced-order gradients of
+/// `sensitivity.rom_gradient` (issue #2090), evaluated on the sweep's model.
+fn sweep_with_rom(
+    p: &Problem,
+    out: Option<&OutDir>,
+    command: &'static str,
+    opts: SweepOptions,
+) -> Result<(Vec<FrequencyResult>, SolverStats, Option<RomSensitivity>), CliError> {
     if p.element_order == ElementOrder::P2 && out.is_some() {
         return Err(CliError::InvalidSpec(
             "element_order = 2 is not supported with --outdir: the VTU field export is \
@@ -744,18 +768,21 @@ pub fn sweep(
         }),
     );
     let t0 = Instant::now();
-    let (rows, adaptive_stats) = match adaptive {
+    let (rows, adaptive_stats, rom) = match adaptive {
         Some(a) => {
-            let (rows, stats) =
+            let (rows, stats, rom) =
                 adaptive_sweep::<B>(p, &lumped, &surfaces, &bcs, a, opts, &progress)?;
-            (rows, Some(stats))
+            (rows, Some(stats), rom)
         }
         None => (
             dense_sweep::<B>(p, &lumped, &surfaces, &bcs, mode, opts, &progress)?,
             None,
+            None,
         ),
     };
-    let wall_time_s = t0.elapsed().as_secs_f64();
+    // The reduced-order gradient evaluation is charged to the sensitivity.
+    let gradient_s = rom.as_ref().map_or(0.0, |r| r.wall_time_s);
+    let wall_time_s = t0.elapsed().as_secs_f64() - gradient_s;
 
     let n = p.ports.len();
     let mut results = Vec::with_capacity(rows.len());
@@ -852,6 +879,7 @@ pub fn sweep(
             jobs: opts.jobs_explicit.then_some(opts.jobs),
             adaptive: adaptive_stats,
         },
+        rom,
     ))
 }
 
@@ -989,7 +1017,7 @@ fn adaptive_sweep<B: burn::tensor::backend::Backend>(
     a: AdaptiveSweepSpec,
     opts: SweepOptions,
     progress: &Progress,
-) -> Result<(Vec<LumpedRow>, AdaptiveSweepStats), CliError> {
+) -> Result<(Vec<LumpedRow>, AdaptiveSweepStats, Option<RomSensitivity>), CliError> {
     let device = <B as BackendTypes>::Device::default();
     let op = s_parameter_operator::<B>(
         &p.tagged.mesh,
@@ -1013,13 +1041,21 @@ fn adaptive_sweep<B: burn::tensor::backend::Backend>(
         max_snapshots: a.max_snapshots,
     };
     let mut n_snapshots = 0_usize;
-    let rom = DrivenRom::build_with(&op, &omegas, &settings, RomDrive::PerPort, &mut |w| {
+    let mut on_snapshot = |w: f64| {
         n_snapshots += 1;
         progress.emit(
             "snapshot",
             json!({ "frequency_hz": hz_of(w), "n_snapshots": n_snapshots }),
         );
-    })?;
+    };
+    // With `sensitivity.rom_gradient` one adjoint-enriched model serves both
+    // the reported rows and the derivatives (issue #2090).
+    let gradient = p.sensitivity.as_ref().filter(|s| s.rom_gradient);
+    let rom = if gradient.is_some() {
+        DrivenRom::build_with_adjoints(&op, &omegas, &settings, &mut on_snapshot)?
+    } else {
+        DrivenRom::build_with(&op, &omegas, &settings, RomDrive::PerPort, &mut on_snapshot)?
+    };
 
     let n = op.n_ports();
     let z0: Vec<f64> = (0..n).map(|k| op.port_resistance(k)).collect();
@@ -1074,7 +1110,10 @@ fn adaptive_sweep<B: burn::tensor::backend::Backend>(
         n_interpolated: rows.len() - n_solved,
         n_factorizations: rom.snapshot_omegas().len() + fallback.len(),
     };
-    Ok((rows, stats))
+    let gradients = gradient
+        .map(|sens| crate::rom_sensitivity::evaluate(p, sens, &rom, &fallback))
+        .transpose()?;
+    Ok((rows, stats, gradients))
 }
 
 /// `Z(ω)` and the residual indicator from one reduced evaluation, or
@@ -1084,7 +1123,7 @@ fn adaptive_sweep<B: burn::tensor::backend::Backend>(
 /// is exhausted), or the per-excitation port-current matrix is singular
 /// (`Z = V·I⁻¹` undefined or non-finite). Any other error aborts the
 /// sweep: the full-order solve would hit it too (issue #747).
-fn reduced_z(
+pub(crate) fn reduced_z(
     eval: Result<RomExcitationPoint, RomError>,
     tolerance: f64,
     n: usize,

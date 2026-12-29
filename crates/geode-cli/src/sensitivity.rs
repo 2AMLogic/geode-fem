@@ -321,6 +321,7 @@ fn finish(
         observables: Vec::new(),
         forward_parity: None,
         warnings: Vec::new(),
+        rom_gradient: None,
     })
 }
 

@@ -8343,6 +8343,60 @@
       ],
       "type": "object"
     },
+    "RomGradientPointReport": {
+      "description": "The reduced-order error indicator at one differentiated frequency.",
+      "properties": {
+        "forward_dense_fallback": {
+          "description": "`true` when `results[index]` is a full-order fallback solve (the\nforward residual stayed above `sweep.adaptive.tolerance`), so the\nentries' `value` and `gradient`, both reduced-order, are not of that\nreported row.",
+          "type": "boolean"
+        },
+        "frequency_hz": {
+          "description": "Frequency (Hz).",
+          "format": "double",
+          "type": "number"
+        },
+        "index": {
+          "description": "Index into the report's `results`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "indicator": {
+          "description": "Sum of the worst relative primal and dual residuals of the reduced\nsolutions. Dimensionless, **not an error bound**.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "index",
+        "frequency_hz",
+        "indicator",
+        "forward_dense_fallback"
+      ],
+      "type": "object"
+    },
+    "RomGradientReport": {
+      "description": "Error indicators of reduced-order gradients (issue #2090).",
+      "properties": {
+        "max_indicator": {
+          "description": "Largest `points[].indicator`.",
+          "format": "double",
+          "type": "number"
+        },
+        "points": {
+          "description": "One per differentiated frequency, in ascending `results` order.",
+          "items": {
+            "$ref": "#/$defs/RomGradientPointReport"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "points",
+        "max_indicator"
+      ],
+      "type": "object"
+    },
     "RoughnessKResult": {
       "description": "The roughness loss factor of one rough Leontovich wall at one\nfrequency (additive in v1, issue #758).",
       "properties": {
@@ -9387,7 +9441,7 @@
           "description": "The finite-difference self-check (present only with\n`sensitivity.fd_check` or `--check-gradient`). A run whose check\nfails is a `solve_failed` error, so a present block always passed."
         },
         "forward_parity": {
-          "description": "N-port driven path: the largest relative difference between the S\nmatrix the sensitivity solved and the report's own `results[].s`\n(and, for port-mode observables, the forward's `ε_eff` / line\nimpedance) over the differentiated frequencies — the two are separate\nforwards of one operator, and a run above `1e-8` is a `solve_failed`\nerror. Under the `sweep.adaptive` bypass (Epic #841 Phase 4,\nissue #1627) the report's rows are ROM interpolations, so this is\ninstead the largest ROM-vs-full-order delta at the differentiated\nfrequencies (a non-fatal diagnostic; the full-order parity against a\nfreshly solved dense reference still holds at `1e-8` and is the\nhard `solve_failed` bound there).",
+          "description": "N-port driven path: the largest relative difference between the S\nmatrix the sensitivity solved and the report's own `results[].s`\n(and, for port-mode observables, the forward's `ε_eff` / line\nimpedance) over the differentiated frequencies — the two are separate\nforwards of one operator, and a run above `1e-8` is a `solve_failed`\nerror. Under the `sweep.adaptive` bypass (Epic #841 Phase 4,\nissue #1627) the report's rows are ROM interpolations, so this is\ninstead the largest ROM-vs-full-order delta at the differentiated\nfrequencies (a non-fatal diagnostic; the full-order parity against a\nfreshly solved dense reference still holds at `1e-8` and is the\nhard `solve_failed` bound there). With `sensitivity.rom_gradient`\n(issue #2090) it is the difference between the reduced-order forward\nand the report's interpolated rows (bound `1e-8`), skipping dense\nfallback rows, and absent when every differentiated row is one.",
           "format": "double",
           "type": [
             "number",
@@ -9395,7 +9449,7 @@
           ]
         },
         "method": {
-          "description": "How the gradient was computed: `\"adjoint_p2\"` (capacitance: one\nP2 unit-voltage solve per terminal on a shared factorization),\n`\"self_adjoint_energy\"` (inductance and conduction: a local contraction of the\nforward solutions, no extra solve) or `\"hellmann_feynman\"` (eigen:\n`∂λ/∂ε_k = −λ·xᵀM_k x` on the converged simple eigenpair, chained\nthrough `f = c√λ / (2π L)`) or `\"adjoint_port_loaded\"` (driven:\none forward + one adjoint solve per frequency on one LU of the\nlumped-port-loaded operator).",
+          "description": "How the gradient was computed: `\"rom_adjoint\"` (driven with\n`sensitivity.rom_gradient`: the adjoint of one adjoint-enriched\nreduced-order model), `\"adjoint_s_matrix\"` (the full-order N-port\nS-matrix adjoint), `\"adjoint_p2\"` (capacitance: one\nP2 unit-voltage solve per terminal on a shared factorization),\n`\"self_adjoint_energy\"` (inductance and conduction: a local contraction of the\nforward solutions, no extra solve) or `\"hellmann_feynman\"` (eigen:\n`∂λ/∂ε_k = −λ·xᵀM_k x` on the converged simple eigenpair, chained\nthrough `f = c√λ / (2π L)`) or `\"adjoint_port_loaded\"` (driven:\none forward + one adjoint solve per frequency on one LU of the\nlumped-port-loaded operator).",
           "type": "string"
         },
         "observable": {
@@ -9419,6 +9473,17 @@
             "$ref": "#/$defs/SensitivityParameterSummary"
           },
           "type": "array"
+        },
+        "rom_gradient": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RomGradientReport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`sensitivity.rom_gradient` only (issue #2090; `method =\n\"rom_adjoint\"`): the reduced-order error indicators."
         },
         "wall_time_s": {
           "description": "Wall time of the gradient (and FD check) computation, seconds.",
@@ -9505,6 +9570,10 @@
             "$ref": "#/$defs/SensitivityParameterSpec"
           },
           "type": "array"
+        },
+        "rom_gradient": {
+          "description": "Driven specs only (additive in v1, issue #2090; Epic #841 Phase 4):\nopt in to **reduced-order** S-parameter gradients. Default `false`:\nunder `sweep.adaptive` the gradients are full-order solves. When\n`true`, one adjoint-enriched reduced-order model serves both the\nreported sweep and the derivatives at the selected `frequencies`\n(default: every swept frequency), with no full-order solve beyond its\nsnapshots (plus any forward fallback and requested FD checks). The\nreport's `sensitivities.method` is `\"rom_adjoint\"` and\n`sensitivities.rom_gradient` carries a per-frequency error\n**indicator**, a heuristic and not a bound.\n\nNeeds `sweep.adaptive`, `solver.mode = \"direct\"`, `element_order` 1,\nlumped `ports` only (each with a non-zero `v_inc`), no\n`absorbing_regions`, constant scalar permittivity (no `dispersion`,\nno `eps_r_diag`) and parameters of kind `eps_r` or `sigma` only.\nNot supported by `geode optimize`. Gradients are reported in the\nN-port `driven_observables` form, also for one port.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -10197,7 +10266,7 @@
       "description": "A report-level warning (issue #807; additive in v1): never an error,\nalso printed on stderr as `warning: …`.",
       "properties": {
         "kind": {
-          "description": "What it is about: `\"complex_pair_terminated\"`,\n`\"complex_pair_dropped\"`, `\"accuracy_above_threshold\"`,\n`\"attenuation_accuracy_above_threshold\"`, `\"accuracy_unavailable\"`,\n`\"impedance_accuracy_above_threshold\"`,\n`\"impedance_accuracy_unavailable\"`, `\"no_net_conductor_current\"`\n(issue #953: a hybrid channel whose conductor currents cancel to\nround-off, a TE / TM waveguide mode with no line impedance; not a\nmesh problem), `\"multiplicity_uncertified\"`, `\"cluster_split\"`,\n`\"non_canonical_cluster_basis\"`, `\"preconditioner_fallback\"` (issue\n#930: the default `solver.preconditioner = \"auto\"` used `jacobi`\ninstead of `ams`; the message says why), `\"passivity\"` (a lossy spec's\nmeasured `σ_max(S) > 1`), `\"termination_clamped\"`, a **geometric**\nwave port's degeneracy notes (issue #923, `driven`; also `check`,\nissue #959, with the same messages; the message names the port, the mode pair and its numbers, and how to\nrefine): `\"wave_port_degeneracy_ambiguous\"` (a candidate degenerate\npair whose p=1 / p=2 gap ratio is in `[0.3, 0.8]` around the 0.5\ndecision threshold, so another mesh of the cross-section, such as\nthe guide's other port, may decide it the other way),\n`\"wave_port_degeneracy_near_degenerate\"` (a pair kept distinct whose\nface discretization error is at least 0.1 of its p=2 gap: its\ncross-mode S is not mesh-stable),\n`\"wave_port_degeneracy_unconfirmed\"` (a candidate pair kept distinct\nbecause its confirming solve failed) and\n`\"wave_port_degeneracy_unavailable\"` (the check itself could not\nrun; `driven` reports it only once its sweep succeeds), or (driven\n`sensitivities.warnings`, issue #883) `\"sensitivity_port_mode\"`,\n`\"sensitivity_shape_rigid\"` (a shape parameter translating the whole\nmodel: gradients zero by construction),\n`\"sensitivity_shape_moves_boundary\"` (a shape parameter moving a\nwall it does not own off its plane, or resizing a finite plate's\nfree perimeter in its plane: pin it if it is fixed),\n`\"sensitivity_shape_tangential\"` (issue #893: every surface of the\nmodel only slides within itself — the mesh moves, the geometry does\nnot, so the gradients are discretisation sensitivity) and\n`\"sensitivity_shape_moves_interface\"` (issue #893: the motion's\nextension drags a material interface the parameter does not own\nalong its normal; `physical_group` is `null`, the message names the\ntwo volume groups) and `\"sensitivity_wall_saturated\"` (issue #1330:\na wall roughness parameter whose loss factor sits on its plateau, so\nits column is ~0 by saturation; `physical_group` is the wall).\nUnder the `sweep.adaptive` bypass on lumped ports (Epic #841 Phase\n4, issue #1627; report-level, `physical_group` / `wave_port` both\n`null`): `\"sensitivity_full_order_gradients\"` (the sweep's rows may\nbe ROM interpolations; the gradients at the named frequencies are\nfull-order solves), `\"sensitivity_full_order_cost\"` (no\n`sensitivity.frequencies` named: the gradients solve full-order at\nevery swept frequency) and `\"sensitivity_forward_parity\"` (N-port\npath: the ROM-vs-full-order delta reported as\n`sensitivities.forward_parity`). At `element_order = 2` on a\nwave-port spec (issue #2007): `\"tm_guard\"` (the TE-only guard is\nwarn-only there: a sweep frequency at or above a geometric port's\nTM limit, and the library's p=2 resolution note; `wave_port` is the\nport).",
+          "description": "What it is about: `\"complex_pair_terminated\"`,\n`\"complex_pair_dropped\"`, `\"accuracy_above_threshold\"`,\n`\"attenuation_accuracy_above_threshold\"`, `\"accuracy_unavailable\"`,\n`\"impedance_accuracy_above_threshold\"`,\n`\"impedance_accuracy_unavailable\"`, `\"no_net_conductor_current\"`\n(issue #953: a hybrid channel whose conductor currents cancel to\nround-off, a TE / TM waveguide mode with no line impedance; not a\nmesh problem), `\"multiplicity_uncertified\"`, `\"cluster_split\"`,\n`\"non_canonical_cluster_basis\"`, `\"preconditioner_fallback\"` (issue\n#930: the default `solver.preconditioner = \"auto\"` used `jacobi`\ninstead of `ams`; the message says why), `\"passivity\"` (a lossy spec's\nmeasured `σ_max(S) > 1`), `\"termination_clamped\"`, a **geometric**\nwave port's degeneracy notes (issue #923, `driven`; also `check`,\nissue #959, with the same messages; the message names the port, the mode pair and its numbers, and how to\nrefine): `\"wave_port_degeneracy_ambiguous\"` (a candidate degenerate\npair whose p=1 / p=2 gap ratio is in `[0.3, 0.8]` around the 0.5\ndecision threshold, so another mesh of the cross-section, such as\nthe guide's other port, may decide it the other way),\n`\"wave_port_degeneracy_near_degenerate\"` (a pair kept distinct whose\nface discretization error is at least 0.1 of its p=2 gap: its\ncross-mode S is not mesh-stable),\n`\"wave_port_degeneracy_unconfirmed\"` (a candidate pair kept distinct\nbecause its confirming solve failed) and\n`\"wave_port_degeneracy_unavailable\"` (the check itself could not\nrun; `driven` reports it only once its sweep succeeds), or (driven\n`sensitivities.warnings`, issue #883) `\"sensitivity_port_mode\"`,\n`\"sensitivity_shape_rigid\"` (a shape parameter translating the whole\nmodel: gradients zero by construction),\n`\"sensitivity_shape_moves_boundary\"` (a shape parameter moving a\nwall it does not own off its plane, or resizing a finite plate's\nfree perimeter in its plane: pin it if it is fixed),\n`\"sensitivity_shape_tangential\"` (issue #893: every surface of the\nmodel only slides within itself — the mesh moves, the geometry does\nnot, so the gradients are discretisation sensitivity) and\n`\"sensitivity_shape_moves_interface\"` (issue #893: the motion's\nextension drags a material interface the parameter does not own\nalong its normal; `physical_group` is `null`, the message names the\ntwo volume groups) and `\"sensitivity_wall_saturated\"` (issue #1330:\na wall roughness parameter whose loss factor sits on its plateau, so\nits column is ~0 by saturation; `physical_group` is the wall).\nUnder the `sweep.adaptive` bypass on lumped ports (Epic #841 Phase\n4, issue #1627; report-level, `physical_group` / `wave_port` both\n`null`): `\"sensitivity_full_order_gradients\"` (the sweep's rows may\nbe ROM interpolations; the gradients at the named frequencies are\nfull-order solves), `\"sensitivity_full_order_cost\"` (no\n`sensitivity.frequencies` named: the gradients solve full-order at\nevery swept frequency) and `\"sensitivity_forward_parity\"` (N-port\npath: the ROM-vs-full-order delta reported as\n`sensitivities.forward_parity`). With `sensitivity.rom_gradient`\n(issue #2090): `\"sensitivity_rom_indicator\"` (the indicator is a\nheuristic, not an error bound) and\n`\"sensitivity_rom_forward_fallback\"` (some differentiated rows are\ndense fallbacks while their gradients are reduced-order). At\n`element_order = 2` on a\nwave-port spec (issue #2007): `\"tm_guard\"` (the TE-only guard is\nwarn-only there: a sweep frequency at or above a geometric port's\nTM limit, and the library's p=2 resolution note; `wave_port` is the\nport).",
           "type": "string"
         },
         "message": {

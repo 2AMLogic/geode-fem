@@ -328,3 +328,28 @@ fn a_rung_with_different_parameters_is_rejected() {
     let msg = err(&optimize(&spec, &dir.join("out"), &[]), "invalid_spec");
     assert!(msg.contains("same `sensitivity` parameters"), "{msg}");
 }
+
+#[test]
+fn a_rung_with_rom_gradient_is_rejected_before_iteration_zero() {
+    let dir = Scratch::new("geode-cli-optimize-", "remesh-rom");
+    let spec = ladder(&dir, remesh_edit(0.9, None, &["rung1.json"], 2));
+    let mut r: Value = serde_json::from_slice(&read(&dir.join("rung1.json"))).unwrap();
+    // `rom_gradient` needs lumped ports and `eps_r` / `sigma` parameters.
+    r.as_object_mut().unwrap().remove("wave_ports");
+    let port = |group: &str| {
+        json!({"physical_group": group, "e_hat": [0.0, 1.0, 0.0],
+               "resistance_ohm": 200.0, "width": A, "length": B_DIM})
+    };
+    r["ports"] = json!([port("port_in"), port("port_out")]);
+    r["sweep"] = json!({"adaptive": {}});
+    r["sensitivity"]["parameters"] = json!([{"kind": "eps_r", "physical_group": "slab"}]);
+    r["sensitivity"]["rom_gradient"] = json!(true);
+    write_spec(&dir, "rung1.json", &r);
+    let out = dir.join("out");
+    let msg = err(&optimize(&spec, &out, &[]), "invalid_spec");
+    assert!(
+        msg.contains("rungs[0]") && msg.contains("rom_gradient"),
+        "{msg}"
+    );
+    assert!(!out.join("history.jsonl").exists());
+}

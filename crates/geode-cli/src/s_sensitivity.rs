@@ -93,6 +93,7 @@ use crate::report::{
     FdCheckSummary, FrequencyResult, SensitivityEntry, SensitivityObservableSummary,
     SensitivityParameterSummary, SensitivityReport, WarningResult,
 };
+use crate::rom_sensitivity::RomSensitivity;
 use crate::sensitivity::{FD_SCALE_FLOOR, rel_error};
 use crate::spec::{
     DispersionParameter, DispersionSpec, ImpedanceDefinition, ObservableForm, ObservableQuantity,
@@ -822,6 +823,39 @@ fn row_value(p: &Problem, o: &ObservableDef, row: &FrequencyResult) -> Result<f6
     }
 }
 
+/// [`point_observable`] of an S-entry observable (`s`, `ds[θ]` row-major
+/// `n × n`).
+fn s_observable(
+    o: &ObservableDef,
+    s: &[c64],
+    ds: &[Vec<c64>],
+    n: usize,
+    n_lib: usize,
+) -> (f64, Vec<f64>) {
+    if o.quantity == ObservableQuantity::S {
+        let [i, j] = o.entries[0];
+        let z = s[i * n + j];
+        let grad = (0..n_lib)
+            .map(|t| form_of(o.form, z, ds[t][i * n + j]).1)
+            .collect();
+        return (form_value(o.form, z), grad);
+    }
+    let value = o
+        .entries
+        .iter()
+        .map(|&[i, j]| s[i * n + j].norm_sqr())
+        .sum();
+    let grad = (0..n_lib)
+        .map(|t| {
+            o.entries
+                .iter()
+                .map(|&[i, j]| 2.0 * (s[i * n + j].conj() * ds[t][i * n + j]).re)
+                .sum()
+        })
+        .collect();
+    (value, grad)
+}
+
 /// The value and per-library-parameter complex derivative of observable
 /// `o` at one sensitivity point.
 pub(crate) fn point_observable(
@@ -830,32 +864,9 @@ pub(crate) fn point_observable(
     pt: &geode_core::driven::s_sensitivity::SSensitivityPoint,
     n_lib: usize,
 ) -> Result<(f64, Vec<f64>), CliError> {
-    let n = pt.n_ports;
     match o.quantity {
-        ObservableQuantity::S => {
-            let [i, j] = o.entries[0];
-            let z = pt.s[i * n + j];
-            let value = form_value(o.form, z);
-            let grad = (0..n_lib)
-                .map(|t| form_of(o.form, z, pt.ds[t][i * n + j]).1)
-                .collect();
-            Ok((value, grad))
-        }
-        ObservableQuantity::SSumSq => {
-            let value = o
-                .entries
-                .iter()
-                .map(|&[i, j]| pt.s[i * n + j].norm_sqr())
-                .sum();
-            let grad = (0..n_lib)
-                .map(|t| {
-                    o.entries
-                        .iter()
-                        .map(|&[i, j]| 2.0 * (pt.s[i * n + j].conj() * pt.ds[t][i * n + j]).re)
-                        .sum()
-                })
-                .collect();
-            Ok((value, grad))
+        ObservableQuantity::S | ObservableQuantity::SSumSq => {
+            Ok(s_observable(o, &pt.s, &pt.ds, pt.n_ports, n_lib))
         }
         ObservableQuantity::Z0 | ObservableQuantity::EpsEff => {
             let k = o.wave_port.expect("a port-mode observable");
@@ -1601,9 +1612,15 @@ pub fn driven(
     rows: &[FrequencyResult],
     jobs: usize,
     solves: &PortSolves<'_>,
+    rom: Option<&RomSensitivity>,
 ) -> Result<SensitivityReport, CliError> {
     let t0 = Instant::now();
     let d = design(p, sens)?;
+    if sens.rom_gradient != rom.is_some() {
+        return Err(CliError::SensitivitySolve(
+            "`sensitivity.rom_gradient`: the sweep produced no reduced-order gradients".into(),
+        ));
+    }
     let hybrid = p.wave_ports.iter().any(|w| w.hybrid.is_some());
     // Hybrid tracking is a sweep-wide assignment: run every frequency then.
     let solved: Vec<usize> = if hybrid {
@@ -1613,11 +1630,31 @@ pub fn driven(
     };
     let omegas: Vec<f64> = solved.iter().map(|&i| p.frequencies[i].k0).collect();
     let port_modes = sens.observables.iter().any(|o| o.wave_port.is_some());
-    let sw = library_sweep(p, &d.sdesign, &omegas, port_modes, solves)?;
-    let n_lib = sw.params.len();
-    let point_of = |fi: usize| -> &geode_core::driven::s_sensitivity::SSensitivityPoint {
+    // Reduced-order gradients (issue #2090) came with the sweep; otherwise
+    // the full-order library sweep runs here.
+    let sw = match rom {
+        Some(_) => None,
+        None => Some(library_sweep(p, &d.sdesign, &omegas, port_modes, solves)?),
+    };
+    let n_lib = match &sw {
+        Some(sw) => sw.params.len(),
+        None => rom.and_then(|r| r.points.first()).map_or(0, |q| q.ds.len()),
+    };
+    let full_point = |fi: usize| {
         let at = solved.iter().position(|&s| s == fi).expect("solved");
-        &sw.points[at]
+        sw.as_ref().map(|sw| &sw.points[at])
+    };
+    let rom_point = |fi: usize| {
+        let rom = rom.expect("no library sweep");
+        let at = sens.frequency_indices.iter().position(|&s| s == fi);
+        &rom.points[at.expect("a differentiated frequency")]
+    };
+    // `(S, N)` of the gradient's own forward.
+    let s_at = |fi: usize| -> (&[c64], usize) {
+        match full_point(fi) {
+            Some(pt) => (&pt.s, pt.n_ports),
+            None => (&rom_point(fi).s, p.ports.len()),
+        }
     };
 
     // The `sweep.adaptive` bypass (Epic #841 Phase 4, issue #1627): the
@@ -1628,7 +1665,10 @@ pub fn driven(
     // becomes the reported non-fatal diagnostic (`forward_parity`,
     // warning `sensitivity_forward_parity`).
     let bypass = p.spec.sweep.as_ref().is_some_and(|s| s.adaptive.is_some());
-    let reference: Vec<FrequencyResult> = if bypass {
+    // Reduced-order gradients need that dense reference only as the base of
+    // the FD check.
+    let need_reference = bypass && (rom.is_none() || sens.fd_check.is_some());
+    let reference: Vec<FrequencyResult> = if need_reference {
         let mut q = p.clone();
         if let Some(sw) = q.spec.sweep.as_mut() {
             sw.adaptive = None;
@@ -1664,9 +1704,8 @@ pub fn driven(
     // Frequencies (Hz) at which parameter k's roughness has saturated.
     let mut wall_saturated: Vec<Vec<f64>> = vec![Vec::new(); sens.parameters.len()];
     for (si, &fi) in sens.frequency_indices.iter().enumerate() {
-        let pt = point_of(fi);
+        let (s_fwd, n) = s_at(fi);
         let row = &rows[fi];
-        let n = pt.n_ports;
         if row.s.len() != n {
             return Err(CliError::SensitivitySolve(format!(
                 "the sensitivity's S matrix is {n}×{n}, the report's {}×{}",
@@ -1681,20 +1720,27 @@ pub fn driven(
                 .map(|k| row_s(r, k / n, k % n).norm())
                 .fold(0.0, f64::max)
                 .max(f64::MIN_POSITIVE);
-            pt.s.iter()
+            s_fwd
+                .iter()
                 .enumerate()
                 .take(n * n)
                 .map(|(k, sk)| (sk - row_s(r, k / n, k % n)).norm() / scale)
                 .fold(0.0, f64::max)
         };
-        parity = parity.max(if bypass {
-            s_delta(&reference[si])
-        } else {
-            s_delta(row)
-        });
-        if bypass {
-            rom_delta = rom_delta.max(s_delta(row));
+        match rom {
+            // The reduced forward is the report's own interpolated row; a
+            // dense fallback row is flagged instead of compared.
+            Some(r) if r.points[si].forward_dense_fallback => continue,
+            Some(_) => parity = parity.max(s_delta(row)),
+            None if bypass => {
+                parity = parity.max(s_delta(&reference[si]));
+                rom_delta = rom_delta.max(s_delta(row));
+            }
+            None => parity = parity.max(s_delta(row)),
         }
+        let Some(pt) = full_point(fi) else {
+            continue;
+        };
         for o in sens.observables.iter().filter(|o| o.wave_port.is_some()) {
             let want = row_port_mode(p, o, row);
             let got = port_mode_complex(p, o, pt);
@@ -1769,7 +1815,18 @@ pub fn driven(
         eprintln!("warning: {}", w.message);
         warnings.push(w);
     }
-    if bypass {
+    if let Some(r) = rom {
+        if parity.is_nan() || parity > FORWARD_PARITY_TOL {
+            return Err(CliError::SensitivitySolve(format!(
+                "the reduced-order sensitivity's forward S differs from the report's by \
+                 {parity:.3e} (relative) > {FORWARD_PARITY_TOL:e}"
+            )));
+        }
+        for w in r.warnings(p, sens) {
+            eprintln!("warning: {}", w.message);
+            warnings.push(w);
+        }
+    } else if bypass {
         // The gradient's own forward must still be a true full-order
         // solve (the dense invariant, now against the freshly solved
         // reference); only the ROM delta is tolerated (issue #1627).
@@ -1809,7 +1866,13 @@ pub fn driven(
     let mut grads = vec![vec![vec![0.0; n_f]; n_obs]; sens.parameters.len()];
     for (oi, o) in sens.observables.iter().enumerate() {
         for (si, &fi) in sens.frequency_indices.iter().enumerate() {
-            let (v, g) = point_observable(p, o, point_of(fi), n_lib)?;
+            let (v, g) = match full_point(fi) {
+                Some(pt) => point_observable(p, o, pt, n_lib)?,
+                None => {
+                    let r = rom_point(fi);
+                    s_observable(o, &r.s, &r.ds, p.ports.len(), n_lib)
+                }
+            };
             values[oi][si] = v;
             for (k, m) in d.map.iter().enumerate() {
                 grads[k][oi][si] = g[m.index] * m.factor;
@@ -1854,7 +1917,10 @@ pub fn driven(
         Some((step, tol)) => {
             let mut max_rel = 0.0_f64;
             let mut worst: Option<String> = None;
-            let mut n_solves = 0;
+            // Forward sweeps run for the check. With reduced-order
+            // gradients the dense reference is one of them: only the check
+            // needs it.
+            let mut n_solves = usize::from(rom.is_some());
             // The FD forward only needs the differentiated frequencies (a
             // hybrid spec keeps the whole sweep: tracking). Its unperturbed
             // base is the full-order reference under the bypass — the
@@ -1970,7 +2036,11 @@ pub fn driven(
     Ok(SensitivityReport {
         observable: "driven_observables",
         observable_unit: "per_observable",
-        method: "adjoint_s_matrix",
+        method: if rom.is_some() {
+            "rom_adjoint"
+        } else {
+            "adjoint_s_matrix"
+        },
         parameters: sens
             .parameters
             .iter()
@@ -1979,14 +2049,20 @@ pub fn driven(
             .collect(),
         entries,
         fd_check,
-        wall_time_s: t0.elapsed().as_secs_f64(),
+        wall_time_s: t0.elapsed().as_secs_f64() + rom.map_or(0.0, |r| r.wall_time_s),
         observables: sens
             .observables
             .iter()
             .map(|o| observable_summary(p, o))
             .collect(),
-        forward_parity: Some(if bypass { rom_delta } else { parity }),
+        forward_parity: match rom {
+            // No row to compare when every differentiated one fell back.
+            Some(r) if r.points.iter().all(|q| q.forward_dense_fallback) => None,
+            Some(_) => Some(parity),
+            None => Some(if bypass { rom_delta } else { parity }),
+        },
         warnings,
+        rom_gradient: rom.map(|r| r.report(p, sens)),
     })
 }
 

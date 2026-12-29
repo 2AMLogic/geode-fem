@@ -711,7 +711,12 @@ pub struct WarningResult {
     /// `sensitivity.frequencies` named: the gradients solve full-order at
     /// every swept frequency) and `"sensitivity_forward_parity"` (N-port
     /// path: the ROM-vs-full-order delta reported as
-    /// `sensitivities.forward_parity`). At `element_order = 2` on a
+    /// `sensitivities.forward_parity`). With `sensitivity.rom_gradient`
+    /// (issue #2090): `"sensitivity_rom_indicator"` (the indicator is a
+    /// heuristic, not an error bound) and
+    /// `"sensitivity_rom_forward_fallback"` (some differentiated rows are
+    /// dense fallbacks while their gradients are reduced-order). At
+    /// `element_order = 2` on a
     /// wave-port spec (issue #2007): `"tm_guard"` (the TE-only guard is
     /// warn-only there: a sweep frequency at or above a geometric port's
     /// TM limit, and the library's p=2 resolution note; `wave_port` is the
@@ -2529,7 +2534,10 @@ pub struct SensitivityReport {
     /// Unit of every entry's `value`: `"S"`, `"ohm"`, `"F"`, `"H"`, `"Hz"`
     /// or `"1"` (dimensionless `|S11|²`).
     pub observable_unit: &'static str,
-    /// How the gradient was computed: `"adjoint_p2"` (capacitance: one
+    /// How the gradient was computed: `"rom_adjoint"` (driven with
+    /// `sensitivity.rom_gradient`: the adjoint of one adjoint-enriched
+    /// reduced-order model), `"adjoint_s_matrix"` (the full-order N-port
+    /// S-matrix adjoint), `"adjoint_p2"` (capacitance: one
     /// P2 unit-voltage solve per terminal on a shared factorization),
     /// `"self_adjoint_energy"` (inductance and conduction: a local contraction of the
     /// forward solutions, no extra solve) or `"hellmann_feynman"` (eigen:
@@ -2568,7 +2576,10 @@ pub struct SensitivityReport {
     /// instead the largest ROM-vs-full-order delta at the differentiated
     /// frequencies (a non-fatal diagnostic; the full-order parity against a
     /// freshly solved dense reference still holds at `1e-8` and is the
-    /// hard `solve_failed` bound there).
+    /// hard `solve_failed` bound there). With `sensitivity.rom_gradient`
+    /// (issue #2090) it is the difference between the reduced-order forward
+    /// and the report's interpolated rows (bound `1e-8`), skipping dense
+    /// fallback rows, and absent when every differentiated row is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forward_parity: Option<f64>,
     /// N-port driven path: non-fatal conditions of the gradient (a
@@ -2580,6 +2591,36 @@ pub struct SensitivityReport {
     /// with its remedy.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<WarningResult>,
+    /// `sensitivity.rom_gradient` only (issue #2090; `method =
+    /// "rom_adjoint"`): the reduced-order error indicators.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rom_gradient: Option<RomGradientReport>,
+}
+
+/// Error indicators of reduced-order gradients (issue #2090).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct RomGradientReport {
+    /// One per differentiated frequency, in ascending `results` order.
+    pub points: Vec<RomGradientPointReport>,
+    /// Largest `points[].indicator`.
+    pub max_indicator: f64,
+}
+
+/// The reduced-order error indicator at one differentiated frequency.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct RomGradientPointReport {
+    /// Index into the report's `results`.
+    pub index: usize,
+    /// Frequency (Hz).
+    pub frequency_hz: f64,
+    /// Sum of the worst relative primal and dual residuals of the reduced
+    /// solutions. Dimensionless, **not an error bound**.
+    pub indicator: f64,
+    /// `true` when `results[index]` is a full-order fallback solve (the
+    /// forward residual stayed above `sweep.adaptive.tolerance`), so the
+    /// entries' `value` and `gradient`, both reduced-order, are not of that
+    /// reported row.
+    pub forward_dense_fallback: bool,
 }
 
 /// One differentiated observable of the N-port driven path (issue #883).

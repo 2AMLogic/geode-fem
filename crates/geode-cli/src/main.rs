@@ -57,6 +57,7 @@ mod port_solves;
 mod problem;
 mod progress;
 mod report;
+mod rom_sensitivity;
 mod s_sensitivity;
 mod schema;
 mod sensitivity;

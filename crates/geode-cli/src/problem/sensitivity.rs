@@ -10,6 +10,9 @@ pub(super) fn validate_sensitivity(spec: &ProblemSpec, analysis: Analysis) -> Re
     let Some(sens) = &spec.sensitivity else {
         return Ok(());
     };
+    if sens.rom_gradient {
+        validate_rom_gradient(spec, sens, analysis)?;
+    }
     // Anisotropic materials (issue #760). The N-port S-matrix adjoint
     // differentiates the diagonal components of an `eps_r_diag` group
     // (Epic #841 Phase 2a, issue #1259) and, in the library, the `μ_aa`
@@ -268,6 +271,78 @@ pub(super) fn validate_sensitivity(spec: &ProblemSpec, analysis: Analysis) -> Re
     Ok(())
 }
 
+/// The prerequisites of `sensitivity.rom_gradient` (issue #2090), checked
+/// before any mesh work or solve. `element_order = 2`, a zero `v_inc` and
+/// `dispersion` under `sweep.adaptive` are rejected by earlier rules; the
+/// driven CLI has no volume source to reject.
+fn validate_rom_gradient(
+    spec: &ProblemSpec,
+    sens: &crate::spec::SensitivitySpec,
+    analysis: Analysis,
+) -> Result<(), CliError> {
+    let no = |why: String| Err(invalid(format!("`sensitivity.rom_gradient` {why}")));
+    if analysis != Analysis::Driven {
+        return no(format!(
+            "applies to driven specs only (this is a `{}` spec) — remove `rom_gradient`",
+            analysis.name()
+        ));
+    }
+    if spec.sweep.as_ref().is_none_or(|s| s.adaptive.is_none()) {
+        return no("needs `sweep.adaptive` — add it, or remove `rom_gradient`".into());
+    }
+    if spec.element_order == crate::spec::ElementOrderSpec::P2 {
+        return no("needs `element_order` = 1 — use element_order = 1".into());
+    }
+    if !matches!(spec.solver, SolverSpec::Direct {}) {
+        return no("needs `solver.mode = \"direct\"` — set it, or remove `rom_gradient`".into());
+    }
+    if !spec.wave_ports.is_empty() || spec.ports.is_empty() {
+        return no(
+            "supports excited lumped `ports` only (no `wave_ports`, pure or mixed) — remove \
+             `rom_gradient` and `sweep.adaptive` for full-order gradients"
+                .into(),
+        );
+    }
+    if !spec.absorbing_regions.is_empty() {
+        return no(
+            "does not support `absorbing_regions` — use Silver-Müller walls for an open \
+             boundary"
+                .into(),
+        );
+    }
+    if let Some(m) = spec
+        .materials
+        .iter()
+        .find(|m| m.eps_r_diag.is_some() || m.dispersion.is_some())
+    {
+        let field = if m.eps_r_diag.is_some() {
+            "eps_r_diag"
+        } else {
+            "dispersion"
+        };
+        return no(format!(
+            "needs constant scalar permittivity: materials[{}] has `{field}` — use a scalar \
+             `eps_r`, or remove `rom_gradient`",
+            m.physical_group
+        ));
+    }
+    use SensitivityParameterKind as K;
+    if let Some((i, prm)) = sens
+        .parameters
+        .iter()
+        .enumerate()
+        .find(|(_, p)| !matches!(p.kind, K::EpsR | K::Sigma))
+    {
+        return no(format!(
+            "does not support sensitivity.parameters[{i}] of kind `{}` — only `eps_r` and \
+             `sigma` have reduced-order gradients; remove the parameter, or remove \
+             `rom_gradient`",
+            prm.kind.name()
+        ));
+    }
+    Ok(())
+}
+
 /// Whether a driven spec's `sensitivity` runs the N-port S-matrix adjoint
 /// (issue #883) rather than the legacy one-lumped-port `|S11|²` path: any
 /// `observables` / `frequencies`, a parameter other than `eps_r`, a port
@@ -277,7 +352,8 @@ pub fn is_n_port_sensitivity(spec: &ProblemSpec) -> bool {
     let Some(sens) = &spec.sensitivity else {
         return false;
     };
-    sens.observables.is_some()
+    sens.rom_gradient
+        || sens.observables.is_some()
         || sens.frequencies.is_some()
         || sens
             .parameters
@@ -645,6 +721,7 @@ pub(super) fn resolve_sensitivity(
         (Vec::new(), (0..ctx.frequencies.len()).collect())
     };
     Ok(SensitivityTarget {
+        rom_gradient: sens.rom_gradient,
         parameters,
         region_of_tet,
         n_regions: regions.len(),

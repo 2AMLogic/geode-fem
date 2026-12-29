@@ -787,6 +787,8 @@ pub struct DispersionParameterDef {
 /// The resolved `sensitivity` section (issue #707).
 #[derive(Debug, Clone)]
 pub struct SensitivityTarget {
+    /// `sensitivity.rom_gradient` (issue #2090): reduced-order gradients.
+    pub rom_gradient: bool,
     /// Design parameters, in spec order.
     pub parameters: Vec<SensitivityParameter>,
     /// Per-tet design-region label: the tet's index into
