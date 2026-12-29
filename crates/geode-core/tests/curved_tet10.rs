@@ -300,6 +300,40 @@ fn mixed_nonconforming_and_invalid_files_are_rejected() {
     }
 }
 
+/// Data the reader would not consume, or a physical group it could not store,
+/// is an error rather than a silently smaller wall or a vacuum region.
+#[test]
+fn dropped_sections_blocks_and_physical_groups_are_rejected() {
+    let t = two_tets();
+    let text = msh(&t.coords, &t.blocks());
+
+    // Wall triangles split off into a second $Elements section.
+    let again = "$EndElements\n$Elements\n1 1 201 201\n2 1 9 1\n201 1 2 3 4 5 6\n$EndElements\n";
+    let err = quadratic_err(&text.replace("$EndElements\n", again)).to_string();
+    assert!(err.contains("repeated $Elements"), "{err}");
+
+    // A header declaring fewer blocks than the section holds.
+    let short = text.replace("$Elements\n3 ", "$Elements\n2 ");
+    assert_ne!(short, text);
+    let err = quadratic_err(&short).to_string();
+    assert!(err.contains("more data than its headers declare"), "{err}");
+
+    // A surface, then a volume, in two physical groups.
+    for (row, entity) in [
+        ("1 0 0 0 1 1 1 1 5 0\n", "surface entity 1"),
+        ("2 0 0 0 1 1 1 1 8 0\n", "volume entity 2"),
+    ] {
+        let doubled = row.replace("1 1 1 1 ", "1 1 1 2 9 ");
+        let changed = text.replace(row, &doubled);
+        assert_ne!(changed, text);
+        let err = quadratic_err(&changed).to_string();
+        assert!(
+            err.contains(entity) && err.contains("multiple physical groups"),
+            "{err}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Validity criterion
 // ---------------------------------------------------------------------------
@@ -411,6 +445,25 @@ fn curved_quadrature_matches_a_finer_rule() {
     // The element really is curved: the flat one differs by much more.
     let (kf, mf) = tet10_nedelec2_local(&reference_nodes(&[]), &tet_quad_conical(14));
     assert!(frobenius_rel(&kf, &k_ref) > 1e-2 && frobenius_rel(&mf, &m_ref) > 1e-2);
+}
+
+/// The Jacobian uses relative coordinates, so a translation by an exactly
+/// representable offset changes neither validity nor the matrices.
+#[test]
+fn a_translated_element_keeps_its_matrices() {
+    let nodes = reference_nodes(&[]);
+    let rule = tet_quad_conical(TET10_QUAD_POINTS);
+    let (k, m) = tet10_nedelec2_local(&nodes, &rule);
+    for shift in [2.0_f64.powi(30), 2.0_f64.powi(50)] {
+        let moved = nodes.map(|p| p.map(|x| x + shift));
+        check_tet10_validity(&moved).expect("translated reference tet");
+        let (k_moved, m_moved) = tet10_nedelec2_local(&moved, &rule);
+        let (ek, em) = (frobenius_rel(&k_moved, &k), frobenius_rel(&m_moved, &m));
+        assert!(
+            ek < 1e-13 && em < 1e-13,
+            "shift {shift:e}: K {ek:e} M {em:e}"
+        );
+    }
 }
 
 #[test]

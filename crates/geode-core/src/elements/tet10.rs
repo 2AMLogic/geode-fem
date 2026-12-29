@@ -62,8 +62,13 @@ const DET_FLOOR_REL: f64 = 1e-12;
 const MAX_DEPTH: u32 = 40;
 const MAX_SUBTETS: usize = 20_000;
 
-/// `∂x/∂λ_p` at `lam`, treating the four barycentrics as independent.
+/// `∂x/∂λ_p` at `lam`, treating the four barycentrics as independent, up to
+/// a `p`-independent shift (only differences of these enter the Jacobian).
+///
+/// Coordinates are taken relative to corner 0, so that the Jacobian does not
+/// lose precision (or vanish) on an element far from the origin.
 fn d_lambda(nodes: &[[f64; 3]; 10], lam: &[f64; 4]) -> [[f64; 3]; 4] {
+    let nodes: [[f64; 3]; 10] = std::array::from_fn(|i| sub(nodes[i], nodes[0]));
     let mut d: [[f64; 3]; 4] = std::array::from_fn(|p| nodes[p].map(|x| (4.0 * lam[p] - 1.0) * x));
     for (e, &(a, b)) in TET_LOCAL_EDGES.iter().enumerate() {
         for k in 0..3 {

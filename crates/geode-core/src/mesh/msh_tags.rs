@@ -48,7 +48,22 @@ use super::{MeshError, TetMesh};
 pub(super) fn parse_entities_physical_tags(
     text: &str,
 ) -> Result<BTreeMap<(i32, i32), i32>, MeshError> {
-    parse_entity_physical_tags(text, false)
+    parse_entity_physical_tags(text, None)
+}
+
+/// As [`parse_entities_physical_tags`], but an error for a surface or volume
+/// in more than one physical group: the quadratic reader stores one tag per
+/// element, so keeping the first would silently drop the other membership.
+pub(super) fn parse_single_physical_tags_2d_3d(
+    text: &str,
+) -> Result<BTreeMap<(i32, i32), i32>, MeshError> {
+    parse_entity_physical_tags(
+        text,
+        Some(SingleTag {
+            mesh: "second-order",
+            dims: &[2, 3],
+        }),
+    )
 }
 
 /// The axisymmetric mesh reader requires at most one physical group per
@@ -57,12 +72,25 @@ pub(super) fn parse_entities_physical_tags(
 pub(super) fn parse_single_physical_tags_2d(
     text: &str,
 ) -> Result<BTreeMap<(i32, i32), i32>, MeshError> {
-    parse_entity_physical_tags(text, true)
+    parse_entity_physical_tags(
+        text,
+        Some(SingleTag {
+            mesh: "axisymmetric",
+            dims: &[1, 2],
+        }),
+    )
+}
+
+/// Entity dimensions a reader limits to one physical group each.
+struct SingleTag {
+    /// Mesh kind named in the error.
+    mesh: &'static str,
+    dims: &'static [i32],
 }
 
 fn parse_entity_physical_tags(
     text: &str,
-    single_tag_2d: bool,
+    single_tag: Option<SingleTag>,
 ) -> Result<BTreeMap<(i32, i32), i32>, MeshError> {
     let Some(start) = text.find("$Entities") else {
         // Missing $Entities is fine — no per-tet tagging available.
@@ -102,21 +130,10 @@ fn parse_entity_physical_tags(
         }
     }
     // Curves: tag minX minY minZ maxX maxY maxZ numPhys ... numBound ...
-    parse_entity_block(
-        &mut lines,
-        n_curves,
-        1,
-        single_tag_2d.then_some("curve"),
-        &mut out,
-    )?;
-    parse_entity_block(
-        &mut lines,
-        n_surf,
-        2,
-        single_tag_2d.then_some("surface"),
-        &mut out,
-    )?;
-    parse_entity_block(&mut lines, n_vol, 3, None, &mut out)?;
+    for (dim, count) in [(1, n_curves), (2, n_surf), (3, n_vol)] {
+        let single = single_tag.as_ref().filter(|s| s.dims.contains(&dim));
+        parse_entity_block(&mut lines, count, dim, single.map(|s| s.mesh), &mut out)?;
+    }
 
     Ok(out)
 }
@@ -125,7 +142,7 @@ fn parse_entity_block<'a, I>(
     lines: &mut I,
     count: usize,
     dim: i32,
-    single_tag_entity: Option<&str>,
+    single_tag_mesh: Option<&str>,
     out: &mut BTreeMap<(i32, i32), i32>,
 ) -> Result<(), MeshError>
 where
@@ -140,10 +157,11 @@ where
             it.next();
         }
         let n_phys: usize = parse_next(&mut it, "numPhysical")?;
-        if let Some(entity) = single_tag_entity.filter(|_| n_phys > 1) {
+        if let Some(mesh) = single_tag_mesh.filter(|_| n_phys > 1) {
+            let entity = ["point", "curve", "surface", "volume"][dim as usize];
             return Err(MeshError::Parse(format!(
-                "axisymmetric mesh {entity} entity {tag} belongs to multiple physical groups \
-                 ({n_phys}); at most one physical group per curve or surface is supported"
+                "{mesh} mesh {entity} entity {tag} belongs to multiple physical groups \
+                 ({n_phys}); at most one physical group per {entity} is supported"
             )));
         }
         if n_phys >= 1 {

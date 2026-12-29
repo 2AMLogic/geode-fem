@@ -1149,7 +1149,7 @@ fn solve_p2_pencil(
 /// mesh (issue #2095, Epic #836 Phase 6): the lossless PEC cavity with
 /// isoparametric geometry
 /// ([`crate::assembly::nedelec_p2::assemble_p2_km_curved`],
-/// [`TET10_QUAD_POINTS`](crate::elements::tet10::TET10_QUAD_POINTS)).
+/// [`crate::elements::tet10::TET10_QUAD_POINTS`]).
 ///
 /// Only `p=2` is implemented for curved geometry; `order` is taken so that
 /// an order-generic caller gets a typed refusal instead of a silently

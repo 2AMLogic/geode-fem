@@ -123,6 +123,39 @@ impl QuadraticTetMesh {
     }
 }
 
+/// Refuse a repeated section: only the first would be read, silently dropping
+/// the rest (e.g. PEC triangles).
+fn reject_repeated_sections(text: &str) -> Result<(), MeshError> {
+    for name in [
+        "MeshFormat",
+        "PhysicalNames",
+        "Entities",
+        "Nodes",
+        "Elements",
+    ] {
+        let open = format!("${name}");
+        if text.lines().filter(|l| l.trim() == open).count() > 1 {
+            return Err(MeshError::Parse(format!(
+                "repeated {open} section: each section may appear only once"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse lines left over after the blocks a section header declares.
+fn expect_end<'a>(
+    mut lines: impl Iterator<Item = &'a str>,
+    section: &str,
+) -> Result<(), MeshError> {
+    match lines.next() {
+        None => Ok(()),
+        Some(line) => Err(MeshError::Parse(format!(
+            "{section} holds more data than its headers declare, from line {line:?}"
+        ))),
+    }
+}
+
 /// The non-empty lines of section `$name`.
 fn section<'a>(text: &'a str, name: &str) -> Result<impl Iterator<Item = &'a str>, MeshError> {
     let open = format!("${name}");
@@ -179,6 +212,7 @@ fn node_table(text: &str) -> Result<BTreeMap<u64, [f64; 3]>, MeshError> {
             }
         }
     }
+    expect_end(lines, "$Nodes")?;
     Ok(out)
 }
 
@@ -192,8 +226,9 @@ fn node_table(text: &str) -> Result<BTreeMap<u64, [f64; 3]>, MeshError> {
 ///
 /// - [`MeshError::Parse`] for a binary or malformed file, any element type
 ///   other than tet10 / tri6 / lines / points (in particular a **mixed**
-///   mesh with tet4 or other volume blocks, or 3-node surface triangles), no
-///   tet10 elements, an untagged volume, mid-edge nodes that disagree
+///   mesh with tet4 or other volume blocks, or 3-node surface triangles), a
+///   repeated section or more data than a section header declares, a surface
+///   or volume in more than one physical group, no tet10 elements, an untagged volume, mid-edge nodes that disagree
 ///   between elements sharing an edge, or a boundary triangle that is not on
 ///   the volume mesh.
 /// - [`MeshError::InvalidNodeRef`] for a dangling node reference.
@@ -202,6 +237,7 @@ fn node_table(text: &str) -> Result<BTreeMap<u64, [f64; 3]>, MeshError> {
 pub fn read_tagged_quadratic_tet_mesh(source: &[u8]) -> Result<QuadraticTetMesh, MeshError> {
     let text = std::str::from_utf8(source)
         .map_err(|e| MeshError::Parse(format!("mesh is not UTF-8: {e}")))?;
+    reject_repeated_sections(text)?;
     let format: Vec<String> = row(&mut section(text, "MeshFormat")?, 3, "$MeshFormat")?;
     if format[0] != "4.1" || format[1] != "0" {
         return Err(MeshError::Parse(format!(
@@ -210,7 +246,7 @@ pub fn read_tagged_quadratic_tet_mesh(source: &[u8]) -> Result<QuadraticTetMesh,
         )));
     }
     let physical_groups = parse_physical_names(source)?;
-    let entity_phys = msh_tags::parse_entities_physical_tags(text)?;
+    let entity_phys = msh_tags::parse_single_physical_tags_2d_3d(text)?;
     let coords = node_table(text)?;
     let coord = |tag: u64| coords.get(&tag).ok_or(MeshError::InvalidNodeRef(tag));
 
@@ -259,6 +295,7 @@ pub fn read_tagged_quadratic_tet_mesh(source: &[u8]) -> Result<QuadraticTetMesh,
             }
         }
     }
+    expect_end(lines, "$Elements")?;
     if tets.is_empty() {
         return Err(MeshError::Parse("no 10-node tetrahedra in the mesh".into()));
     }
