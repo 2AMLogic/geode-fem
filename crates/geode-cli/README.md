@@ -2583,7 +2583,14 @@ dense sweep.
 **Floquet ports** (issue #1521, Epic #837 Phase 4b). On a `floquet_ports`
 spec the drive is exactly one of `incidence`, `scan` or `fixed_k_t`
 (`{"k_t": [kx, ky, kz], "polarization": "both"}`, rad per mesh length unit,
-in the lattice plane). `sweep.adaptive` applies to `fixed_k_t` only: the
+in the lattice plane). Each port's `medium` names the `materials` entry for
+the exterior half-space and defaults to vacuum when omitted. A named medium
+must have real positive `eps_r`, unit `mu_r` and zero or omitted
+`conductivity_s_m`. Every tetrahedron touching the port face must match the
+exterior permittivity and have zero conductivity. Interior regions away
+from the faces may conduct.
+
+`sweep.adaptive` applies to `fixed_k_t` only: the
 Bloch phase is the same at every frequency, so the port vectors `h_q` are
 ω-independent, the channel admittances `c_q(ω)` are closed-form scalars, and
 the cell projects once (`geode_core::driven::floquet::FloquetProm`). The

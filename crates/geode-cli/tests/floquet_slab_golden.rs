@@ -228,6 +228,79 @@ fn check_rejects_an_inhomogeneous_port_medium() {
 }
 
 #[test]
+fn conducting_floquet_medium_is_rejected_on_either_port() {
+    let dir = scratch("conducting-medium", box_msh([2, 2, 6], true, 0.0));
+    for port in [0, 1] {
+        let mut v = spec(json!({"incidence": {"theta_deg": 30.0}}));
+        v["materials"][0]["eps_r"] = json!([1.0, 0.0]);
+        v["materials"][0]["conductivity_s_m"] = json!(0.1);
+        v["floquet_ports"][port]["medium"] = json!("slab");
+        let s = write_spec_str(&dir, "s.json", &v);
+        for cmd in ["check", "driven"] {
+            let out = geode(&[cmd, &s]);
+            let msg = error_of(&out, "invalid_spec");
+            assert!(msg.contains(&format!("floquet_ports[{port}]")), "{msg}");
+            assert!(
+                msg.contains("slab") && msg.contains("conductivity_s_m"),
+                "{msg}"
+            );
+            assert!(json(&out).get("floquet").is_none());
+        }
+    }
+}
+
+#[test]
+fn omitted_floquet_medium_rejects_a_conducting_face() {
+    let dir = scratch("conducting-face", box_msh([2, 2, 6], true, 0.0));
+    let mut v = spec(json!({"incidence": {"theta_deg": 30.0}}));
+    v["materials"] =
+        json!([{"physical_group": "air", "eps_r": [1.0, 0.0], "conductivity_s_m": 0.1}]);
+    let s = write_spec_str(&dir, "s.json", &v);
+    for cmd in ["check", "driven"] {
+        let msg = error_of(&geode(&[cmd, &s]), "invalid_spec");
+        assert!(msg.contains("port face") && msg.contains("σ"), "{msg}");
+    }
+}
+
+#[test]
+fn lossless_floquet_media_preserve_specular_s_parameters() {
+    let dir = scratch("lossless-exterior", box_msh([2, 2, 6], true, 0.0));
+    let mut v = spec(json!({"incidence": {"theta_deg": 30.0}}));
+    v["materials"][0]["eps_r"] = json!([1.0, 0.0]);
+    let solve = |v: &Value| {
+        let s = write_spec_str(&dir, "s.json", v);
+        cli_support::ok(&geode(&["check", &s]), "check");
+        let report = cli_support::ok(&geode(&["driven", &s]), "driven");
+        let point = &report["floquet"]["angles"][0]["points"][0];
+        [("TE", 0), ("TE", 1), ("TM", 0), ("TM", 1)].map(|(pol, port)| row_s(point, pol, port, pol))
+    };
+    let vacuum = solve(&v);
+    let mut conducting = v.clone();
+    conducting["materials"][0]["conductivity_s_m"] = json!(0.1);
+    // Pre-validation baseline on this mesh: co-polar S11 and S21 for TE, then TM.
+    let baseline = [
+        c64::new(0.10353015149, 0.70057033429),
+        c64::new(-0.06829579404, 0.01697049653),
+        c64::new(0.14574299287, 0.61177777476),
+        c64::new(-0.08041763873, 0.02576002718),
+    ];
+    for (s, expected) in solve(&conducting).into_iter().zip(baseline) {
+        assert!((s - expected).norm() < 1e-8, "{s} vs {expected}");
+    }
+
+    for port in v["floquet_ports"].as_array_mut().unwrap() {
+        port["medium"] = json!("slab");
+    }
+    let implicit_zero = solve(&v);
+    v["materials"][0]["conductivity_s_m"] = json!(0.0);
+    for named in [implicit_zero, solve(&v)] {
+        for (s, expected) in named.into_iter().zip(vacuum) {
+            assert!((s - expected).norm() < 1e-10, "{s} vs {expected}");
+        }
+    }
+}
+
+#[test]
 fn check_rejects_anisotropic_port_medium_and_bad_drives() {
     let dir = scratch("check-bad", box_msh([2, 2, 6], true, 0.0));
     let run = |v: &Value| -> String {
