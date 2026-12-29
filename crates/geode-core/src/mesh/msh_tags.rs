@@ -2,9 +2,8 @@
 //! `mesh/sphere.rs`, issue #485).
 //!
 //! The base [`GmshReader`](super::GmshReader) is Tet4-volume-only: it
-//! silently drops surface (Tri3) elements and **all** per-element
-//! physical tags (the `continue` on non-Tet4 blocks in
-//! `mesh/mod.rs`). Every tagged-fixture adapter
+//! skips surface (Tri3) elements and **all** per-element physical tags,
+//! and rejects other volume or higher-order element types. Every tagged-fixture adapter
 //! ([`super::sphere`], [`super::spiral`], [`super::patch`],
 //! [`super::transmon`]) needs that dropped information back, so these two
 //! hand-rolled scanners recover it from a second pass over the same MSH

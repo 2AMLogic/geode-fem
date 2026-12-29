@@ -68,7 +68,7 @@ Unblocked once a named item above lands.
 
 Direction recorded in an epic, not yet filed or sequenced.
 
-- **#836 Phase 6, curved / isoparametric geometry.** Needed for the O(h⁴) eigenvalue rate on curved boundaries (epic success criterion 6).
+- **#836 Phase 6, curved / isoparametric geometry, later slices.** The first slice (#2095) is library-only: Tet10 import and the p=2 PEC eigensolve, with the O(h⁴) rate measured on a sphere (`benchmarks/curved_sphere/`). Driven solves, ports, losses, open boundaries, adaptivity, geometry gradients and the CLI do not take curved meshes.
 - **#841 P5b and P7.** P5b (CLI coverage) follows its library phases one sub-item at a time; P7 is a showcase design through `geode optimize`, verified by an independent re-mesh and by Palace.
 - **#1251 Phases 3–7:** probe-pad de-embedding, the freeform transformer parameterization, the `geode optimize` run with DRC constraints, calibration gradients, `geode calibrate` and `geode driven --corners`.
 - **#1252 Phase 7, the paper.** Its Phase 4 kill criterion decides the framing: a design result, or a method and measurement note.

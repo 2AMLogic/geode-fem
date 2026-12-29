@@ -1,0 +1,16 @@
+fixture:        pec_box_tet10.msh
+sha256:         2b480a5efe0be9bcb1be60823480b6901019071a75f82d6ffb2d6ecfdbb0105d
+generated:      2026-12-29
+gmsh version:   5.0.0
+command:        gmsh box.geo -3 -o box.msh, then the volume name "ball" edited to "box"
+
+box.geo:
+  SetFactory("OpenCASCADE");
+  Box(1) = {0,0,0,1,0.8,0.6};
+  Mesh.ElementOrder = 2;
+  Mesh.MeshSizeMin = 1.2; Mesh.MeshSizeMax = 1.2;
+  Mesh.MshFileVersion = 4.1;
+  Physical Volume("ball") = {1};
+  Physical Surface("wall") = {1:6};
+
+consumed by:    crates/geode-core/tests/curved_tet10.rs (issue #2095)
