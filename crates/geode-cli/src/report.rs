@@ -1044,12 +1044,9 @@ pub struct CapacitanceReport {
     /// v1; present only with that flag).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spice_file: Option<FileRef>,
-    /// `∂C/∂ε_r` of the two-terminal capacitance (additive in v1, issue
-    /// #707; present only with a spec `sensitivity` section). The
-    /// observable (named `"c_farad_p2"`) is the **P2** two-terminal
-    /// capacitance (the library's capacitance adjoint), reported as each
-    /// entry's `value` — it differs from the P1 `c_farad[0][0]` by the P1
-    /// discretization error.
+    /// Regional derivatives of the P2 Maxwell capacitance matrix. Each
+    /// `c_farad_p2` entry carries its P2 value in farads. The forward
+    /// report's `c_farad` and `c_sigma_farad` use the P1 discretization.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sensitivities: Option<SensitivityReport>,
 }
@@ -2521,7 +2518,7 @@ pub struct OrderEstimateMode {
 /// (`observable_unit`).
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct SensitivityReport {
-    /// The differentiated observable: `"c_farad_p2"` (two-terminal P2
+    /// The differentiated observable: `"c_farad_p2"` (P2 Maxwell
     /// capacitance — distinct from, and about the P1 discretization
     /// error off, the report's own `c_farad`), `"l_henry"`
     /// (inductance-matrix entries), `"g_siemens"`, `"resistance_ohm"`, `"frequency_hz"` (eigenmode
@@ -2533,7 +2530,7 @@ pub struct SensitivityReport {
     /// or `"1"` (dimensionless `|S11|²`).
     pub observable_unit: &'static str,
     /// How the gradient was computed: `"adjoint_p2"` (capacitance: one
-    /// forward + one adjoint solve on a shared factorization),
+    /// P2 unit-voltage solve per terminal on a shared factorization),
     /// `"self_adjoint_energy"` (inductance and conduction: a local contraction of the
     /// forward solutions, no extra solve) or `"hellmann_feynman"` (eigen:
     /// `∂λ/∂ε_k = −λ·xᵀM_k x` on the converged simple eigenpair, chained
@@ -2664,7 +2661,7 @@ pub struct SensitivityEntry {
     /// Index into the report's `parameters`.
     pub parameter: usize,
     /// Observable component: `[]` for scalar capacitance or resistance, `[i, j]`
-    /// (path indices) for `l_henry[i][j]` or terminal indices for `g_siemens[i][j]`, `[mode]` (index into the
+    /// (path indices) for `l_henry[i][j]` or terminal indices for multi-terminal `c_farad_p2` and `g_siemens[i][j]`, `[mode]` (index into the
     /// report's `modes`) for `frequency_hz`, `[i]` (index into the
     /// report's `results`) for `s11_mag_sq`.
     pub index: Vec<usize>,

@@ -899,7 +899,7 @@
               "type": "null"
             }
           ],
-          "description": "`∂C/∂ε_r` of the two-terminal capacitance (additive in v1, issue\n#707; present only with a spec `sensitivity` section). The\nobservable (named `\"c_farad_p2\"`) is the **P2** two-terminal\ncapacitance (the library's capacitance adjoint), reported as each\nentry's `value` — it differs from the P1 `c_farad[0][0]` by the P1\ndiscretization error."
+          "description": "Regional derivatives of the P2 Maxwell capacitance matrix. Each\n`c_farad_p2` entry carries its P2 value in farads. The forward\nreport's `c_farad` and `c_sigma_farad` use the P1 discretization."
         },
         "solver": {
           "$ref": "#/$defs/CapacitanceSolverStats",
@@ -8023,7 +8023,7 @@
               "type": "null"
             }
           ],
-          "description": "Design sensitivities of the analysis's observable (additive in v1,\nissues #707 / #739 / #883). Not an analysis section: it rides on a\n`capacitance` (two-terminal), 3-D `conduction`, `inductance`, `eigen` or\n`driven` spec (lumped, wave, mixed or hybrid ports; N-port S\nobservables and shape parameters, issue #883) and adds a\n`sensitivities` block to that report. Extract specs reject it in v1."
+          "description": "Design sensitivities of the analysis's observable (additive in v1,\nissues #707 / #739 / #883). Not an analysis section: it rides on a\n3-D `capacitance`, 3-D `conduction`, `inductance`, `eigen` or\n`driven` spec (lumped, wave, mixed or hybrid ports; N-port S\nobservables and shape parameters, issue #883) and adds a\n`sensitivities` block to that report. Extract specs reject it in v1."
         },
         "solver": {
           "$ref": "#/$defs/SolverSpec",
@@ -8927,7 +8927,7 @@
           "type": "number"
         },
         "index": {
-          "description": "Observable component: `[]` for scalar capacitance or resistance, `[i, j]`\n(path indices) for `l_henry[i][j]` or terminal indices for `g_siemens[i][j]`, `[mode]` (index into the\nreport's `modes`) for `frequency_hz`, `[i]` (index into the\nreport's `results`) for `s11_mag_sq`.",
+          "description": "Observable component: `[]` for scalar capacitance or resistance, `[i, j]`\n(path indices) for `l_henry[i][j]` or terminal indices for multi-terminal `c_farad_p2` and `g_siemens[i][j]`, `[mode]` (index into the\nreport's `modes`) for `frequency_hz`, `[i]` (index into the\nreport's `results`) for `s11_mag_sq`.",
           "items": {
             "format": "uint",
             "minimum": 0,
@@ -9395,11 +9395,11 @@
           ]
         },
         "method": {
-          "description": "How the gradient was computed: `\"adjoint_p2\"` (capacitance: one\nforward + one adjoint solve on a shared factorization),\n`\"self_adjoint_energy\"` (inductance and conduction: a local contraction of the\nforward solutions, no extra solve) or `\"hellmann_feynman\"` (eigen:\n`∂λ/∂ε_k = −λ·xᵀM_k x` on the converged simple eigenpair, chained\nthrough `f = c√λ / (2π L)`) or `\"adjoint_port_loaded\"` (driven:\none forward + one adjoint solve per frequency on one LU of the\nlumped-port-loaded operator).",
+          "description": "How the gradient was computed: `\"adjoint_p2\"` (capacitance: one\nP2 unit-voltage solve per terminal on a shared factorization),\n`\"self_adjoint_energy\"` (inductance and conduction: a local contraction of the\nforward solutions, no extra solve) or `\"hellmann_feynman\"` (eigen:\n`∂λ/∂ε_k = −λ·xᵀM_k x` on the converged simple eigenpair, chained\nthrough `f = c√λ / (2π L)`) or `\"adjoint_port_loaded\"` (driven:\none forward + one adjoint solve per frequency on one LU of the\nlumped-port-loaded operator).",
           "type": "string"
         },
         "observable": {
-          "description": "The differentiated observable: `\"c_farad_p2\"` (two-terminal P2\ncapacitance — distinct from, and about the P1 discretization\nerror off, the report's own `c_farad`), `\"l_henry\"`\n(inductance-matrix entries), `\"g_siemens\"`, `\"resistance_ohm\"`, `\"frequency_hz\"` (eigenmode\nresonant frequency; on a lossy / open pencil each entry also carries\n`∂Q/∂parameter`, `q_gradient`) or `\"s11_mag_sq\"` (driven: the squared\nreflection magnitude `|S11|²` of the single lumped port).",
+          "description": "The differentiated observable: `\"c_farad_p2\"` (P2 Maxwell\ncapacitance — distinct from, and about the P1 discretization\nerror off, the report's own `c_farad`), `\"l_henry\"`\n(inductance-matrix entries), `\"g_siemens\"`, `\"resistance_ohm\"`, `\"frequency_hz\"` (eigenmode\nresonant frequency; on a lossy / open pencil each entry also carries\n`∂Q/∂parameter`, `q_gradient`) or `\"s11_mag_sq\"` (driven: the squared\nreflection magnitude `|S11|²` of the single lumped port).",
           "type": "string"
         },
         "observable_unit": {
@@ -9445,7 +9445,7 @@
     },
     "SensitivitySpec": {
       "additionalProperties": false,
-      "description": "Material design sensitivities (additive in v1, issue #707): exact\ndiscrete gradients of the analysis's observable with respect to\nper-region material parameters, from the library's FD-validated\nadjoint / Hellmann–Feynman machinery (Epic #569).\n\n| analysis | observable | parameter kinds | method |\n|---|---|---|---|\n| `capacitance` (exactly one terminal) | two-terminal `C` (F) at **P2** | `eps_r` | discrete adjoint |\n| 3-D `conduction` | every `G_ij` (S) and finite two-terminal resistance (Ω) | `sigma` (positive) | self-adjoint energy form |\n| `inductance` | every `L_ij` (H) | `nu_r`, `mu_r` | self-adjoint energy form |\n| `eigen` (lossless) | `frequency_hz` of the listed `modes` | `eps_r` | Hellmann–Feynman |\n| `driven` (one lumped port, scalar nondispersive insulators, direct, dense, no UPML) | squared reflection `s11_mag_sq` per frequency | `eps_r` | port-loaded discrete adjoint |\n| `driven` with `eps_r_diag`, `observables` or the N-port parameter kinds (issue #883) | any `S_ij` (`mag`, `mag_sq`, `db`, `phase_deg`, `real`, `imag`), sums of `\\|S_ij\\|²`, a hybrid port's `z0` / `eps_eff` | `eps_r`, `eps_r_imag`, `tan_delta`, `shape` | N-port S-matrix adjoint (reciprocity, zero extra solves) |\n\nThe N-port driven path (Epic #841 Phase 5a) covers lumped, wave\n(geometric, filled), mixed, walled and hybrid (microstrip / stripline)\nspecs, with shape parameters bound to named groups. An `eps_r` parameter\non an `eps_r_diag` material produces three real-component gradients\n(xx, yy, zz) in the `driven_observables` report. The original `s11_mag_sq`\nreport applies to one lumped port with only `eps_r` parameters, scalar\nnondispersive materials without conductivity, and neither explicit\n`observables` nor sensitivity `frequencies`.\n\nNot supported in v1 (rejected with `invalid_spec`, naming what would\nlift it): extract specs (`Z`, `L₀`, `Q`), driven specs with UPML, iterative\nsolvers or `mu_r_diag`, N-terminal capacitance matrices,\naxisymmetric conduction and capacitance, and\n`observables` on any analysis other than `driven`.",
+      "description": "Material design sensitivities (additive in v1, issue #707): exact\ndiscrete gradients of the analysis's observable with respect to\nper-region material parameters, from the library's FD-validated\nadjoint / Hellmann–Feynman machinery (Epic #569).\n\n| analysis | observable | parameter kinds | method |\n|---|---|---|---|\n| 3-D `capacitance` | every Maxwell `C_ij` (F) at **P2** | `eps_r` | self-adjoint energy form |\n| 3-D `conduction` | every `G_ij` (S) and finite two-terminal resistance (Ω) | `sigma` (positive) | self-adjoint energy form |\n| `inductance` | every `L_ij` (H) | `nu_r`, `mu_r` | self-adjoint energy form |\n| `eigen` (lossless) | `frequency_hz` of the listed `modes` | `eps_r` | Hellmann–Feynman |\n| `driven` (one lumped port, scalar nondispersive insulators, direct, dense, no UPML) | squared reflection `s11_mag_sq` per frequency | `eps_r` | port-loaded discrete adjoint |\n| `driven` with `eps_r_diag`, `observables` or the N-port parameter kinds (issue #883) | any `S_ij` (`mag`, `mag_sq`, `db`, `phase_deg`, `real`, `imag`), sums of `\\|S_ij\\|²`, a hybrid port's `z0` / `eps_eff` | `eps_r`, `eps_r_imag`, `tan_delta`, `shape` | N-port S-matrix adjoint (reciprocity, zero extra solves) |\n\nThe N-port driven path (Epic #841 Phase 5a) covers lumped, wave\n(geometric, filled), mixed, walled and hybrid (microstrip / stripline)\nspecs, with shape parameters bound to named groups. An `eps_r` parameter\non an `eps_r_diag` material produces three real-component gradients\n(xx, yy, zz) in the `driven_observables` report. The original `s11_mag_sq`\nreport applies to one lumped port with only `eps_r` parameters, scalar\nnondispersive materials without conductivity, and neither explicit\n`observables` nor sensitivity `frequencies`.\n\nNot supported in v1 (rejected with `invalid_spec`, naming what would\nlift it): extract specs (`Z`, `L₀`, `Q`), driven specs with UPML, iterative\nsolvers or `mu_r_diag`,\naxisymmetric conduction and capacitance, and\n`observables` on any analysis other than `driven`.",
       "properties": {
         "fd_check": {
           "anyOf": [
@@ -9456,7 +9456,7 @@
               "type": "null"
             }
           ],
-          "description": "Optional central finite-difference self-check: every parameter is\nperturbed in both directions by `relative_step` times its natural scale,\nand each gradient entry is compared to the FD estimate. A disagreement\nabove `tolerance` fails the run with `solve_failed`. Costs two extra forward solves\nper parameter. `geode driven --check-gradient` turns it on with the\ndefaults when the section omits it."
+          "description": "Optional central finite-difference self-check: every parameter is\nperturbed in both directions by `relative_step` times its natural scale,\nand each gradient entry is compared to the FD estimate. A disagreement\nabove `tolerance` fails the run with `solve_failed`. Costs two extra forward solves\nper parameter. On `geode driven` and `geode capacitance`, `--check-gradient` enables the check with the\ndefaults when the section omits it."
         },
         "frequencies": {
           "anyOf": [

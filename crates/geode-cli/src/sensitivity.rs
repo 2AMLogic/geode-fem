@@ -9,13 +9,10 @@
 //! existing FD-validated gradient (Epic #569) and only aggregates / scales
 //! it.
 //!
-//! * **Capacitance** (one terminal) —
-//!   [`geode_core::adjoint::capacitance_adjoint_gradient_p2`]: the
-//!   two-terminal **P2** capacitance `C = 2W/V²` and `∂C/∂ε_k` from one
-//!   forward + one adjoint solve. The P2 `C` is the observable, named
-//!   `"c_farad_p2"` (reported per entry) to distinguish it from the
-//!   report's `c_farad`, which is the P1 extraction and differs by the P1
-//!   discretization error.
+//! * **Capacitance** — [`geode_core::adjoint::capacitance_matrix_gradient_p2`]
+//!   contracts the unit-voltage P2 fields for every Maxwell matrix entry.
+//!   The observable `"c_farad_p2"` distinguishes these values from the
+//!   report's P1 `c_farad` matrix.
 //! * **Inductance** —
 //!   [`geode_core::adjoint::inductance_adjoint_sensitivity`]: the full
 //!   `∂L_ij/∂ν_k` tensor from the self-adjoint energy form (no extra
@@ -61,12 +58,12 @@ use std::time::Instant;
 
 use burn::tensor::backend::BackendTypes;
 use faer::c64;
-use geode_core::adjoint::{capacitance_adjoint_gradient_p2, inductance_adjoint_sensitivity};
+use geode_core::adjoint::{capacitance_matrix_gradient_p2, inductance_adjoint_sensitivity};
 use geode_core::assembly::conduction::{
     ConductionOptions, ConductionTerminal, assemble_conduction,
 };
 use geode_core::assembly::electrostatic::{
-    Electrode, ElectrostaticError, assemble_electrostatic_p2,
+    ElectrostaticError, assemble_electrostatic_p2_sheets, extract_capacitance_p2_dofs,
 };
 use geode_core::assembly::magnetostatic3d::{
     CurrentTerminal, assemble_magnetostatic3d, extract_inductance,
@@ -349,21 +346,11 @@ pub fn conduction(
     // The core certifies the regional integral in mesh units. Apply the
     // same representability requirement after converting to SI, before
     // either report can treat a rounded-away derivative as a genuine zero.
-    let mut grad = Vec::with_capacity(dg.len());
-    for (k, matrix) in dg.iter().enumerate() {
-        let mut row = Vec::with_capacity(n * n);
-        for (c, &value) in matrix.iter().flatten().enumerate() {
-            let scaled = value * scale;
-            if value != 0.0 && scaled.abs() < f64::MIN_POSITIVE {
-                return Err(ElectrostaticError::NotConverged(format!(
-                    "unresolved conductivity sensitivity in region `{}`, drives ({}, {}): energy underflow in SI",
-                    sens.parameters[k].physical_group, c / n, c % n
-                )).into());
-            }
-            row.push(scaled);
-        }
-        grad.push(row);
-    }
+    let grad = dg
+        .iter()
+        .zip(&sens.parameters)
+        .map(|(matrix, prm)| scale_gradient(matrix, scale, &prm.physical_group, "conductivity"))
+        .collect::<Result<Vec<_>, _>>()?;
     let resistance_gradients = resistance.map(|r| Gradients {
         components: vec![(vec![], r)],
         grad: grad.iter().map(|d| vec![-(d[0] * r) * r]).collect(),
@@ -417,7 +404,29 @@ pub fn conduction(
     Ok((conductance, Some(report)))
 }
 
-/// `∂C/∂ε_r` of the two-terminal (one terminal + ground) P2 capacitance.
+/// Convert a regional energy derivative to SI without losing a nonzero entry.
+fn scale_gradient(
+    matrix: &[Vec<f64>],
+    scale: f64,
+    region: &str,
+    quantity: &str,
+) -> Result<Vec<f64>, CliError> {
+    let n = matrix.len();
+    let mut result = Vec::with_capacity(n * n);
+    for (c, &value) in matrix.iter().flatten().enumerate() {
+        let scaled = value * scale;
+        if value != 0.0 && scaled.abs() < f64::MIN_POSITIVE {
+            return Err(ElectrostaticError::NotConverged(format!(
+                "unresolved {quantity} sensitivity in region `{region}`, drives ({}, {}): energy underflow in SI",
+                c / n, c % n
+            )).into());
+        }
+        result.push(scaled);
+    }
+    Ok(result)
+}
+
+/// Regional permittivity derivatives of the P2 Maxwell capacitance matrix.
 pub fn capacitance(
     p: &Problem,
     target: &CapacitanceTarget,
@@ -426,31 +435,60 @@ pub fn capacitance(
     let t0 = Instant::now();
     let mesh = &p.tagged.mesh;
     let scale = p.length_unit_m();
-    // `problem::load` enforced exactly one terminal for a sensitivity spec.
-    let electrodes = [Electrode {
-        name: target.terminals[0].surface.name.clone(),
-        nodes: target.terminals[0].nodes.clone(),
-        voltage: 1.0,
-    }];
+    let n = target.terminals.len();
+    let electrodes = target.electrodes();
+    let triangles: Vec<_> = target
+        .terminals
+        .iter()
+        .map(|term| term.surface.triangles.as_slice())
+        .collect();
+    let ground_triangles: Vec<_> = target
+        .ground
+        .iter()
+        .flat_map(|g| &g.surface.triangles)
+        .copied()
+        .collect();
+    let rho = vec![0.0; mesh.n_tets()];
+    let assemble = |eps: &[f64]| {
+        assemble_electrostatic_p2_sheets(
+            mesh,
+            eps,
+            &rho,
+            &electrodes,
+            &triangles,
+            &target.ground_nodes,
+            &ground_triangles,
+        )
+    };
     let eps_r: Vec<f64> = p.eps.iter().map(|e| e.re).collect();
-    let res = capacitance_adjoint_gradient_p2(
-        mesh,
-        &eps_r,
-        &electrodes,
-        &target.ground_nodes,
-        &sens.region_of_tet,
-        sens.n_regions,
-    )?;
+    let (sys, dofs) = assemble(&eps_r)?;
+    let res =
+        capacitance_matrix_gradient_p2(mesh, &sys, &dofs, &sens.region_of_tet, sens.n_regions)?;
     let g = Gradients {
-        components: vec![(Vec::new(), res.capacitance * scale)],
+        components: res
+            .matrix
+            .c
+            .iter()
+            .flatten()
+            .enumerate()
+            .map(|(c, value)| {
+                let index = if n == 1 { vec![] } else { vec![c / n, c % n] };
+                (index, value * scale)
+            })
+            .collect(),
         grad: sens
             .parameters
             .iter()
-            .map(|prm| vec![res.grad[prm.region] * scale])
-            .collect(),
+            .map(|prm| {
+                scale_gradient(
+                    &res.grad[prm.region],
+                    scale,
+                    &prm.physical_group,
+                    "permittivity",
+                )
+            })
+            .collect::<Result<_, _>>()?,
     };
-    // FD: the shipped P2 forward (assemble → solve → C = 2W/V²).
-    let rho = vec![0.0_f64; mesh.n_tets()];
     let forward = |k: usize, value: f64| -> Result<Vec<f64>, CliError> {
         let er = with_region_value(
             &eps_r,
@@ -458,9 +496,9 @@ pub fn capacitance(
             sens.parameters[k].region,
             value,
         );
-        let sys = assemble_electrostatic_p2(mesh, &er, &rho, &electrodes, &target.ground_nodes)?;
-        let u = sys.solve()?;
-        Ok(vec![2.0 * sys.field_energy(&u) * scale])
+        let (sys, dofs) = assemble(&er)?;
+        let matrix = extract_capacitance_p2_dofs(&sys, &dofs)?;
+        Ok(matrix.c.iter().flatten().map(|v| v * scale).collect())
     };
     finish(
         sens,
@@ -468,8 +506,11 @@ pub fn capacitance(
         "F",
         "adjoint_p2",
         g,
-        None,
-        |_| format!("C({})", electrodes[0].name),
+        Some(n),
+        |ij| match ij {
+            [i, j] => format!("C[{}][{}]", electrodes[*i].name, electrodes[*j].name),
+            _ => format!("C({})", electrodes[0].name),
+        },
         forward,
         t0,
     )

@@ -307,6 +307,10 @@ fn positive_f64(s: &str) -> Result<f64, String> {
 struct CapacitanceArgs {
     #[command(flatten)]
     base: StaticArgs,
+    /// Verify every P2 capacitance gradient by central finite differences.
+    /// Uses the spec's `sensitivity.fd_check` settings or their defaults.
+    #[arg(long)]
+    check_gradient: bool,
     /// Also write the mutual (circuit) capacitance matrix as a SPICE
     /// subcircuit `.subckt` at this path (an existing file is overwritten).
     /// The report's `spice_file` references it (path as given, sha256).
@@ -585,6 +589,7 @@ impl App for Cli {
             }
             Command::Capacitance(CapacitanceArgs {
                 base: a,
+                check_gradient,
                 spice,
                 spice_ret_pin,
             }) => {
@@ -595,7 +600,13 @@ impl App for Cli {
                     ret_pin: spice_ret_pin,
                     positive_k: false,
                 };
-                let result = capacitance::run(&a.spec, prov.clone(), spice.as_deref(), opts);
+                let result = capacitance::run(
+                    &a.spec,
+                    prov.clone(),
+                    spice.as_deref(),
+                    opts,
+                    check_gradient,
+                );
                 finish("capacitance", prov, a.output.as_deref(), result)
             }
             Command::Conduction(ConductionArgs {
