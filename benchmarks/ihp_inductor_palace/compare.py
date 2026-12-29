@@ -261,30 +261,48 @@ def gate(g, p):
     return worst[0], worst[1], ", ".join(verdicts), misses
 
 
-def tapeout_gate(runs):
-    """The tapeout decision needs GEODE at the discretisation Palace was refined to."""
-    # The declared p=2 refinement compares these four points on both meshes.
-    # A partial archive must never promote a coarser run to the reference.
-    level, order = "L2", 2
-    coarse = runs.get(("palace", "L1", order), {})
+def refinement_blocker(runs, previous, level, order):
+    """Why Palace's refinement from `previous` to `level` does not support a decision, or None."""
+    coarse = runs.get(("palace", previous, order), {})
     fine = runs.get(("palace", level, order), {})
     refinement = discrepancies(coarse, fine)
     missing = [f for f in REFINEMENT_MINIMUM_GHZ if f not in refinement]
     if missing:
-        return f"not evaluated (incomplete Palace refinement at {', '.join(f'{f:g}' for f in missing)} GHz)"
+        return (f"incomplete Palace refinement from {previous} to {level} p={order} "
+                f"at {', '.join(f'{f:g}' for f in missing)} GHz")
     undefined = [f for f, pair in refinement.items() if not all(map(math.isfinite, pair))]
     if undefined:
-        return f"not evaluated (undefined Palace refinement at {', '.join(f'{f:g}' for f in undefined)} GHz)"
+        return (f"undefined Palace refinement from {previous} to {level} p={order} "
+                f"at {', '.join(f'{f:g}' for f in undefined)} GHz")
     for k, (name, limit) in enumerate(LIMITS):
         change, f = max((pair[k], f) for f, pair in refinement.items())
         if change > limit:
-            return (f"not evaluated (Palace {name} moves {100 * change:.2f}% from L1 to {level} p={order} "
-                    f"at {f:g} GHz, "
-                    f"over the {100 * limit:g}% limit)")
-    g = runs.get(("geode", level, order))
-    if not g:
-        return f"not evaluated (no GEODE result at {level} p={order}, Palace's finest run)"
-    return f"at {level} p={order}: {gate(g, runs['palace', level, order])[2]}"
+            return (f"Palace {name} moves {100 * change:.2f}% from {previous} to {level} p={order} "
+                    f"at {f:g} GHz, over the {100 * limit:g}% limit")
+    return None
+
+
+def tapeout_gate(runs):
+    """The tapeout decision needs GEODE at the discretisation Palace was refined to."""
+    # L1 to L2 at p=2 is the declared minimum: a partial archive must never
+    # promote a coarser run to the reference. Any finer p=2 run by either solver,
+    # successful or not, must hold up as well before a pass is issued.
+    order = 2
+    finer = [m for m in LEVELS
+             if m > "L2" and (runs.get(("geode", m, order)) or runs.get(("palace", m, order)))]
+    previous = "L1"
+    for level in ["L2", *finer]:
+        why = refinement_blocker(runs, previous, level, order)
+        if why:
+            return f"not evaluated ({why})"
+        g = runs.get(("geode", level, order))
+        if not g:
+            return f"not evaluated (no GEODE result at {level} p={order}, Palace's finest run)"
+        verdict = gate(g, runs["palace", level, order])[2]
+        if verdict != "L pass, Q pass":
+            break
+        previous = level
+    return f"at {level} p={order}: {verdict}"
 
 
 def main():

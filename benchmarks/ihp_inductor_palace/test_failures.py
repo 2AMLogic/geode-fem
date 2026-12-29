@@ -144,7 +144,7 @@ class Failures(unittest.TestCase):
             compare.changes(runs, "palace")
         self.assertIn("| L1 p2 | L2 p2 | 0.00% | 40 | 25.00% | 30 | 14 |", table.getvalue())
         coarse[30] = compare.UNDEFINED
-        self.assertEqual(compare.tapeout_gate(runs), "not evaluated (undefined Palace refinement at 30 GHz)")
+        self.assertEqual(compare.tapeout_gate(runs), "not evaluated (undefined Palace refinement from L1 to L2 p=2 at 30 GHz)")
 
     def test_partial_coverage_reports_every_measured_miss(self):
         palace = compare.palace("L0", 1)[0]
@@ -254,6 +254,81 @@ class Failures(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as text:
             compare.report()
         self.assertIn("| palace | L0 | 1 | 40 | Palace run failed or did not finish |", text.getvalue())
+
+    def test_overlapping_palace_runs_publish_one_attempt(self):
+        first, retry = self.tmp / "first", self.tmp / "retry"
+        archive = compare.RESULTS / "L0" / "palace_p1"
+        csvs = {n: (archive / n).read_text() for n in ("port-S.csv", "port-V.csv", "port-I.csv")}
+        log_text = (archive / "palace.log").read_text()
+        without_40 = "".join(x for x in csvs["port-S.csv"].splitlines(True) if not x.lstrip().startswith("4.00000000e+01,"))
+        self.assertNotEqual(without_40, csvs["port-S.csv"])
+        for work in (first, retry):
+            (work / "L0").mkdir(parents=True)
+            shutil.copy(compare.RESULTS / "L0" / "palace_p1.json", work / "L0")
+            (work / "L0" / "mesh22.msh").write_text("mesh")
+        publishing, finish_first, retry_waiting = (threading.Event() for _ in range(3))
+        flock, copy, sha = run.fcntl.flock, shutil.copy, "mesh_sha256="
+
+        def observe_lock(fd, operation):
+            if publishing.is_set() and not retry_waiting.is_set():
+                with self.assertRaises(BlockingIOError):
+                    flock(fd, operation | run.fcntl.LOCK_NB)
+                retry_waiting.set()
+            flock(fd, operation)
+
+        def pause_first(src, dst):
+            # The exit-1 run stops half way through publishing its outputs.
+            if Path(src) == first / "L0" / "postpro_p1" / "port-V.csv":
+                publishing.set()
+                self.assertTrue(finish_first.wait(5))
+            return copy(src, dst)
+
+        def docker(cmd, **kwargs):
+            if "cat" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, f"palace_commit={run.PALACE_COMMIT}\n")
+            d = Path(cmd[cmd.index("-v") + 1].removesuffix(":/work"))
+            failed = d == first / "L0"
+            (d / "postpro_p1").mkdir()
+            for name, text in csvs.items():
+                (d / "postpro_p1" / name).write_text(text if failed or name != "port-S.csv" else without_40)
+            kept = [x for x in log_text.splitlines(True) if not x.startswith(("exit=", sha))]
+            kwargs["stdout"].write("".join(kept))
+            kwargs["stdout"].flush()
+            return subprocess.CompletedProcess(cmd, int(failed))
+
+        with mock.patch.object(run.fcntl, "flock", observe_lock), mock.patch.object(run.shutil, "copy", pause_first), \
+             mock.patch.object(run.subprocess, "run", docker), \
+             mock.patch.object(run.hashlib, "sha256") as digest, \
+             contextlib.redirect_stdout(io.StringIO()), ThreadPoolExecutor(2) as pool:
+            digest.return_value.hexdigest.return_value = compare.mesh_info("L0")["mesh_sha256"]["mesh22.msh"]
+            initial = pool.submit(run.palace, first, "L0", 1, 1, "1g", None)
+            try:
+                self.assertTrue(publishing.wait(5))
+                self.assertEqual((archive / "palace.log").read_text(), "started\n")
+                second = pool.submit(run.palace, retry, "L0", 1, 1, "1g", None)
+                self.assertTrue(retry_waiting.wait(5))
+            finally:
+                finish_first.set()
+            self.assertEqual((initial.result(5), second.result(5)), (1, 0))
+        # The successful retry supplied both the log and the (absent) 40 GHz row.
+        self.assertIn("\nexit=0 ", (archive / "palace.log").read_text())
+        self.assertEqual((archive / "port-S.csv").read_text(), without_40)
+        self.assertEqual(compare.palace("L0", 1)[1], {40: "no row in port-S.csv"})
+
+    def test_finer_run_must_hold_before_a_tapeout_pass(self):
+        full = json.loads((compare.RESULTS / "L1" / "geode_p1.json").read_text())["frequencies"]["values"]
+        good = {f: 1 + 10j for f in full}
+        runs = {("palace", m, 2): dict(good) for m in ("L1", "L2", "L3")}
+        runs["geode", "L2", 2] = dict(good)
+        self.assertIn("not evaluated (no GEODE result at L3", compare.tapeout_gate(runs))
+        runs["geode", "L3", 2] = dict(good)
+        self.assertEqual(compare.tapeout_gate(runs), "at L3 p=2: L pass, Q pass")
+        runs["geode", "L3", 2][40] = 1.25 * good[40].real + 1j * good[40].imag * 0.9375
+        self.assertIn("at L3 p=2: L MISS, Q MISS", compare.tapeout_gate(runs))
+        runs["geode", "L3", 2][40] = 1.25 + 10j
+        self.assertEqual(compare.tapeout_gate(runs), "at L3 p=2: L pass, Q MISS")
+        del runs["palace", "L3", 2]
+        self.assertIn("incomplete Palace refinement from L2 to L3", compare.tapeout_gate(runs))
 
 
 if __name__ == "__main__":

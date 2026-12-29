@@ -74,26 +74,38 @@ def timed(cmd, log, cwd):
 
 def palace(work, level, order, ranks, memory, freqs):
     d = work / level
+    pin = subprocess.run(["docker", "run", "--rm", "--entrypoint", "cat", PALACE_IMAGE,
+                          "/opt/palace/palace-build-info.txt"], capture_output=True, text=True, check=True).stdout
+    if f"palace_commit={PALACE_COMMIT}" not in pin:
+        raise SystemExit(f"{PALACE_IMAGE} is not built at {PALACE_COMMIT}")
+    out = HERE / "results" / level / f"palace_p{order}"
+    out.mkdir(parents=True, exist_ok=True)
+    # One attempt at a time, from invalidation through publication: retries
+    # share the destination (whatever their work directory) and the working
+    # files in `d`. Always lock in this order; keep the lock files.
+    with (out / ".lock").open("a") as out_lock, (d / f".palace_p{order}.lock").open("a") as work_lock:
+        fcntl.flock(out_lock, fcntl.LOCK_EX)
+        fcntl.flock(work_lock, fcntl.LOCK_EX)
+        return palace_attempt(d, out, level, order, ranks, memory, freqs)
+
+
+def palace_attempt(d, out, level, order, ranks, memory, freqs):
+    """One Palace run and its publication; the caller holds the locks."""
     config = f"palace_p{order}.json"
     if freqs:  # a subset of the grid, for the costlier refinement runs
         cfg = json.loads((d / config).read_text())
         cfg["Solver"]["Driven"]["Samples"][0]["Freq"] = freqs
         config = f"palace_p{order}_subset.json"
         (d / config).write_text(json.dumps(cfg, indent=1) + "\n")
-    pin = subprocess.run(["docker", "run", "--rm", "--entrypoint", "cat", PALACE_IMAGE,
-                          "/opt/palace/palace-build-info.txt"], capture_output=True, text=True, check=True).stdout
-    if f"palace_commit={PALACE_COMMIT}" not in pin:
-        raise SystemExit(f"{PALACE_IMAGE} is not built at {PALACE_COMMIT}")
     script = (f"palace -np {ranks} {config}; rc=$?; "
               "echo cgroup_peak_bytes=$(cat /sys/fs/cgroup/memory.peak); exit $rc")
-    # Drop the previous attempt's outputs, so a run that fails or is killed
-    # cannot leave them to be compared. compare.py reads the "started" log.
-    out = HERE / "results" / level / f"palace_p{order}"
-    out.mkdir(parents=True, exist_ok=True)
+    # Invalidate the previous attempt first and drop its outputs, so a run that
+    # fails or is killed cannot leave them to be compared. compare.py reads the
+    # "started" log until the finished log replaces it, after everything else.
+    (out / "palace.log").write_text("started\n")
     for name in ("port-S.csv", "port-V.csv", "port-I.csv"):
         (out / name).unlink(missing_ok=True)
     shutil.copy(d / config, out / "config.json")
-    (out / "palace.log").write_text("started\n")
     shutil.rmtree(d / f"postpro_p{order}", ignore_errors=True)
     mesh_sha256 = hashlib.sha256((d / "mesh22.msh").read_bytes()).hexdigest()
     start = time.time()
@@ -105,11 +117,12 @@ def palace(work, level, order, ranks, memory, freqs):
             stdout=f, stderr=subprocess.STDOUT).returncode
         f.write(f"mesh_sha256={mesh_sha256}\n")
         f.write(f"exit={rc} wall_s={time.time() - start:.1f} ranks={ranks} memory_limit={memory}\n")
-    shutil.copy(d / f"palace_p{order}.log", out / "palace.log")
     for name in ("port-S.csv", "port-V.csv", "port-I.csv"):
         src = d / f"postpro_p{order}" / name
         if src.is_file():
             shutil.copy(src, out / name)
+    shutil.copy(d / f"palace_p{order}.log", out / "palace.log.new")
+    (out / "palace.log.new").replace(out / "palace.log")
     print(f"palace {level} p{order}: exit {rc}, {time.time() - start:.0f} s")
     return rc
 
