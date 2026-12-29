@@ -80,6 +80,7 @@ use crate::assembly::nedelec::{
     NedelecScatterMap, assemble_global_nedelec_with_complex_epsilon_sparse,
     assemble_global_nedelec_with_full_tensors_sparse,
 };
+use crate::assembly::nedelec_p2::{P2DofMap, assemble_p2_km_curved};
 use crate::assembly::p1::upload_mesh;
 use crate::driven::solve::{
     CurrentSource, DrivenBcs, DrivenError, DrivenMaterials, DrivenOperator, DrivenSource,
@@ -92,7 +93,8 @@ use crate::eigen::hcurl_null::{
 use crate::eigen::lanczos::SparseShiftInvertLanczos;
 use crate::eigen::transmon::LondonSurface;
 use crate::elements::ElementOrder;
-use crate::mesh::{TaggedTetMesh, TetMesh, pec_interior_mask_from_triangles};
+use crate::elements::tet10::TET10_QUAD_POINTS;
+use crate::mesh::{QuadraticTetMesh, TaggedTetMesh, TetMesh, pec_interior_mask_from_triangles};
 use crate::sparse_ops::{norm2, spmv};
 
 /// Errors from the tagged-mesh lossless cavity eigensolve.
@@ -1099,40 +1101,116 @@ pub fn solve_pec_cavity_modes_on_space<B: Backend>(
     )?;
     let walls: Vec<&[[u32; 3]]> = london.iter().map(|w| w.triangles).collect();
     let null = GradientNullSpace::build(space, mesh, pec_interior_mask, &walls);
-    let warnings = PecCavityWarning::harmonic(&null.counts());
     match space.order() {
         ElementOrder::P1 => Ok(SpaceCavityModes {
             order: ElementOrder::P1,
             modes: solve_assembled_pencil(&k, &m, settings)?,
             gradient_null: null.counts(),
             n_gradient_classified: None,
-            warnings,
+            warnings: PecCavityWarning::harmonic(&null.counts()),
         }),
-        ElementOrder::P2 => {
-            let m_c = real_to_complex(m.as_ref())?;
-            let classifier = null.classifier(m_c.as_ref())?;
-            let is_gradient =
-                |x: &[f64]| classifier.gradient_fraction_real(x) >= GRADIENT_FRACTION_CUT;
-            let (modes, classified) =
-                solve_assembled_pencil_classified(&k, &m, settings, Some(&is_gradient))?;
-            // A null-cluster Ritz vector may mix gradients with loop
-            // harmonics, so the bound allows for the harmonics the topology
-            // permits (zero on a simply connected mesh).
-            if classified > null.dim() + null.counts().loop_harmonics_bound {
-                return Err(PecCavityError::GradientNullExceeded {
-                    classified,
-                    dim: null.dim(),
-                });
-            }
-            Ok(SpaceCavityModes {
-                order: ElementOrder::P2,
-                modes,
-                gradient_null: null.counts(),
-                n_gradient_classified: Some(classified),
-                warnings,
-            })
+        ElementOrder::P2 => solve_p2_pencil(&k, &m, &null, settings),
+    }
+}
+
+/// The p=2 half of the order-generic solve: Lanczos with the gradient
+/// classifier and its null-count sanity bound, shared by the affine and
+/// curved paths.
+fn solve_p2_pencil(
+    k: &SparseColMat<usize, f64>,
+    m: &SparseColMat<usize, f64>,
+    null: &GradientNullSpace,
+    settings: &PecCavitySettings,
+) -> Result<SpaceCavityModes, PecCavityError> {
+    let m_c = real_to_complex(m.as_ref())?;
+    let classifier = null.classifier(m_c.as_ref())?;
+    let is_gradient = |x: &[f64]| classifier.gradient_fraction_real(x) >= GRADIENT_FRACTION_CUT;
+    let (modes, classified) =
+        solve_assembled_pencil_classified(k, m, settings, Some(&is_gradient))?;
+    // A null-cluster Ritz vector may mix gradients with loop harmonics, so
+    // the bound allows for the harmonics the topology permits (zero on a
+    // simply connected mesh).
+    if classified > null.dim() + null.counts().loop_harmonics_bound {
+        return Err(PecCavityError::GradientNullExceeded {
+            classified,
+            dim: null.dim(),
+        });
+    }
+    Ok(SpaceCavityModes {
+        order: ElementOrder::P2,
+        modes,
+        gradient_null: null.counts(),
+        n_gradient_classified: Some(classified),
+        warnings: PecCavityWarning::harmonic(&null.counts()),
+    })
+}
+
+/// [`solve_tagged_pec_cavity_modes_at_order`] on a **quadratic** (Tet10)
+/// mesh (issue #2095, Epic #836 Phase 6): the lossless PEC cavity with
+/// isoparametric geometry
+/// ([`crate::assembly::nedelec_p2::assemble_p2_km_curved`],
+/// [`crate::elements::tet10::TET10_QUAD_POINTS`]).
+///
+/// Only `p=2` is implemented for curved geometry; `order` is taken so that
+/// an order-generic caller gets a typed refusal instead of a silently
+/// flattened solve. To solve on the flat corner geometry on purpose, pass
+/// [`QuadraticTetMesh::corner_mesh`] to
+/// [`solve_tagged_pec_cavity_modes_at_order`].
+///
+/// # Errors
+///
+/// [`PecCavityError::InvalidInput`] for `order != p=2`; otherwise as
+/// [`solve_tagged_pec_cavity_modes_at_order`].
+pub fn solve_tagged_curved_pec_cavity_modes(
+    curved: &QuadraticTetMesh,
+    pec_groups: &[&str],
+    materials: &[(&str, f64)],
+    order: ElementOrder,
+    settings: &PecCavitySettings,
+) -> Result<SpaceCavityModes, PecCavityError> {
+    if order != ElementOrder::P2 {
+        return Err(PecCavityError::InvalidInput(format!(
+            "curved (Tet10) geometry supports only p=2, got {order:?}"
+        )));
+    }
+    validate_settings(settings)?;
+    let tagged = curved.corner_mesh();
+    let mesh = &tagged.mesh;
+    let (eps_r, pec_tris) = tagged_eps_and_walls(tagged, pec_groups, materials)?;
+    validate_materials(mesh.n_tets(), &PecCavityMaterials::Isotropic(&eps_r))?;
+    let lists: Vec<&[[u32; 3]]> = pec_tris.iter().map(Vec::as_slice).collect();
+    let space = HcurlSpace::build(mesh, order);
+    let mask = space.pec_interior_mask(mesh, &lists)?;
+
+    let dofs = P2DofMap::build(mesh);
+    let (k_full, m_full) = assemble_p2_km_curved(curved, &dofs, &eps_r, TET10_QUAD_POINTS);
+    let mut remap = vec![usize::MAX; mask.len()];
+    let mut n = 0usize;
+    for (slot, &keep) in remap.iter_mut().zip(&mask) {
+        if keep {
+            *slot = n;
+            n += 1;
         }
     }
+    if n == 0 {
+        return Err(PecCavityError::EmptyInterior);
+    }
+    let reduce = |a: &SparseColMat<usize, f64>| {
+        let mut tr = Vec::with_capacity(a.compute_nnz());
+        for j in 0..a.ncols() {
+            for (i, &v) in a.row_idx_of_col(j).zip(a.val_of_col(j)) {
+                if remap[i] != usize::MAX && remap[j] != usize::MAX {
+                    tr.push(Triplet::new(remap[i], remap[j], v));
+                }
+            }
+        }
+        SparseColMat::<usize, f64>::try_new_from_triplets(n, n, &tr)
+            .map_err(|e| PecCavityError::Eigen(EigenError::FaerGevd(format!("curved: {e:?}"))))
+    };
+    let (k, m) = (reduce(&k_full)?, reduce(&m_full)?);
+    // The discrete gradient is topological, so it is the flat mesh's.
+    let null = GradientNullSpace::build(&space, mesh, &mask, &[]);
+    solve_p2_pencil(&k, &m, &null, settings)
 }
 
 /// [`solve_tagged_pec_cavity_modes`] at a chosen [`ElementOrder`] (issue

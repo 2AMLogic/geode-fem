@@ -145,6 +145,7 @@ jobs:
               --test cocg_burn_equivalence \
               --test conduction \
               --test cube_convergence_regression \
+              --test curved_tet10 \
               --test derham_curl \
               --test derham_divergence \
               --test derham_exact_sequence \
@@ -292,6 +293,7 @@ jobs:
               --test circular_waveguide_modes \
               --test cocg_burn_equivalence \
               --test conduction \
+              --test curved_tet10 \
               --test derham_curl \
               --test derham_divergence \
               --test derham_exact_sequence \

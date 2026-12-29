@@ -67,6 +67,8 @@ use crate::elements::nedelec_p2::{
     tet_barycentric_gradients, tet_nedelec2_local, tet_nedelec2_local_rhs, tet_nedelec2_shapes,
     tet_quad_deg4,
 };
+use crate::elements::tet10::{tet_quad_conical, tet10_nedelec2_local};
+use crate::mesh::QuadraticTetMesh;
 use crate::mesh::{TET_LOCAL_EDGES, TET_LOCAL_FACES, TetMesh};
 
 /// Global `p=2` Nédélec DOF numbering for a mesh: the `edges×2 + faces×2`
@@ -241,6 +243,46 @@ pub fn assemble_p2_km(
     let m = SparseColMat::<usize, f64>::try_new_from_triplets(dofs.n_dofs, dofs.n_dofs, &m_tr)
         .expect("p=2 M sparse assembly");
     (k, m)
+}
+
+/// [`assemble_p2_km`] on a quadratic (Tet10) mesh (issue #2095): the local
+/// matrices come from [`tet10_nedelec2_local`] with a
+/// `quad_points`-per-axis conical rule
+/// ([`TET10_QUAD_POINTS`](crate::elements::tet10::TET10_QUAD_POINTS) is the
+/// library default), on the same global DOF numbering, so `dofs` is
+/// [`P2DofMap::build`] of `mesh.corner_mesh().mesh`.
+///
+/// # Panics
+///
+/// Panics if `eps_tet.len()` is not the tet count, `dofs` was built on
+/// another mesh, or `quad_points < 2`.
+pub fn assemble_p2_km_curved(
+    mesh: &QuadraticTetMesh,
+    dofs: &P2DofMap,
+    eps_tet: &[f64],
+    quad_points: usize,
+) -> (SparseColMat<usize, f64>, SparseColMat<usize, f64>) {
+    let n_tets = mesh.corner_mesh().mesh.n_tets();
+    assert_eq!(eps_tet.len(), n_tets, "eps_tet length must equal n_tets");
+    assert_eq!(dofs.tet_dofs.len(), n_tets, "DOF map built on another mesh");
+    let rule = tet_quad_conical(quad_points);
+    let cap = n_tets * TET_NEDELEC2_DOFS * TET_NEDELEC2_DOFS;
+    let mut k_tr: Vec<Triplet<usize, usize, f64>> = Vec::with_capacity(cap);
+    let mut m_tr: Vec<Triplet<usize, usize, f64>> = Vec::with_capacity(cap);
+    for (t, gdofs) in dofs.tet_dofs.iter().enumerate() {
+        let (k_loc, m_loc) = tet10_nedelec2_local(&mesh.tet_nodes(t, dofs.tet_perm[t]), &rule);
+        for i in 0..TET_NEDELEC2_DOFS {
+            for j in 0..TET_NEDELEC2_DOFS {
+                k_tr.push(Triplet::new(gdofs[i], gdofs[j], k_loc[i][j]));
+                m_tr.push(Triplet::new(gdofs[i], gdofs[j], eps_tet[t] * m_loc[i][j]));
+            }
+        }
+    }
+    let build = |tr: &[Triplet<usize, usize, f64>]| {
+        SparseColMat::<usize, f64>::try_new_from_triplets(dofs.n_dofs, dofs.n_dofs, tr)
+            .expect("p=2 curved sparse assembly")
+    };
+    (build(&k_tr), build(&m_tr))
 }
 
 /// Assemble the global `p=2` RHS moments `b_i = ∫_T N_i · J dV` for a

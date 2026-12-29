@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use faer::c64;
 use mshio::mshfile::ElementType;
 
+pub mod curved;
 #[cfg(feature = "tensor")]
 pub mod design_remesh;
 pub mod electrostatic_fixtures;
@@ -54,6 +55,7 @@ pub(crate) mod tet_split;
 #[cfg(feature = "tensor")]
 pub mod transmon;
 
+pub use curved::{QuadraticTetMesh, read_tagged_quadratic_tet_mesh};
 #[cfg(feature = "tensor")]
 pub use extrude::{ExtrudedEdge, ExtrudedTriMesh, extrude_tri_mesh, extrude_tri_mesh_layers};
 #[cfg(feature = "tensor")]
@@ -461,8 +463,18 @@ pub fn cube_tet_mesh(n: usize, side: f64) -> TetMesh {
 pub enum MeshError {
     #[error("MSH parse error: {0}")]
     Parse(String),
-    #[error("unsupported element type {0:?}; only Tet4 is supported")]
+    #[error(
+        "unsupported element type {0:?}: this reader accepts only affine Tet4 volume elements \
+         (with 3-node triangles, 2-node lines and points). Second-order Tet10 meshes must be \
+         loaded with `read_tagged_quadratic_tet_mesh` (p = 2 PEC eigenvalues only)"
+    )]
     UnsupportedElement(ElementType),
+    /// A quadratic (Tet10) element whose geometry is unusable: inverted,
+    /// singular, folded, or not certifiably valid. `element` is the gmsh
+    /// element tag when read from a file and the 0-based tet index when
+    /// built in memory.
+    #[error("invalid quadratic tetrahedron, element {element}: {reason}")]
+    InvalidCurvedElement { element: u64, reason: String },
     /// An element block of a gmsh type the 2-D tagged reader does not
     /// parse ([`read_tagged_tri_mesh`] accepts only 2-node lines, 3-node
     /// triangles and points). `count` is the number of such elements.
@@ -680,11 +692,14 @@ impl MeshReader for GmshReader {
         let mut tets: Vec<[u32; 4]> = Vec::new();
         if let Some(elem_data) = &msh.data.elements {
             for block in &elem_data.element_blocks {
-                if block.element_type != ElementType::Tet4 {
-                    // Non-tet blocks (lines, triangles on boundary, etc.) are
-                    // silently skipped — they are valid inputs but not the
-                    // volume elements we want here.
-                    continue;
+                match block.element_type {
+                    ElementType::Tet4 => {}
+                    // Lower-dimensional blocks of an affine mesh are valid
+                    // inputs but not the volume elements we want here.
+                    ElementType::Tri3 | ElementType::Lin2 | ElementType::Pnt => continue,
+                    // Anything else (second-order, hex, prism, …) would be
+                    // silently dropped or flattened: refuse (issue #2095).
+                    other => return Err(MeshError::UnsupportedElement(other)),
                 }
                 for elem in &block.elements {
                     if elem.nodes.len() != 4 {

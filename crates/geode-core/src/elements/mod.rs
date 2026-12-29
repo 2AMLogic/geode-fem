@@ -40,6 +40,7 @@ pub mod nedelec_p2;
 pub mod p1;
 pub mod p2;
 pub mod quadrature;
+pub mod tet10;
 #[cfg(feature = "tensor")]
 pub(crate) mod whitney;
 

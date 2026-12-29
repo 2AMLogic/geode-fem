@@ -9,8 +9,13 @@ Breaking changes to the `geode-core` public API are recorded as a `**Breaking (`
 
 ## [Unreleased]
 
+### Added
+
+- **Quadratic (Tet10) geometry for the p=2 PEC cavity** (Epic #836 Phase 6, first slice, #2095). Library only. `mesh::read_tagged_quadratic_tet_mesh` reads a tagged second-order Gmsh mesh into a `QuadraticTetMesh` and rejects mixed, non-conforming, inverted, singular and folded meshes (Bernstein certificate of `det J > 0`, offending element tag in the error). `assembly::nedelec_p2::assemble_p2_km_curved` and `eigen::pec_cavity::solve_tagged_curved_pec_cavity_modes` use the local Jacobian. On the unit PEC sphere the lowest eigenvalue converges at slope 2.06 with flat geometry and 3.99 with curved (`benchmarks/curved_sphere/`). Ports, driven solves, p=1, open boundaries, adaptivity, geometry gradients and the CLI do not take curved meshes.
+
 ### Changed
 
+- **Breaking (`geode-core` library):** the affine readers (`GmshReader`, `read_tagged_tet_mesh`, and so the CLI) now reject a mesh with any element block other than Tet4, 3-node triangles, 2-node lines and points (#2095). Before, a Tet10 or other volume or higher-order block was silently skipped. `MeshError` gains the variant `InvalidCurvedElement`.
 - **Breaking (`geode-core` library):** removed four uncalled public methods (#2059): `HcurlSpace::edge_dof_count` and `face_dof_count` (use `edge_dofs(e).len()` / `face_dofs(f).len()`), `ErrorEstimate::error_bracket` (use `relative_error_bracket`, which is relative to `‖E_h‖_E`, or divide `eta` by the `VALIDATED_EFFECTIVITY` bounds for the absolute range) and `TransientScheme::newmark` (use `from_newmark_beta_gamma(0.25, 0.5)`).
 - `geode check` at order 2: the `resources.order_comparison.verdict` text and the field descriptions now say that `fits_direct_lu` is a DOF-count limit and that memory was not checked (#2069). A report could read "order 2 fits direct LU" for a solve that runs out of memory. Field names and values are unchanged; only the wording differs.
 
