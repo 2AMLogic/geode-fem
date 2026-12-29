@@ -208,9 +208,11 @@ for l in L0 L1; do $R geode $l --order 1 --geode target/release/geode; done
 $R geode L2 --order 1 --geode target/release/geode --freqs 1 2 3 4 5 7 10 13 16 20 25 30 35 40
 $R geode L0 --order 2 --geode target/release/geode
 (ulimit -v 14000000; $R geode L1 --order 2 --geode target/release/geode --freqs 40)  # runs out of memory
-mv benchmarks/ihp_inductor_palace/results/L1/geode_p2{,_oom}
 python3 -I benchmarks/ihp_inductor_palace/compare.py
 ```
+
+The L1 p=2 retry writes to `results/L1/geode_p2/` where the comparison reads it.
+The original OOM diagnostic stays in `results/L1/geode_p2_oom/`.
 
 A run that fails leaves no earlier result behind: `compare.py` lists its
 frequencies under "Unavailable samples" and does not pass a verdict over them.

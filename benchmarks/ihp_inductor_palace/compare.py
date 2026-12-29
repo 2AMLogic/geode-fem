@@ -19,6 +19,7 @@ import csv
 import io
 import json
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -46,6 +47,23 @@ def differential(s):
     return z[0, 0] - z[0, 1] - z[1, 0] + z[1, 1]
 
 
+def gmres_outcomes(log):
+    """Collect driven solve outcomes by frequency and source port, excluding PCG."""
+    outcomes = {}
+    excitation = frequency = None
+    for line in log.splitlines():
+        sweep = re.match(r"Sweeping excitation index (\d+)", line)
+        step = re.match(r"It \d+/\d+: ω/2π = (\S+) GHz", line)
+        if sweep:
+            excitation = int(sweep[1])
+            frequency = None
+        elif step:
+            frequency = float(step[1])
+        elif line.startswith("GMRES solver ") and frequency is not None:
+            outcomes[frequency, excitation] = line.startswith("GMRES solver converged")
+    return outcomes
+
+
 def palace(level, order):
     """({f_GHz: Zd}, {f_GHz: why unavailable}); both empty when never run."""
     d = RESULTS / level / f"palace_p{order}"
@@ -55,22 +73,15 @@ def palace(level, order):
     rows = []
     if (d / "port-S.csv").is_file():
         rows = list(csv.reader((d / "port-S.csv").read_text().splitlines()))
-    n = max(len(rows) - 1, 0)
     config = d / "config.json"
     if not config.is_file():  # no archived copy: the level's full-grid input
         config = RESULTS / level / f"palace_p{order}.json"
     samples = json.loads(config.read_text())["Solver"]["Driven"]["Samples"]
     requested = [float(f) for sample in samples for f in sample["Freq"]]
-    # Only the driven solve (GMRES) gates. Palace's post-solve error estimator
-    # (PCG, unused here) is cut short by model.py and may report otherwise.
     if "exit=0 " not in log:
         why = "Palace run failed or did not finish"
-    elif "GMRES solver did NOT converge" in log or log.count("GMRES solver converged") < 2 * n:
-        why = "unconverged Palace run"
-    else:
-        why = None
-    if why:
         return {f: UNDEFINED for f in requested}, {f: why for f in requested}
+    outcomes = gmres_outcomes(log)
     out, bad = {}, {}
     head = [h.strip() for h in rows[0]] if rows else []
     for row in rows[1:]:
@@ -82,7 +93,13 @@ def palace(level, order):
             for j in range(2)
         }
         out[v["f (GHz)"]] = differential(s)
-    for f in requested:
+    for f in sorted(set(requested) | out.keys()):
+        for port in (1, 2):
+            converged = outcomes.get((f, port))
+            if not converged:
+                reason = "missing GMRES outcome" if converged is None else "GMRES did not converge"
+                out[f], bad[f] = UNDEFINED, f"{reason} for excitation {port}"
+                break
         if f not in out:
             out[f], bad[f] = UNDEFINED, "no row in port-S.csv"
     return out, bad
@@ -103,7 +120,11 @@ def geode(level, order):
             if residual is None or not residual <= RESIDUAL_LIMIT:
                 bad[f] = f"{path.name}: residual {residual}"
                 continue
-            s = {(i, j): complex(*r["s"][i][j]) for i in range(2) for j in range(2)}
+            coefficients = {(i, j): r["s"][i][j] for i in range(2) for j in range(2)}
+            if any(x is None or not math.isfinite(x) for pair in coefficients.values() for x in pair):
+                bad[f] = f"{path.name}: non-finite S coefficient"
+                continue
+            s = {key: complex(*pair) for key, pair in coefficients.items()}
             out[f] = differential(s)
     # A failed attempt wins over another report at the same frequency.
     out.update({f: UNDEFINED for f in bad})
@@ -161,9 +182,13 @@ def gate(g, p):
 
 def tapeout_gate(runs):
     """The tapeout decision needs GEODE at the discretisation Palace was refined to."""
-    order, level = max(((o, l) for s, l, o in runs if s == "palace"), default=(None, None))
-    if order is None:
-        return "not evaluated (no Palace run)"
+    # The declared p=2 refinement compares these four points on both meshes.
+    # A partial archive must never promote a coarser run to the reference.
+    level, order = "L2", 2
+    for mesh in ("L1", level):
+        data = runs.get(("palace", mesh, order), {})
+        if any(not all(map(math.isfinite, lq(f, data.get(f, UNDEFINED)))) for f in (1, 10, 20, 40)):
+            return f"not evaluated (incomplete Palace refinement at {mesh} p={order})"
     g = runs.get(("geode", level, order))
     if not g:
         return f"not evaluated (no GEODE result at {level} p={order}, Palace's finest run)"
