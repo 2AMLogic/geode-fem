@@ -11,7 +11,9 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -68,7 +70,7 @@ class Failures(unittest.TestCase):
         self.assertTrue(math.isfinite(inductance) and math.isnan(q))
         g, p = compare.geode("L0", 1)[0], compare.palace("L0", 1)[0]
         g[10.0] = complex(0, p[10.0].imag)
-        wl, wq, verdict = compare.gate(g, p)
+        wl, wq, verdict, _ = compare.gate(g, p)
         self.assertEqual(verdict, "L pass, Q not evaluated (undefined at 10 GHz)")
         self.assertTrue(wl and wq)
 
@@ -128,6 +130,37 @@ class Failures(unittest.TestCase):
                 ("geode", "L2", 2): {f: 1 + 11j for f in frequencies}}
         self.assertIn("not evaluated (Palace L moves 9.09%", compare.tapeout_gate(runs))
 
+    def test_tapeout_checks_additional_common_refinement_points(self):
+        frequencies = compare.palace("L0", 1)[0]
+        fine = dict.fromkeys(frequencies, 1 + 10j)
+        coarse = dict(fine)
+        runs = {("palace", "L1", 2): coarse, ("palace", "L2", 2): fine, ("geode", "L2", 2): fine}
+        coarse[60] = 0.1 + 10j  # diagnostic only
+        self.assertEqual(compare.tapeout_gate(runs), "at L2 p=2: L pass, Q pass")
+        coarse[30] = 0.8 + 10j  # 25% Q change at an extra through-40-GHz point
+        self.assertEqual(compare.tapeout_gate(runs),
+                         "not evaluated (Palace Q moves 25.00% from L1 to L2 p=2 at 30 GHz, over the 5% limit)")
+        with contextlib.redirect_stdout(io.StringIO()) as table:
+            compare.changes(runs, "palace")
+        self.assertIn("| L1 p2 | L2 p2 | 0.00% | 40 | 25.00% | 30 | 14 |", table.getvalue())
+        coarse[30] = compare.UNDEFINED
+        self.assertEqual(compare.tapeout_gate(runs), "not evaluated (undefined Palace refinement at 30 GHz)")
+
+    def test_partial_coverage_reports_every_measured_miss(self):
+        palace = compare.palace("L0", 1)[0]
+        geode = dict(palace)
+        del geode[10]
+        for f, factor in ((25, 10 / 9), (30, 1.25)):
+            z = palace[f]
+            geode[f] = complex(z.real / factor, z.imag)
+        with mock.patch.object(compare, "geode", return_value=(geode, {})), \
+             mock.patch.object(compare, "palace", return_value=(palace, {})), \
+             mock.patch.object(compare, "LEVELS", ("L0",)):
+            report = self.report()
+        self.assertIn("Q not evaluated (13 of 14 grid points through 40 GHz, missing at 10 GHz)", report)
+        self.assertIn("| L0 | 1 | Q | 25 | 11.1111% | 5% |", report)
+        self.assertIn("| L0 | 1 | Q | 30 | 25% | 5% |", report)
+
     def test_successful_retry_replaces_the_sample_and_its_verdict(self):
         work = self.tmp / "work"
         (work / "L0").mkdir(parents=True)
@@ -147,6 +180,50 @@ class Failures(unittest.TestCase):
         with mock.patch.object(run, "timed", execute), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(run.geode(work, "L0", 1, str(binary), 1, [40]), 0)
         self.assertIn("MISS", self.verdict())
+
+    def test_overlapping_retries_publish_one_attempt_at_a_time(self):
+        first, retry = self.tmp / "first", self.tmp / "retry"
+        for work in (first, retry):
+            (work / "L0").mkdir(parents=True)
+            shutil.copy(compare.RESULTS / "L0" / "geode_p1.json", work / "L0")
+        sample = compare.RESULTS / "L0" / "geode_p1" / "f40.json"
+        old_report = sample.read_text()
+        first_started, finish_first, retry_waiting, retry_started = (threading.Event() for _ in range(4))
+        flock = run.fcntl.flock
+
+        def observe_lock(fd, operation):
+            if first_started.is_set():
+                with self.assertRaises(BlockingIOError):
+                    flock(fd, operation | run.fcntl.LOCK_NB)
+                retry_waiting.set()
+            flock(fd, operation)
+
+        def execute(cmd, log, cwd):
+            if cwd == first / "L0":
+                first_started.set()
+                self.assertTrue(finish_first.wait(5))
+                Path(cmd[-1]).write_text(old_report)
+                log.write_text("attempt=first exit=0\n")
+                return 0
+            retry_started.set()
+            log.write_text("attempt=retry exit=1\n")
+            return 1
+
+        with mock.patch.object(run.fcntl, "flock", observe_lock), mock.patch.object(run, "timed", execute), \
+             contextlib.redirect_stdout(io.StringIO()), ThreadPoolExecutor(2) as pool:
+            initial = pool.submit(run.geode, first, "L0", 1, "/bin/sh", 1, [40])
+            try:
+                self.assertTrue(first_started.wait(5))
+                replacement = pool.submit(run.geode, retry, "L0", 1, "/bin/sh", 1, [40])
+                self.assertTrue(retry_waiting.wait(5))
+                self.assertFalse(retry_started.is_set())
+            finally:
+                finish_first.set()
+            self.assertEqual(initial.result(timeout=5), 0)
+            self.assertEqual(replacement.result(timeout=5), 1)
+        self.assertEqual(sample.with_suffix(".log").read_text(), "attempt=retry exit=1\n")
+        self.assertEqual(json.loads(sample.read_text()), {"status": "failed", "frequency_hz": 40e9, "exit": 1})
+        self.assertIn("Q not evaluated (undefined at 40 GHz)", self.verdict())
 
     def test_conflicting_attempts_are_unevaluated(self):
         directory = compare.RESULTS / "L0" / "geode_p1"

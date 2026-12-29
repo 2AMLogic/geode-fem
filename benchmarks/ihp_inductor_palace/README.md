@@ -214,17 +214,21 @@ python3 -I benchmarks/ihp_inductor_palace/compare.py
 The L1 p=2 retry writes to `results/L1/geode_p2/` where the comparison reads it.
 The original OOM diagnostic stays in `results/L1/geode_p2_oom/`.
 
-A run that fails leaves no earlier result behind: `compare.py` lists its
-frequencies under "Unavailable samples" and does not pass a verdict over them.
-A retry replaces the report for its frequency.
+`compare.py` lists frequencies from failed attempts under "Unavailable samples"
+and leaves the affected verdicts unevaluated.
+GEODE retries at the same mesh, order and frequency wait for the active
+attempt to publish its log and report. Each retry replaces both files.
+`compare.py` lists every measured same-order threshold miss through 40 GHz,
+including when missing samples leave the verdict unevaluated.
 
 `compare.py` also leaves a sample out if it does not match its directory: GEODE
 reports are checked against the mesh sha256 and element order, Palace logs
 against the tet count and order. The committed Palace logs do not record a
 mesh hash; `run.py` writes one into new logs, and it is then checked too. A
-frequency with two reports is unevaluated. The tapeout gate also stays
-unevaluated if Palace moves by more than 2 % in L or 5 % in Q from L1 to L2 at
-order 2.
+frequency with two reports is unevaluated. The tapeout gate requires Palace
+order-2 refinement evidence at 1, 10, 20 and 40 GHz. It stays unevaluated if
+Palace moves by more than 2 % in L or 5 % in Q from L1 to L2 at any common
+refinement frequency through 40 GHz.
 
 The Palace image pin is checked before each run. See
 [`benchmarks/gpu_driven_scaling`](../gpu_driven_scaling/README.md#the-cpu-image-on-a-fleet-worker-1929)

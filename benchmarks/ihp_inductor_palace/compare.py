@@ -28,7 +28,8 @@ from pathlib import Path
 RESULTS = Path(__file__).resolve().parent / "results"
 Z_REF = 50.0
 GATE_F_GHZ = 40.0
-L_LIMIT, Q_LIMIT = 0.02, 0.05
+LIMITS = (("L", 0.02), ("Q", 0.05))
+REFINEMENT_MINIMUM_GHZ = (1, 10, 20, 40)
 RESIDUAL_LIMIT = 1e-6
 LEVELS = ("L0", "L1", "L2", "L3")
 UNDEFINED = complex(math.nan, math.nan)
@@ -226,28 +227,38 @@ def srf(data):
     return f"no crossing resolved up to {f[-1]:g} GHz"
 
 
+def discrepancies(candidate, reference):
+    """{f_GHz: (relative L difference, relative Q difference)} through the gate."""
+    common = sorted(f for f in candidate.keys() & reference.keys() if f <= GATE_F_GHZ)
+    return {f: tuple(rel(a, b) for a, b in zip(lq(f, candidate[f]), lq(f, reference[f]))) for f in common}
+
+
 def gate(g, p):
-    """Worst (dL, f), (dQ, f) through 40 GHz, and the verdict."""
+    """Worst (dL, f), (dQ, f), verdict, and all measured misses through the gate."""
     g, p = g or {}, p or {}
     full = sorted(json.loads((RESULTS / "L1" / "geode_p1.json").read_text())["frequencies"]["values"])
     full = [f for f in full if f <= GATE_F_GHZ]
-    missing = [f for f in full if f not in g or f not in p]
-    common = sorted(f for f in set(g) & set(p) if f <= GATE_F_GHZ)
-    worst, verdicts = [], []
-    for k, (name, limit) in enumerate((("L", L_LIMIT), ("Q", Q_LIMIT))):
-        diffs = [(rel(lq(f, g[f])[k], lq(f, p[f])[k]), f) for f in common]
-        finite = [d for d in diffs if math.isfinite(d[0])]
-        undefined = [f for v, f in diffs if not math.isfinite(v)]
+    diffs = discrepancies(g, p)
+    missing = [f for f in full if f not in diffs]
+    worst, verdicts, misses = [], [], []
+    for k, (name, limit) in enumerate(LIMITS):
+        finite = [(pair[k], f) for f, pair in diffs.items() if math.isfinite(pair[k])]
+        undefined = [f for f, pair in diffs.items() if not math.isfinite(pair[k])]
         worst.append(max(finite) if finite else None)  # what was measured
+        misses.extend((name, f, value, limit) for value, f in finite if value > limit)
+        incomplete = []
         if undefined:
-            verdicts.append(f"{name} not evaluated (undefined at {', '.join(f'{f:g}' for f in undefined)} GHz)")
-        elif not finite:
-            verdicts.append(f"{name} not evaluated (no common point)")
+            incomplete.append(f"undefined at {', '.join(f'{f:g}' for f in undefined)} GHz")
+        if not diffs:
+            incomplete.append("no common point")
         elif missing:
-            verdicts.append(f"{name} not evaluated ({len(finite)} of {len(full)} points through 40 GHz)")
+            incomplete.append(f"{len(full) - len(missing)} of {len(full)} grid points through 40 GHz")
+            incomplete.append(f"missing at {', '.join(f'{f:g}' for f in missing)} GHz")
+        if incomplete:
+            verdicts.append(f"{name} not evaluated ({', '.join(incomplete)})")
         else:
             verdicts.append(f"{name} {'pass' if worst[k][0] <= limit else 'MISS'}")
-    return worst[0], worst[1], ", ".join(verdicts)
+    return worst[0], worst[1], ", ".join(verdicts), misses
 
 
 def tapeout_gate(runs):
@@ -255,16 +266,20 @@ def tapeout_gate(runs):
     # The declared p=2 refinement compares these four points on both meshes.
     # A partial archive must never promote a coarser run to the reference.
     level, order = "L2", 2
-    refinement = []
-    for mesh in ("L1", level):
-        data = runs.get(("palace", mesh, order), {})
-        refinement.append([lq(f, data.get(f, UNDEFINED)) for f in (1, 10, 20, 40)])
-        if not all(math.isfinite(x) for pair in refinement[-1] for x in pair):
-            return f"not evaluated (incomplete Palace refinement at {mesh} p={order})"
-    for k, (name, limit) in enumerate((("L", L_LIMIT), ("Q", Q_LIMIT))):
-        change = max(rel(coarse[k], fine[k]) for coarse, fine in zip(*refinement))
-        if not change <= limit:
-            return (f"not evaluated (Palace {name} moves {100 * change:.2f}% from L1 to {level} p={order}, "
+    coarse = runs.get(("palace", "L1", order), {})
+    fine = runs.get(("palace", level, order), {})
+    refinement = discrepancies(coarse, fine)
+    missing = [f for f in REFINEMENT_MINIMUM_GHZ if f not in refinement]
+    if missing:
+        return f"not evaluated (incomplete Palace refinement at {', '.join(f'{f:g}' for f in missing)} GHz)"
+    undefined = [f for f, pair in refinement.items() if not all(map(math.isfinite, pair))]
+    if undefined:
+        return f"not evaluated (undefined Palace refinement at {', '.join(f'{f:g}' for f in undefined)} GHz)"
+    for k, (name, limit) in enumerate(LIMITS):
+        change, f = max((pair[k], f) for f, pair in refinement.items())
+        if change > limit:
+            return (f"not evaluated (Palace {name} moves {100 * change:.2f}% from L1 to {level} p={order} "
+                    f"at {f:g} GHz, "
                     f"over the {100 * limit:g}% limit)")
     g = runs.get(("geode", level, order))
     if not g:
@@ -320,14 +335,21 @@ def report():
         print()
     print("### GEODE vs Palace, same mesh and order, f <= 40 GHz\n")
     print("| Mesh | Order | Worst dL | at GHz | Worst dQ | at GHz | Same-order verdict |\n|---|---|---|---|---|---|---|")
+    misses = []
     for level in LEVELS:
         for order in (1, 2):
             g, p = runs.get(("geode", level, order)), runs.get(("palace", level, order))
             if not (g or p):
                 continue
-            wl, wq, verdict = gate(g, p)
+            wl, wq, verdict, measured = gate(g, p)
+            misses.extend((level, order, *miss) for miss in measured)
             cell = lambda x: (f"{x[0]:.2e}", f"{x[1]:g}") if x else ("-", "-")
             print(f"| {level} | {order} | {cell(wl)[0]} | {cell(wl)[1]} | {cell(wq)[0]} | {cell(wq)[1]} | {verdict} |")
+    if misses:
+        print("\n### Measured same-order threshold misses through 40 GHz\n")
+        print("| Mesh | Order | Quantity | f [GHz] | Relative difference | Limit |\n|---|---|---|---|---|---|")
+        for level, order, name, f, value, limit in misses:
+            print(f"| {level} | {order} | {name} | {f:g} | {100 * value:.6g}% | {100 * limit:g}% |")
 
     print("\n### Finest run of each solver (different orders: not the gate)\n")
     g, p = runs.get(("geode", "L2", 1)), runs.get(("palace", "L2", 2))
@@ -371,15 +393,14 @@ def changes(runs, solver):
         x, y = runs.get((solver, *a)), runs.get((solver, *b))
         if not (x and y):
             continue
-        common = [f for f in sorted(set(x) & set(y)) if f <= GATE_F_GHZ]
-        if not common:
+        diffs = discrepancies(x, y)
+        if not diffs:
             continue
         cells = []
         for k in range(2):
-            diffs = [(rel(lq(f, x[f])[k], lq(f, y[f])[k]), f) for f in common]
-            finite = [d for d in diffs if math.isfinite(d[0])]
-            cells += [f"{100 * max(finite)[0]:.2f}%", f"{max(finite)[1]:g}"] if finite else ["-", "-"]
-        points = sum(all(map(math.isfinite, lq(f, x[f]) + lq(f, y[f]))) for f in common)
+            worst = max(((pair[k], f) for f, pair in diffs.items() if math.isfinite(pair[k])), default=None)
+            cells += [f"{100 * worst[0]:.2f}%", f"{worst[1]:g}"] if worst else ["-", "-"]
+        points = sum(all(map(math.isfinite, pair)) for pair in diffs.values())
         print(f"| {a[0]} p{a[1]} | {b[0]} p{b[1]} | " + " | ".join(cells) + f" | {points} |")
 
 

@@ -11,6 +11,7 @@ Raw solver outputs are copied to `results/<level>/` beside this script.
 and writes one report per frequency, replacing any earlier attempt.
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -18,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -121,28 +123,38 @@ def geode(work, level, order, binary, procs, freqs):
     spec = json.loads((d / f"geode_p{order}.json").read_text())
     grid = freqs or spec["frequencies"]["values"]
     out = HERE / "results" / level / f"geode_p{order}"
-    out.mkdir(parents=True, exist_ok=True)
+    staging = out / ".attempts"
+    staging.mkdir(parents=True, exist_ok=True)
 
     def one(f_ghz):
         name = f"f{f_ghz:g}"
-        spec_path = d / f"geode_p{order}_{name}.json"
-        spec_path.write_text(json.dumps({**spec, "frequencies": {"unit": "ghz", "values": [f_ghz]}}))
-        report = d / f"geode_p{order}_{name}_report.json"
-        report.unlink(missing_ok=True)
-        log = d / f"geode_p{order}_{name}.log"
-        # The published sample records this attempt until it succeeds, so a
-        # failed or killed retry never leaves an older result in its place.
-        published = out / f"{name}.json"
-        failed = {"status": "failed", "frequency_hz": f_ghz * 1e9}
-        published.write_text(json.dumps(failed) + "\n")
-        rc = timed([binary, "driven", str(spec_path), "--threads", "1", "-o", str(report)], log, d)
-        shutil.copy(log, out / f"{name}.log")
-        if rc == 0 and report.is_file():
-            shutil.copy(report, published)
-        else:
-            rc = rc or 1
-            published.write_text(json.dumps({**failed, "exit": rc}) + "\n")
-        print(f"geode {level} p{order} {f_ghz} GHz: exit {rc}: {log.read_text().strip().splitlines()[-1]}", flush=True)
+        # Lock the destination even when invocations use separate work dirs.
+        # Keep the lock file so every retry locks the same inode.
+        with (staging / f"{name}.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with tempfile.TemporaryDirectory(prefix=f"{name}-", dir=staging) as attempt:
+                report, log = Path(attempt) / "report.json", Path(attempt) / "solve.log"
+                published, published_log = out / f"{name}.json", out / f"{name}.log"
+                failed = {"status": "failed", "frequency_hz": f_ghz * 1e9}
+                # The JSON is authoritative. Invalidate the old sample before
+                # replacing its log, then publish the final JSON after the log.
+                report.write_text(json.dumps(failed) + "\n")
+                report.replace(published)
+                log.write_text("started\n")
+                log.replace(published_log)
+                # GEODE resolves the mesh path relative to the spec.
+                with tempfile.NamedTemporaryFile(mode="w", suffix=".json", dir=d) as spec_file:
+                    json.dump({**spec, "frequencies": {"unit": "ghz", "values": [f_ghz]}}, spec_file)
+                    spec_file.flush()
+                    rc = timed([binary, "driven", spec_file.name, "--threads", "1", "-o", str(report)], log, d)
+                log.replace(published_log)
+                if rc != 0 or not report.is_file():
+                    rc = rc or 1
+                    report.write_text(json.dumps({**failed, "exit": rc}) + "\n")
+                report.replace(published)
+                lines = published_log.read_text().strip().splitlines()
+                detail = f": {lines[-1]}" if lines else ""
+                print(f"geode {level} p{order} {f_ghz} GHz: exit {rc}{detail}", flush=True)
         return rc
 
     with ThreadPoolExecutor(procs) as pool:
