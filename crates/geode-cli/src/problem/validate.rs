@@ -887,6 +887,12 @@ pub(super) fn validate_floquet(spec: &ProblemSpec, analysis: Analysis) -> Result
                     "floquet_ports[{i}].medium `{name}` is not a `materials` entry"
                 )));
             };
+            if m.conductivity_s_m.unwrap_or(0.0) != 0.0 {
+                return Err(invalid(format!(
+                    "floquet_ports[{i}].medium `{name}` must have zero `conductivity_s_m` \
+                     (a Floquet port requires a lossless exterior)"
+                )));
+            }
             if !(m.eps_r[0].is_finite() && m.eps_r[0] > 0.0 && m.eps_r[1] == 0.0) {
                 return Err(invalid(format!(
                     "floquet_ports[{i}].medium `{name}` must have a real positive `eps_r` (a \
