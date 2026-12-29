@@ -11,7 +11,9 @@ the port faces, no de-embedding), L = Im Zd / (2 pi f), Q = Im Zd / Re Zd.
 Standard library only.
 
 A failed, unconverged or undefined sample is kept as NaN, listed under
-"Unavailable samples", and leaves the verdict it touches unevaluated.
+"Unavailable samples", and leaves the verdict it touches unevaluated. So is a
+sample whose recorded mesh or order is not that of its directory, and a
+frequency with more than one attempt.
 """
 import cmath
 import contextlib
@@ -64,6 +66,42 @@ def gmres_outcomes(log):
     return outcomes
 
 
+def mesh_info(level):
+    return json.loads((RESULTS / level / "mesh_info.json").read_text())
+
+
+def palace_mismatch(level, order, log):
+    """Why the log does not show a solve of this level and order, or None.
+
+    The log records the tet count and the order. It records the mesh hash only
+    for runs made since run.py began writing it; that is checked when present.
+    """
+    info = mesh_info(level)
+    tets = re.findall(r"^ elements +\d+ +\d+ +\d+ +(\d+) *$", log, re.M)
+    if {int(n) for n in tets} != {info["n_tets"]}:
+        return f"log does not show the {level} mesh ({info['n_tets']} tets)"
+    if set(re.findall(r"ND \(p = (\d+)\):", log)) != {str(order)}:
+        return f"log does not show an order-{order} solve"
+    if set(re.findall(r"^mesh_sha256=(\S+)", log, re.M)) - {info["mesh_sha256"]["mesh22.msh"]}:
+        return f"mesh hash in the log is not {level}'s"
+    return None
+
+
+def s_from_row(head, row):
+    """The S-matrix of one port-S.csv row; raises if incomplete or non-finite."""
+    if len(row) != len(head):
+        raise ValueError("wrong number of fields")
+    v = dict(zip(head, (float(x) for x in row)))
+    if not all(map(math.isfinite, v.values())):
+        raise ValueError("non-finite field")
+    return {
+        (i, j): 10 ** (v[f"|S[{i + 1}][{j + 1}]| (dB)"] / 20)
+        * cmath.exp(1j * math.radians(v[f"arg(S[{i + 1}][{j + 1}]) (deg.)"]))
+        for i in range(2)
+        for j in range(2)
+    }
+
+
 def palace(level, order):
     """({f_GHz: Zd}, {f_GHz: why unavailable}); both empty when never run."""
     d = RESULTS / level / f"palace_p{order}"
@@ -80,19 +118,25 @@ def palace(level, order):
     requested = [float(f) for sample in samples for f in sample["Freq"]]
     if "exit=0 " not in log:
         why = "Palace run failed or did not finish"
+    else:
+        why = palace_mismatch(level, order, log)
+    if why:
         return {f: UNDEFINED for f in requested}, {f: why for f in requested}
     outcomes = gmres_outcomes(log)
     out, bad = {}, {}
     head = [h.strip() for h in rows[0]] if rows else []
     for row in rows[1:]:
-        v = dict(zip(head, (float(x) for x in row)))
-        s = {
-            (i, j): 10 ** (v[f"|S[{i + 1}][{j + 1}]| (dB)"] / 20)
-            * cmath.exp(1j * math.radians(v[f"arg(S[{i + 1}][{j + 1}]) (deg.)"]))
-            for i in range(2)
-            for j in range(2)
-        }
-        out[v["f (GHz)"]] = differential(s)
+        try:
+            f = float(row[head.index("f (GHz)")])
+        except (ValueError, IndexError):
+            continue  # no frequency to file it under; reported as "no row"
+        if f in out:
+            out[f], bad[f] = UNDEFINED, "more than one row in port-S.csv"
+            continue
+        try:
+            out[f] = differential(s_from_row(head, row))
+        except (ValueError, KeyError, ArithmeticError):
+            out[f], bad[f] = UNDEFINED, "incomplete or invalid row in port-S.csv"
     for f in sorted(set(requested) | out.keys()):
         for port in (1, 2):
             converged = outcomes.get((f, port))
@@ -105,29 +149,55 @@ def palace(level, order):
     return out, bad
 
 
+def geode_samples(path, level, order):
+    """[(f_GHz, Zd, why unavailable or None)] from one report."""
+    report = json.loads(path.read_text())
+    if report.get("status") != "ok":
+        f = round(report["frequency_hz"] / 1e9, 6)
+        return [(f, UNDEFINED, f"{path.name}: status {report.get('status')!r}, exit {report.get('exit')}")]
+    info, mesh = mesh_info(level), report.get("mesh", {})
+    mismatch = None
+    if mesh.get("sha256") != info["mesh_sha256"]["mesh.msh"]:
+        mismatch = f"mesh hash is not {level}'s"
+    elif mesh.get("element_order") != order:
+        mismatch = f"element order {mesh.get('element_order')}, expected {order}"
+    samples = []
+    for r in report["results"]:
+        f = round(r["frequency_hz"] / 1e9, 6)
+        residual = r["residual_rel"]
+        coefficients = {(i, j): r["s"][i][j] for i in range(2) for j in range(2)}
+        why = mismatch
+        if why is None and (residual is None or not residual <= RESIDUAL_LIMIT):
+            why = f"residual {residual}"
+        if why is None and any(x is None or not math.isfinite(x) for pair in coefficients.values() for x in pair):
+            why = "non-finite S coefficient"
+        if why:
+            samples.append((f, UNDEFINED, f"{path.name}: {why}"))
+        else:
+            samples.append((f, differential({k: complex(*v) for k, v in coefficients.items()}), None))
+    return samples
+
+
 def geode(level, order):
     """As palace(), from the per-frequency reports."""
-    out, bad = {}, {}
+    out, bad, sources = {}, {}, {}
     for path in sorted((RESULTS / level / f"geode_p{order}").glob("*.json")):
-        report = json.loads(path.read_text())
-        if report.get("status") != "ok":
-            f = round(report["frequency_hz"] / 1e9, 6)
-            bad[f] = f"{path.name}: status {report.get('status')!r}, exit {report.get('exit')}"
-            continue
-        for r in report["results"]:
-            f = round(r["frequency_hz"] / 1e9, 6)
-            residual = r["residual_rel"]
-            if residual is None or not residual <= RESIDUAL_LIMIT:
-                bad[f] = f"{path.name}: residual {residual}"
-                continue
-            coefficients = {(i, j): r["s"][i][j] for i in range(2) for j in range(2)}
-            if any(x is None or not math.isfinite(x) for pair in coefficients.values() for x in pair):
-                bad[f] = f"{path.name}: non-finite S coefficient"
-                continue
-            s = {key: complex(*pair) for key, pair in coefficients.items()}
-            out[f] = differential(s)
-    # A failed attempt wins over another report at the same frequency.
-    out.update({f: UNDEFINED for f in bad})
+        try:
+            samples = geode_samples(path, level, order)
+        except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+            named = re.search(r"f(\d+(?:\.\d+)?)\.json$", path.name)
+            if not named:
+                raise SystemExit(f"{path}: unreadable report with no frequency in its name")
+            samples = [(float(named[1]), UNDEFINED, f"{path.name}: unreadable report")]
+        for f, zd, why in samples:
+            sources.setdefault(f, []).append(path.name)
+            out[f] = zd
+            if why:
+                bad[f] = why
+    # Nothing says which of two attempts is current, so neither is used.
+    for f, names in sources.items():
+        if len(names) > 1:
+            out[f], bad[f] = UNDEFINED, f"conflicting attempts: {', '.join(names)}"
     return out, bad
 
 
@@ -185,10 +255,17 @@ def tapeout_gate(runs):
     # The declared p=2 refinement compares these four points on both meshes.
     # A partial archive must never promote a coarser run to the reference.
     level, order = "L2", 2
+    refinement = []
     for mesh in ("L1", level):
         data = runs.get(("palace", mesh, order), {})
-        if any(not all(map(math.isfinite, lq(f, data.get(f, UNDEFINED)))) for f in (1, 10, 20, 40)):
+        refinement.append([lq(f, data.get(f, UNDEFINED)) for f in (1, 10, 20, 40)])
+        if not all(math.isfinite(x) for pair in refinement[-1] for x in pair):
             return f"not evaluated (incomplete Palace refinement at {mesh} p={order})"
+    for k, (name, limit) in enumerate((("L", L_LIMIT), ("Q", Q_LIMIT))):
+        change = max(rel(coarse[k], fine[k]) for coarse, fine in zip(*refinement))
+        if not change <= limit:
+            return (f"not evaluated (Palace {name} moves {100 * change:.2f}% from L1 to {level} p={order}, "
+                    f"over the {100 * limit:g}% limit)")
     g = runs.get(("geode", level, order))
     if not g:
         return f"not evaluated (no GEODE result at {level} p={order}, Palace's finest run)"

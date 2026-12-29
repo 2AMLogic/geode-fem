@@ -54,7 +54,7 @@ class Failures(unittest.TestCase):
 
         with mock.patch.object(run, "timed", execute), contextlib.redirect_stdout(io.StringIO()):
             # A caller-relative path, although the solve runs in the mesh directory.
-            self.assertEqual(run.geode(work, "L0", 1, "./geode", 1, [40], ""), 1)
+            self.assertEqual(run.geode(work, "L0", 1, "./geode", 1, [40]), 1)
         data, bad = compare.geode("L0", 1)
         self.assertEqual(list(bad), [40.0])
         self.assertIn("exit 1", bad[40.0])
@@ -102,6 +102,73 @@ class Failures(unittest.TestCase):
                 self.assertIn("| geode | L0 | 1 | 40 | f40.json: non-finite S coefficient", text.getvalue())
                 self.assertIn("Q not evaluated (undefined at 40 GHz)", text.getvalue())
                 self.assertTrue(math.isfinite(compare.geode("L0", 1)[0][20].real))
+
+    def report(self):
+        with contextlib.redirect_stdout(io.StringIO()) as text:
+            compare.report()
+        return text.getvalue()
+
+    def test_another_mesh_or_order_cannot_pass_as_the_finest(self):
+        for name in ("geode_p2", "palace_p2"):
+            shutil.copytree(compare.RESULTS / "L0" / name, compare.RESULTS / "L2" / name, dirs_exist_ok=True)
+        text = self.report()
+        self.assertIn("Phase 2 tapeout gate: not evaluated", text)
+        self.assertIn("f40.json: mesh hash is not L2's", text)
+        self.assertIn("log does not show the L2 mesh", text)
+        # Right mesh, wrong order.
+        shutil.copytree(compare.RESULTS / "L0" / "geode_p1", compare.RESULTS / "L0" / "geode_p2", dirs_exist_ok=True)
+        self.assertIn("element order 1, expected 2", compare.geode("L0", 2)[1][40])
+        shutil.copytree(compare.RESULTS / "L0" / "palace_p1", compare.RESULTS / "L0" / "palace_p2", dirs_exist_ok=True)
+        self.assertIn("order-2 solve", compare.palace("L0", 2)[1][40])
+
+    def test_unconverged_refinement_leaves_the_tapeout_gate_open(self):
+        frequencies = (1, 10, 20, 40)
+        runs = {("palace", "L1", 2): {f: 1 + 10j for f in frequencies},
+                ("palace", "L2", 2): {f: 1 + 11j for f in frequencies},
+                ("geode", "L2", 2): {f: 1 + 11j for f in frequencies}}
+        self.assertIn("not evaluated (Palace L moves 9.09%", compare.tapeout_gate(runs))
+
+    def test_successful_retry_replaces_the_sample_and_its_verdict(self):
+        work = self.tmp / "work"
+        (work / "L0").mkdir(parents=True)
+        shutil.copy(compare.RESULTS / "L0" / "geode_p1.json", work / "L0")
+        report = json.loads((compare.RESULTS / "L0" / "geode_p1" / "f40.json").read_text())
+        report["results"][0]["s"][0][0][0] += 0.1
+        (self.tmp / "retry.json").write_text(json.dumps(report))
+        binary = self.tmp / "geode"
+        binary.write_text(f'#!/bin/sh\ncp "{self.tmp}/retry.json" "$6"\n')
+        binary.chmod(0o755)
+
+        def execute(cmd, log, cwd):
+            result = subprocess.run(cmd, cwd=cwd)
+            log.write_text(f"exit={result.returncode}\n")
+            return result.returncode
+
+        with mock.patch.object(run, "timed", execute), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(run.geode(work, "L0", 1, str(binary), 1, [40]), 0)
+        self.assertIn("MISS", self.verdict())
+
+    def test_conflicting_attempts_are_unevaluated(self):
+        directory = compare.RESULTS / "L0" / "geode_p1"
+        shutil.copy(directory / "f40.json", directory / "check-f40.json")
+        data, bad = compare.geode("L0", 1)
+        self.assertEqual(bad, {40: "conflicting attempts: check-f40.json, f40.json"})
+        self.assertIn("Q not evaluated (undefined at 40 GHz)", self.verdict())
+        (directory / "check-f40.json").unlink()
+        (directory / "f40.json").write_text('{"status": "ok"')
+        self.assertEqual(compare.geode("L0", 1)[1], {40: "f40.json: unreadable report"})
+
+    def test_incomplete_palace_row_is_local(self):
+        path = compare.RESULTS / "L0" / "palace_p1" / "port-S.csv"
+        lines = path.read_text().splitlines()
+        fields = lines[-1].split(",")
+        for row in (fields[:-1], fields[:-1] + [""], fields[:-1] + ["inf"]):
+            with self.subTest(last=row[-1]):
+                path.write_text("\n".join(lines[:-1] + [",".join(row)]) + "\n")
+                data, bad = compare.palace("L0", 1)
+                self.assertEqual(bad, {60: "incomplete or invalid row in port-S.csv"})
+                self.assertEqual(self.verdict(), "L pass, Q pass")
+                self.assertIn("| palace | L0 | 1 | 60 | incomplete", self.report())
 
     def test_unfinished_palace_run_is_unavailable(self):
         (self.tmp / "results" / "L0" / "palace_p1" / "palace.log").write_text("started\n")

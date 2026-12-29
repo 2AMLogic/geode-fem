@@ -8,7 +8,7 @@
 DIR holds the downloaded GDS, the Gmsh SDK and the meshes (none committed).
 Raw solver outputs are copied to `results/<level>/` beside this script.
 `geode` splits the frequency grid over `--procs` single-threaded processes
-and writes one report per chunk; `compare.py` merges them.
+and writes one report per frequency, replacing any earlier attempt.
 """
 import argparse
 import hashlib
@@ -93,6 +93,7 @@ def palace(work, level, order, ranks, memory, freqs):
     shutil.copy(d / config, out / "config.json")
     (out / "palace.log").write_text("started\n")
     shutil.rmtree(d / f"postpro_p{order}", ignore_errors=True)
+    mesh_sha256 = hashlib.sha256((d / "mesh22.msh").read_bytes()).hexdigest()
     start = time.time()
     with open(d / f"palace_p{order}.log", "w") as f:
         rc = subprocess.run(
@@ -100,6 +101,7 @@ def palace(work, level, order, ranks, memory, freqs):
              "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{d}:/work", "-w", "/work",
              "--entrypoint", "/bin/sh", PALACE_IMAGE, "-c", script],
             stdout=f, stderr=subprocess.STDOUT).returncode
+        f.write(f"mesh_sha256={mesh_sha256}\n")
         f.write(f"exit={rc} wall_s={time.time() - start:.1f} ranks={ranks} memory_limit={memory}\n")
     shutil.copy(d / f"palace_p{order}.log", out / "palace.log")
     for name in ("port-S.csv", "port-V.csv", "port-I.csv"):
@@ -110,7 +112,7 @@ def palace(work, level, order, ranks, memory, freqs):
     return rc
 
 
-def geode(work, level, order, binary, procs, freqs, tag):
+def geode(work, level, order, binary, procs, freqs):
     found = shutil.which(binary)
     if not found:
         raise SystemExit(f"--geode {binary}: not an executable")
@@ -122,7 +124,7 @@ def geode(work, level, order, binary, procs, freqs, tag):
     out.mkdir(parents=True, exist_ok=True)
 
     def one(f_ghz):
-        name = f"{tag}f{f_ghz:g}"
+        name = f"f{f_ghz:g}"
         spec_path = d / f"geode_p{order}_{name}.json"
         spec_path.write_text(json.dumps({**spec, "frequencies": {"unit": "ghz", "values": [f_ghz]}}))
         report = d / f"geode_p{order}_{name}_report.json"
@@ -161,7 +163,6 @@ def main():
     sub.choices["palace"].add_argument("--memory", default="14g")
     sub.choices["geode"].add_argument("--geode", required=True)
     sub.choices["geode"].add_argument("--procs", type=int, default=1)
-    sub.choices["geode"].add_argument("--tag", default="")
     a = ap.parse_args()
     work = a.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
@@ -171,7 +172,7 @@ def main():
     freqs = [int(f) if f == int(f) else f for f in a.freqs] if a.freqs else None
     if a.cmd == "palace":
         return palace(work, a.level, a.order, a.ranks, a.memory, freqs)
-    return geode(work, a.level, a.order, a.geode, a.procs, freqs, a.tag)
+    return geode(work, a.level, a.order, a.geode, a.procs, freqs)
 
 
 if __name__ == "__main__":

@@ -216,6 +216,15 @@ The original OOM diagnostic stays in `results/L1/geode_p2_oom/`.
 
 A run that fails leaves no earlier result behind: `compare.py` lists its
 frequencies under "Unavailable samples" and does not pass a verdict over them.
+A retry replaces the report for its frequency.
+
+`compare.py` also leaves a sample out if it does not match its directory: GEODE
+reports are checked against the mesh sha256 and element order, Palace logs
+against the tet count and order. The committed Palace logs do not record a
+mesh hash; `run.py` writes one into new logs, and it is then checked too. A
+frequency with two reports is unevaluated. The tapeout gate also stays
+unevaluated if Palace moves by more than 2 % in L or 5 % in Q from L1 to L2 at
+order 2.
 
 The Palace image pin is checked before each run. See
 [`benchmarks/gpu_driven_scaling`](../gpu_driven_scaling/README.md#the-cpu-image-on-a-fleet-worker-1929)
