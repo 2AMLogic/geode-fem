@@ -2549,6 +2549,10 @@
             "$ref": "#/$defs/SensitivityParameterSpec"
           },
           "type": "array"
+        },
+        "rom_gradient": {
+          "description": "Driven specs only (additive in v1, issue #2090; Epic #841 Phase 4):\nopt in to **reduced-order** S-parameter gradients. Default `false`:\nunder `sweep.adaptive` the gradients are full-order solves. When\n`true`, one adjoint-enriched reduced-order model serves both the\nreported sweep and the derivatives at the selected `frequencies`\n(default: every swept frequency), with no full-order solve beyond its\nsnapshots (plus any forward fallback and requested FD checks). The\nreport's `sensitivities.method` is `\"rom_adjoint\"` and\n`sensitivities.rom_gradient` carries a per-frequency error\n**indicator**, a heuristic and not a bound.\n\nNeeds `sweep.adaptive`, `solver.mode = \"direct\"`, `element_order` 1,\nlumped `ports` only (each with a non-zero `v_inc`), no\n`absorbing_regions`, constant scalar permittivity (no `dispersion`,\nno `eps_r_diag`) and parameters of kind `eps_r` or `sigma` only.\nNot supported by `geode optimize`. Gradients are reported in the\nN-port `driven_observables` form, also for one port.",
+          "type": "boolean"
         }
       },
       "required": [

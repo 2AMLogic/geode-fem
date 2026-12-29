@@ -1507,6 +1507,25 @@ pub struct SensitivitySpec {
     /// to 1e-9 relative). Omitted: every swept frequency.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frequencies: Option<FrequencySpec>,
+    /// Driven specs only (additive in v1, issue #2090; Epic #841 Phase 4):
+    /// opt in to **reduced-order** S-parameter gradients. Default `false`:
+    /// under `sweep.adaptive` the gradients are full-order solves. When
+    /// `true`, one adjoint-enriched reduced-order model serves both the
+    /// reported sweep and the derivatives at the selected `frequencies`
+    /// (default: every swept frequency), with no full-order solve beyond its
+    /// snapshots (plus any forward fallback and requested FD checks). The
+    /// report's `sensitivities.method` is `"rom_adjoint"` and
+    /// `sensitivities.rom_gradient` carries a per-frequency error
+    /// **indicator**, a heuristic and not a bound.
+    ///
+    /// Needs `sweep.adaptive`, `solver.mode = "direct"`, `element_order` 1,
+    /// lumped `ports` only (each with a non-zero `v_inc`), no
+    /// `absorbing_regions`, constant scalar permittivity (no `dispersion`,
+    /// no `eps_r_diag`) and parameters of kind `eps_r` or `sigma` only.
+    /// Not supported by `geode optimize`. Gradients are reported in the
+    /// N-port `driven_observables` form, also for one port.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rom_gradient: bool,
 }
 
 /// One differentiated observable of a driven [`SensitivitySpec`] (issue

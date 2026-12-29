@@ -255,6 +255,12 @@ pub fn resolve(p: &Problem) -> Result<Plan, CliError> {
              are the design variables and its observables the objective's terms",
         ));
     };
+    if sens.rom_gradient {
+        return Err(invalid(
+            "does not support `sensitivity.rom_gradient`: each design step differentiates the \
+             full-order forward — remove `rom_gradient`",
+        ));
+    }
     // The design loop moves a scalar per-region `eps_r` (`Evaluator::morph`,
     // `best_spec_json`): it has no per-component design variable for the
     // `<group>.eps_r_xx` / `_yy` / `_zz` columns of an anisotropic group
@@ -1434,7 +1440,7 @@ fn final_fd_check(ev: &Evaluator<'_>, phys: &[f64], jobs: usize) -> OptimizeFdCh
         ));
         let rows = s_sensitivity::forward_rows(&q, jobs)?;
         let solves = PortSolves::new(&q);
-        s_sensitivity::driven(&q, &sens, &rows, jobs, &solves)
+        s_sensitivity::driven(&q, &sens, &rows, jobs, &solves, None)
     };
     match run() {
         Ok(r) => OptimizeFdCheck {

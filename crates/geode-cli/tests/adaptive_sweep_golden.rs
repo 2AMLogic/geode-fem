@@ -37,6 +37,11 @@
 //!   warnings, `forward_parity` reports the ROM delta non-fatally, and
 //!   `--check-gradient` passes with its FD solves forced dense.
 //!
+//! * **`sensitivity.rom_gradient`** (default tier, issue #2090):
+//!   reduced-order gradients against the full-order N-port adjoint on the
+//!   two-port lumped guide, FD checks, fallback flags and the `invalid_spec`
+//!   prerequisites. See the section header below.
+//!
 //! The two adaptive-vs-dense comparisons are `#[ignore]`d — slow in a
 //! debug build (the per-frequency assembly runs unoptimized) — and run in
 //! release in CI:
@@ -1036,4 +1041,487 @@ fn waveguide_dispersive_fill_with_adaptive_sweep_is_invalid_spec() {
         msg.contains("dispersi") && msg.contains("sweep.adaptive"),
         "{msg}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// `sensitivity.rom_gradient` (issue #2090, Epic #841 Phase 4): reduced-order
+// S gradients off the sweep's one adjoint-enriched ROM. The dense comparison
+// against the full-order N-port adjoint on the same mesh and grid is the
+// Phase 4 accuracy gate.
+//
+// Mesh: `waveguide_2x1_smoke.msh` (a 2×1 PEC-walled guide, one volume
+// `guide`, `length_unit_m = 0.01`) with a lumped port on each end face,
+// `eps_r = 2 − 0.02j`, `σ = 0.05 S/m`, 11 points k0 = 1.0 … 2.0, default
+// `sweep.adaptive` (tolerance 1e-6, budget 20). Measured (release): 6
+// snapshots, 5 interpolated rows, max indicator 4.5e-7, and per parameter
+// max |Δgradient| / max |reference gradient| = 2.6e-10 (`eps_r`), 1.4e-10
+// (`sigma`), against the 1e-4 bound.
+// ---------------------------------------------------------------------------
+
+/// The two-port lumped guide spec, `edit` applied.
+fn rom_spec(dir: &Path, name: &str, edit: impl FnOnce(&mut Value)) -> PathBuf {
+    spec_from(
+        "waveguide_mixed_smoke.json",
+        "waveguide_2x1_smoke.msh",
+        dir,
+        name,
+        |v| {
+            v.as_object_mut().unwrap().remove("wave_ports");
+            let port = |group: &str, r: f64| {
+                serde_json::json!({
+                    "physical_group": group, "e_hat": [0.0, 1.0, 0.0],
+                    "resistance_ohm": r, "width": 2.0, "length": 1.0
+                })
+            };
+            v["ports"] = serde_json::json!([port("port_in", 242.1), port("port_out", 180.0)]);
+            v["materials"] = serde_json::json!([{
+                "physical_group": "guide", "eps_r": [2.0, -0.02], "conductivity_s_m": 0.05
+            }]);
+            v["frequencies"] = serde_json::json!({
+                "unit": "k0",
+                "values": [1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0]
+            });
+            v["sweep"] = serde_json::json!({ "adaptive": {} });
+            v["sensitivity"] = serde_json::json!({
+                "rom_gradient": true,
+                "parameters": [
+                    { "kind": "eps_r", "physical_group": "guide" },
+                    { "kind": "sigma", "physical_group": "guide" }
+                ]
+            });
+            edit(v);
+        },
+    )
+}
+
+/// `geode driven` expected to fail: `(error code, message)`.
+fn driven_error(spec: &Path) -> (String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_geode"))
+        .arg("driven")
+        .arg(spec)
+        .output()
+        .expect("spawn geode");
+    assert!(!out.status.success(), "{}", spec.display());
+    let v: Value = serde_json::from_slice(&out.stdout).expect("error report");
+    let get = |k: &str| v["error"][k].as_str().unwrap().to_string();
+    (get("code"), get("message"))
+}
+
+fn warning_kinds(r: &Value) -> Vec<String> {
+    r["sensitivities"]["warnings"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .map(|w| w["kind"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// Per parameter: `max |g − g_ref| / max |g_ref|`, matching entries by
+/// (parameter, observable, frequency); every ROM entry must have a reference.
+fn gradient_errors(rom: &Value, reference: &Value) -> Vec<f64> {
+    let entries = |r: &Value| r["sensitivities"]["entries"].as_array().unwrap().clone();
+    let reference = entries(reference);
+    let n = rom["sensitivities"]["parameters"].as_array().unwrap().len();
+    (0..n)
+        .map(|k| {
+            let scale = reference
+                .iter()
+                .filter(|e| e["parameter"] == k)
+                .map(|e| e["gradient"].as_f64().unwrap().abs())
+                .fold(0.0, f64::max);
+            assert!(scale > 0.0, "parameter {k} has a zero reference gradient");
+            entries(rom)
+                .iter()
+                .filter(|e| e["parameter"] == k)
+                .map(|e| {
+                    let r = reference
+                        .iter()
+                        .find(|r| {
+                            ["parameter", "observable", "frequency_hz"]
+                                .iter()
+                                .all(|key| r[key] == e[key])
+                        })
+                        .expect("a reference entry");
+                    let f = |v: &Value, key: &str| v[key].as_f64().unwrap();
+                    assert!((f(e, "value") - f(r, "value")).abs() <= 1e-6);
+                    (f(e, "gradient") - f(r, "gradient")).abs() / scale
+                })
+                .fold(0.0, f64::max)
+        })
+        .collect()
+}
+
+/// The report's ROM block against its own contract.
+fn check_rom_report(r: &Value, expected_indices: &[u64]) {
+    let s = &r["sensitivities"];
+    assert_eq!(s["method"], "rom_adjoint");
+    let points = s["rom_gradient"]["points"].as_array().unwrap();
+    let indices: Vec<u64> = points
+        .iter()
+        .map(|q| q["index"].as_u64().unwrap())
+        .collect();
+    assert_eq!(indices, expected_indices);
+    let mut max = 0.0_f64;
+    for q in points {
+        let index = q["index"].as_u64().unwrap() as usize;
+        assert_eq!(q["frequency_hz"], r["results"][index]["frequency_hz"]);
+        let eta = q["indicator"].as_f64().unwrap();
+        assert!(eta.is_finite() && eta >= 0.0);
+        max = max.max(eta);
+    }
+    assert_eq!(s["rom_gradient"]["max_indicator"].as_f64().unwrap(), max);
+    let mut frequencies: Vec<u64> = s["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["index"][0].as_u64().unwrap())
+        .collect();
+    frequencies.sort_unstable();
+    frequencies.dedup();
+    assert_eq!(
+        frequencies, expected_indices,
+        "gradients at exactly the selection"
+    );
+    let kinds = warning_kinds(r);
+    assert!(kinds.iter().any(|k| k == "sensitivity_rom_indicator"));
+    assert!(
+        !kinds
+            .iter()
+            .any(|k| k.starts_with("sensitivity_full_order") || k == "sensitivity_forward_parity"),
+        "{kinds:?}"
+    );
+}
+
+fn report_validator() -> jsonschema::Validator {
+    let raw = std::fs::read_to_string(manifest_dir().join("schemas/report.schema.json")).unwrap();
+    jsonschema::draft202012::new(&serde_json::from_str(&raw).unwrap()).unwrap()
+}
+
+#[test]
+fn rom_gradients_match_the_full_order_adjoint() {
+    let dir = Scratch::new("geode-cli-adaptive-", "rom-gradient");
+    let subset = |v: &mut Value| {
+        // k0 = 1.9 and 1.1: resolved to grid order, as on the full-order path.
+        v["sensitivity"]["frequencies"] = serde_json::json!({ "unit": "k0", "values": [1.9, 1.1] });
+    };
+    let dense = rom_spec(&dir, "dense.json", |v| {
+        v.as_object_mut().unwrap().remove("sweep");
+        v["sensitivity"]["rom_gradient"] = false.into();
+    });
+    let (dense, _) = driven(&dense, &[]);
+
+    // Opted out (explicitly or by omission) under `sweep.adaptive`: the
+    // full-order path, its method and its warnings (issue #1627).
+    let explicit = rom_spec(&dir, "off.json", |v| {
+        v["sensitivity"]["rom_gradient"] = false.into();
+    });
+    let omitted = rom_spec(&dir, "omitted.json", |v| {
+        v["sensitivity"]
+            .as_object_mut()
+            .unwrap()
+            .remove("rom_gradient");
+    });
+    let (off, _) = driven(&explicit, &[]);
+    let (omitted, _) = driven(&omitted, &[]);
+    assert_eq!(
+        off["sensitivities"]["entries"],
+        omitted["sensitivities"]["entries"]
+    );
+    assert_eq!(off["sensitivities"]["method"], "adjoint_s_matrix");
+    assert!(off["sensitivities"].get("rom_gradient").is_none());
+    let kinds = warning_kinds(&off);
+    for k in [
+        "sensitivity_full_order_gradients",
+        "sensitivity_full_order_cost",
+    ] {
+        assert!(kinds.iter().any(|x| x == k), "{kinds:?}");
+    }
+    let off_subset = rom_spec(&dir, "off-subset.json", |v| {
+        v["sensitivity"]["rom_gradient"] = false.into();
+        subset(v);
+    });
+    let kinds = warning_kinds(&driven(&off_subset, &[]).0);
+    assert!(
+        kinds
+            .iter()
+            .any(|k| k == "sensitivity_full_order_gradients")
+    );
+    assert!(!kinds.iter().any(|k| k == "sensitivity_full_order_cost"));
+
+    // Opted in, whole grid and subset.
+    let all: Vec<u64> = (0..11).collect();
+    for (name, selected) in [("all.json", all), ("subset.json", vec![1, 9])] {
+        let spec = rom_spec(&dir, name, |v| {
+            if selected.len() == 2 {
+                subset(v);
+            }
+        });
+        let (rom, _) = driven(&spec, &[]);
+        check_rom_report(&rom, &selected);
+        let errors: Vec<String> = report_validator()
+            .iter_errors(&rom)
+            .map(|e| e.to_string())
+            .collect();
+        assert!(errors.is_empty(), "{errors:?}");
+
+        // Snapshot training is the only full-order work: no fallback, and
+        // at least one differentiated point is interpolated.
+        let a = &rom["solver"]["adaptive"];
+        let n_snapshots = a["snapshot_frequencies_hz"].as_array().unwrap().len();
+        assert_eq!(
+            a["n_factorizations"].as_u64().unwrap() as usize,
+            n_snapshots
+        );
+        assert!(
+            selected
+                .iter()
+                .any(|&i| rom["results"][i as usize]["solved"] == false)
+        );
+        assert!(rom["sensitivities"]["forward_parity"].as_f64().unwrap() <= 1e-8);
+
+        // Parameter order and every |S_ij|², off-diagonal included.
+        assert_eq!(
+            rom["sensitivities"]["parameters"],
+            dense["sensitivities"]["parameters"]
+        );
+        assert_eq!(
+            rom["sensitivities"]["observables"],
+            dense["sensitivities"]["observables"]
+        );
+        assert_eq!(
+            rom["sensitivities"]["entries"].as_array().unwrap().len(),
+            2 * 4 * selected.len()
+        );
+        let errors = gradient_errors(&rom, &dense);
+        println!(
+            "{name}: snapshots {n_snapshots}, interpolated {}, max indicator {}, \
+             gradient errors {errors:?}",
+            a["n_interpolated"], rom["sensitivities"]["rom_gradient"]["max_indicator"]
+        );
+        assert!(errors.iter().all(|&e| e <= 1e-4), "{errors:?}");
+    }
+}
+
+/// One lumped port, `eps_r` only (the legacy `|S11|²` case): opting in keeps
+/// the squared magnitude and its values.
+#[test]
+fn rom_gradient_on_the_single_port_case_keeps_the_squared_magnitude() {
+    let dir = Scratch::new("geode-cli-adaptive-", "rom-one-port");
+    let one_port = |v: &mut Value| {
+        v["ports"].as_array_mut().unwrap().truncate(1);
+        v["materials"] = serde_json::json!([{ "physical_group": "guide", "eps_r": [2.0, -0.02] }]);
+        v["sensitivity"]["parameters"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(1);
+    };
+    let legacy = rom_spec(&dir, "legacy.json", |v| {
+        one_port(v);
+        v["sensitivity"]["rom_gradient"] = false.into();
+    });
+    let rom = rom_spec(&dir, "rom.json", one_port);
+    let (legacy, _) = driven(&legacy, &[]);
+    let (rom, _) = driven(&rom, &[]);
+    assert_eq!(legacy["sensitivities"]["method"], "adjoint_port_loaded");
+    assert_eq!(legacy["sensitivities"]["observable"], "s11_mag_sq");
+    check_rom_report(&rom, &(0..11).collect::<Vec<_>>());
+    assert_eq!(
+        rom["sensitivities"]["observables"][0]["label"],
+        "|S[0,0]|^2"
+    );
+    let e = |r: &Value| r["sensitivities"]["entries"].as_array().unwrap().clone();
+    let scale = e(&legacy)
+        .iter()
+        .map(|x| x["gradient"].as_f64().unwrap().abs())
+        .fold(0.0, f64::max);
+    assert_eq!(e(&rom).len(), e(&legacy).len());
+    for (a, b) in e(&rom).iter().zip(e(&legacy)) {
+        let f = |v: &Value, key: &str| v[key].as_f64().unwrap();
+        assert!((f(a, "value") - f(&b, "value")).abs() <= 1e-6);
+        assert!((f(a, "gradient") - f(&b, "gradient")).abs() <= 1e-4 * scale);
+    }
+}
+
+/// `--check-gradient` and `sensitivity.fd_check` difference perturbed
+/// full-order forwards; a too-tight tolerance fails; a σ = 0 parameter takes
+/// the one-sided difference off a full-order base.
+#[test]
+fn rom_gradient_fd_checks() {
+    let dir = Scratch::new("geode-cli-adaptive-", "rom-fd");
+    let spec = rom_spec(&dir, "check.json", |_| {});
+    let (r, _) = driven(&spec, &["--check-gradient"]);
+    let fd = &r["sensitivities"]["fd_check"];
+    assert_eq!(fd["tolerance"].as_f64().unwrap(), 1e-4);
+    assert_eq!(fd["n_forward_solves"], 4);
+    assert!(fd["max_rel_error"].as_f64().unwrap() <= 1e-4);
+
+    let lossless = rom_spec(&dir, "one-sided.json", |v| {
+        v["materials"][0]["conductivity_s_m"] = 0.0.into();
+        v["sensitivity"]["fd_check"] = serde_json::json!({});
+    });
+    let (r, _) = driven(&lossless, &[]);
+    assert!(r["sensitivities"]["fd_check"]["max_rel_error"].is_f64());
+
+    let tight = rom_spec(&dir, "tight.json", |v| {
+        v["sensitivity"]["fd_check"] = serde_json::json!({ "tolerance": 1e-13 });
+    });
+    assert_eq!(driven_error(&tight).0, "solve_failed");
+}
+
+/// An exhausted snapshot budget: the dense fallback rows are flagged.
+#[test]
+fn rom_gradient_flags_dense_fallback_rows() {
+    let dir = Scratch::new("geode-cli-adaptive-", "rom-fallback");
+    let spec = rom_spec(&dir, "fallback.json", |v| {
+        v["sweep"]["adaptive"] = serde_json::json!({ "tolerance": 1e-12, "max_snapshots": 3 });
+    });
+    let (r, _) = driven(&spec, &[]);
+    check_rom_report(&r, &(0..11).collect::<Vec<_>>());
+    let fallback = r["solver"]["adaptive"]["fallback_frequencies_hz"]
+        .as_array()
+        .unwrap();
+    assert!(!fallback.is_empty());
+    for q in r["sensitivities"]["rom_gradient"]["points"]
+        .as_array()
+        .unwrap()
+    {
+        assert_eq!(
+            q["forward_dense_fallback"].as_bool().unwrap(),
+            fallback.contains(&q["frequency_hz"])
+        );
+    }
+    assert!(
+        warning_kinds(&r)
+            .iter()
+            .any(|k| k == "sensitivity_rom_forward_fallback")
+    );
+}
+
+#[test]
+fn rom_gradient_prerequisites_are_invalid_spec() {
+    let dir = Scratch::new("geode-cli-adaptive-", "rom-invalid");
+    type Edit = fn(&mut Value);
+    // (case, edit, what the message must name)
+    let cases: [(&str, Edit, &[&str]); 12] = [
+        (
+            "dense",
+            |v| {
+                v.as_object_mut().unwrap().remove("sweep");
+            },
+            &["rom_gradient", "sweep.adaptive"],
+        ),
+        (
+            "no-parameters",
+            |v| v["sensitivity"]["parameters"] = serde_json::json!([]),
+            &["sensitivity.parameters"],
+        ),
+        (
+            "p2",
+            |v| v["element_order"] = 2.into(),
+            &["element_order", "sensitivity"],
+        ),
+        (
+            "iterative",
+            |v| v["solver"] = serde_json::json!({ "mode": "iterative" }),
+            &["rom_gradient", "solver.mode"],
+        ),
+        (
+            "wave",
+            |v| {
+                v["ports"] = serde_json::json!([]);
+                v["wave_ports"] = serde_json::json!([{ "physical_group": "port_in" }]);
+            },
+            &["rom_gradient", "wave_ports"],
+        ),
+        (
+            "mixed",
+            |v| {
+                v["ports"].as_array_mut().unwrap().remove(0);
+                v["wave_ports"] = serde_json::json!([{ "physical_group": "port_in" }]);
+            },
+            &["rom_gradient", "wave_ports"],
+        ),
+        (
+            "unexcited",
+            |v| v["ports"][1]["v_inc"] = serde_json::json!([0.0, 0.0]),
+            &["v_inc"],
+        ),
+        (
+            "upml",
+            |v| {
+                v["absorbing_regions"] = serde_json::json!([{
+                    "physical_group": "guide", "thickness": 0.1, "sigma_0": 25.0
+                }]);
+            },
+            &["absorbing_regions"],
+        ),
+        (
+            "eps-diag",
+            |v| {
+                v["materials"] = serde_json::json!([{
+                    "physical_group": "guide",
+                    "eps_r_diag": { "xx": [2.0, 0.0], "yy": [2.0, 0.0], "zz": [2.0, 0.0] }
+                }]);
+            },
+            &["rom_gradient", "eps_r_diag"],
+        ),
+        (
+            "dispersion",
+            |v| {
+                v["materials"] = serde_json::json!([{
+                    "physical_group": "guide",
+                    "dispersion": {
+                        "model": "djordjevic_sarkar", "eps_r": 1.5, "tan_delta": 0.02,
+                        "f_ref_hz": 1e10
+                    }
+                }]);
+            },
+            &["dispersion", "sweep.adaptive"],
+        ),
+        (
+            "tan-delta",
+            |v| v["sensitivity"]["parameters"][0]["kind"] = "tan_delta".into(),
+            &["rom_gradient", "tan_delta"],
+        ),
+        (
+            "eps-imag",
+            |v| v["sensitivity"]["parameters"][0]["kind"] = "eps_r_imag".into(),
+            &["rom_gradient", "eps_r_imag"],
+        ),
+    ];
+    for (name, edit, needles) in cases {
+        let (code, message) = driven_error(&rom_spec(&dir, &format!("{name}.json"), edit));
+        assert_eq!(code, "invalid_spec", "{name}: {message}");
+        for needle in needles {
+            assert!(message.contains(needle), "{name}: {message}");
+        }
+    }
+    // Shape, wall and dispersion-model parameters.
+    for (name, parameter) in [
+        (
+            "shape",
+            serde_json::json!({
+                "kind": "shape", "physical_group": "port_out",
+                "motion": "translate", "axis": [0.0, 0.0, 1.0]
+            }),
+        ),
+        (
+            "wall",
+            serde_json::json!({ "kind": "wall_sigma", "physical_group": "walls" }),
+        ),
+        (
+            "model",
+            serde_json::json!({
+                "kind": "dispersion", "physical_group": "guide", "model_parameter": "eps_r"
+            }),
+        ),
+    ] {
+        let spec = rom_spec(&dir, &format!("{name}.json"), |v| {
+            v["sensitivity"]["parameters"] = serde_json::json!([parameter]);
+        });
+        let (code, message) = driven_error(&spec);
+        assert_eq!(code, "invalid_spec", "{name}: {message}");
+        assert!(message.contains("rom_gradient"), "{name}: {message}");
+    }
 }
