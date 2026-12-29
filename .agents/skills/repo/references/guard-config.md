@@ -41,6 +41,14 @@ A build/scratch dir on `tmpfs` writes build output into RAM and persists until d
 - **Affected caller (`#245`):** All four `rm` calls in `commands/repo/sudo.md` (`sudo rm -f "$DROPIN"` and `rm -f "$TMP"`) have root-unresolved targets and trigger `guards.rmScope=repo` denials regardless of Loom worktree presence; see the "Guard note" in `commands/repo/sudo.md`.
 - With `guards.rmScope` set to `off` or `permissive`, legacy CWD-relative behavior applies.
 
+## `rmScope`: the directory a relative operand is judged against (`#1624`)
+
+Under `guards.rmScope=repo` a relative operand (`rm -rf important`) is joined to the directory the `rm` runs in. `extract_rm_targets()` follows the `cd` commands of the same command text and hands each operand that directory when it is statically known; the catastrophic floor (`/`, `$HOME`, a top-level directory) reads the same directory, in every mode.
+
+- **Known:** an absolute or relative `cd` with a literal operand, bare `cd` and `cd ~` (both `$HOME`); a chain joined by `&&`, `;` or a newline; a subshell `( … )`, a brace group `{ … }`; an assignment in front of the `cd`. `cd /opt/vendor && rm -rf important` denies as `rm -rf /opt/vendor/important` does; `cd hooks && rm -rf ../x` is inside the repository.
+- **Not known keeps the old verdict** (the hook cwd, as before): `cd "$D"`, `cd -`, `cd "$(mktemp -d)"`, an unsupported `cd` option, a negated `cd`, a `cd` that may not have run — after `||`, in a pipe stage, in a list that `&` backgrounds, past the close of an `if`, a loop or a `case` that holds a `cd`. A subshell's `cd` does not outlive it: `(cd /opt/vendor); rm -rf important` is judged at the hook cwd.
+- **Functions:** an `rm` directly inside a function defined at the top level of the command is judged where the function is **called**, not where it is defined, and only when the call sits in the same `&&`/`||` list as the definition and the body is written on one line: `cd /usr && finish() { rm -f local-note; } && finish` denies, `finish() { rm -f local-note; }; cd /tmp && finish` is `/tmp`. A `cd` to an absolute path inside the body is judged at every call (`probe() { cd /usr && rm -rf lib; }; probe`). An `rm` under an `if`, a loop or a `case` inside the body, and an `rm` inside a function defined inside another body, keep the old verdict.
+
 See `hooks/repo/guard-destructive.sh` for the full stable interface (JSON I/O contract, exit semantics, env names) and `hooks/repo/tests/test-guard-destructive.sh` for pinned cases.
 
 ## Handoff-note hook (`session-start-handoff.sh`) details

@@ -9,20 +9,12 @@ git -C "$checkout" init --quiet --template=
 cp "$repo_root/.gitignore" "$checkout/"
 git -C "$checkout" -c core.excludesFile=/dev/null check-ignore -v .claude/handoff.md
 
-hook_dir=.claude/skills/repo/hooks
-mkdir -p "$checkout/.agents" "$checkout/$hook_dir"
-cp "$repo_root/.agents/hooks.json" "$checkout/.agents/"
-cp "$repo_root/$hook_dir/"{guard-agy-bridge,session-start-handoff}.sh "$checkout/$hook_dir/"
-
-note='Sample handoff for the next interactive session'
-printf '%s\n' "$note" > "$checkout/.claude/handoff.md"
-payload=$(jq -cn --arg cwd "$checkout" '{cwd: $cwd, hookEventName: "SessionStart"}')
-
-cd "$checkout/.agents"
-hook=$(jq -er '."repo-skills-handoff" | select(.enabled != false)
-  | .SessionStart[] | select(.enabled != false and .type == "command")
-  | .command' hooks.json)
-
-LOOM_ROLE='' "$hook" <<< "$payload" | jq -es --arg note "$note" \
-    'length == 1 and (.[0].injectSteps[0].systemMessage.systemMessage | contains($note))' >/dev/null
-LOOM_ROLE=judge "$hook" <<< "$payload" | jq -es '. == [{}]' >/dev/null
+# The Antigravity SessionStart hook stays unwired while Repo Skills copies the
+# note's text into a system message, even for a tracked or symlinked note
+# (2AMLogic/repo#1606). The Repo Skills installer adds this entry back, so run
+# this after a bump and drop the entry until a release carries the fix.
+jq -e '[.[] | objects | .SessionStart // empty] == []' \
+    "$repo_root/.agents/hooks.json" >/dev/null || {
+    echo "FAIL: .agents/hooks.json wires a SessionStart hook (2AMLogic/repo#1606)" >&2
+    exit 1
+}
