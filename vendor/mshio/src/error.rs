@@ -381,4 +381,15 @@ mod tests {
     fn empty_tail() {
         assert!(!display_for(0).contains("omitted"));
     }
+
+    #[test]
+    fn single_entry_has_no_hex_dump() {
+        let input = vec![b'x'; MAX_HEX_DUMP_BYTES + 1];
+        let kind = MshParserErrorKind::UnsupportedMshVersion;
+        let expected = format!("An error occurred during: {}", kind);
+        let err = MshParserError {
+            backtrace: vec![(&input[..], kind)],
+        };
+        assert_eq!(format!("{}", err), expected);
+    }
 }

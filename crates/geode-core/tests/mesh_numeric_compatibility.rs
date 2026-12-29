@@ -1,7 +1,10 @@
 //! Preserve the numeric input contract while removing lexical-core (issue #1239).
 //!
 //! Test the real MSH entry point, including non-finite spellings the previous
-//! lexical backend accepted. Binary parsing keeps both byte orders.
+//! lexical backend accepted. Binary parsing keeps both byte orders. Malformed
+//! input also retains bounded parse diagnostics (issue #1299).
+
+use geode_core::mesh::{GmshReader, MeshError, MeshReader};
 
 fn ascii_scalar(text: &str) -> Result<f64, ()> {
     let source = format!(
@@ -160,5 +163,45 @@ fn binary_node_coordinates_keep_both_byte_orders() {
         for (actual, expected) in [node.x, node.y, node.z].into_iter().zip(expected) {
             assert_eq!(actual.to_bits(), expected.to_bits());
         }
+    }
+}
+
+fn malformed_nodes_error(filler_bytes: usize) -> String {
+    let source = format!(
+        "$MeshFormat\n4.1 0 8\n$EndMeshFormat\n$Nodes\ninvalid\n{}",
+        "x".repeat(filler_bytes)
+    );
+    match GmshReader.read_tet_mesh(source.as_bytes()).unwrap_err() {
+        MeshError::Parse(message) => message,
+        other => panic!("expected a parse error, got {other:?}"),
+    }
+}
+
+#[test]
+fn short_parse_error_retains_full_hex_dump() {
+    let message = malformed_nodes_error(0);
+    let expected_dump = format!("00000000\t{:<48}\tinvalid.\n", "69 6e 76 61 6c 69 64 0a");
+    assert_eq!(
+        message,
+        format!(
+            "During parsing...\n\tin node section,\n\tin node section header,\n\
+             an error occurred: number of node entity blocks\n\
+             Hex dump of the file at the error location:\n{expected_dump}"
+        )
+    );
+}
+
+#[test]
+fn long_parse_error_hex_dump_is_bounded() {
+    // The dump starts at the eight-byte invalid node header (including newline).
+    // Exactly 256 bytes are displayed, and the remainder is counted in the note.
+    let at_cap = malformed_nodes_error(248);
+    assert!(!at_cap.contains("omitted"));
+    for filler_bytes in [249, 1_000, 10_000, 100_000] {
+        let message = malformed_nodes_error(filler_bytes);
+        let omitted = filler_bytes + 8 - 256;
+        let note = format!("... ({omitted} more bytes omitted)\n");
+        assert!(message.len() < 4_000, "error length: {}", message.len());
+        assert_eq!(message, format!("{at_cap}{note}"));
     }
 }
