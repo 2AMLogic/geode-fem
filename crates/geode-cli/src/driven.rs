@@ -220,17 +220,7 @@ pub fn run(
     // `--check-gradient` (issue #883): the FD self-check, with the spec's
     // `fd_check` settings or the defaults.
     if check_gradient {
-        let Some(sens) = &mut p.sensitivity else {
-            return Err(CliError::InvalidSpec(
-                "--check-gradient needs a `sensitivity` section in the spec (the gradients it \
-                 verifies)"
-                    .to_string(),
-            ));
-        };
-        sens.fd_check.get_or_insert((
-            crate::spec::default_fd_relative_step(),
-            crate::spec::default_fd_tolerance(),
-        ));
+        p.enable_gradient_check()?;
     }
     let p = p;
     if p.floquet.is_some() {

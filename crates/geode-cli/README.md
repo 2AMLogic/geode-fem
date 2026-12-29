@@ -25,7 +25,7 @@ geode mesh layout.json --analysis capacitance --spec-out c.json && geode capacit
 geode schema spec                                   # JSON Schema (draft 2020-12) of the spec; also `report`, `layout`
 ```
 
-Capacitance (one terminal), inductance, lossless eigen and driven specs
+3-D capacitance, inductance, lossless eigen and driven specs
 may add a `sensitivity` section for exact gradients of their observable
 (issues #707 / #739; see [Material
 sensitivities](#material-sensitivities-sensitivity-issue-707)). On a
@@ -1641,7 +1641,7 @@ consumed by that subcommand.
 
 | analysis (subcommand) | observable | `kind` | method | cost on top of the solve |
 |---|---|---|---|---|
-| `capacitance`, **exactly one** terminal | two-terminal `C` (F) at **P2** | `eps_r` | discrete adjoint (`capacitance_adjoint_gradient_p2`) | one P2 forward + one adjoint solve, one factorization |
+| 3-D `capacitance` | every Maxwell `C_ij` (F) at **P2** | `eps_r` | self-adjoint energy form | one P2 factorization and one unit-voltage solve per terminal |
 | 3-D `conduction` | every `G_ij` (S) and finite two-terminal `resistance_ohm` (Ω) | `sigma` (S/m) | self-adjoint energy form | terminal potentials refined on the same factorization |
 | `inductance` | every `L_ij` (H) | `nu_r` (= `1/μ_r`), `mu_r` | self-adjoint energy form (`inductance_adjoint_sensitivity`), `∂L/∂μ_r = −ν_r² ∂L/∂ν_r` | the forward solves again on one factorization; no adjoint solve |
 | `eigen`, **lossless** (real `eps_r`, no `absorbing_regions`) | `frequency_hz` of each `modes[]` entry | `eps_r` | Hellmann–Feynman (`EigenSensitivity::deigenvalue_deps`), `∂f/∂ε = (f/2λ) ∂λ/∂ε` | a local contraction; no solve |
@@ -1684,13 +1684,13 @@ consumed by that subcommand.
   an unresolved sensitivity. Components known from connectivity to be
   equipotential retain their exact zero derivative. These checks run with
   FD disabled.
-- **Capacitance observable.** The library's capacitance adjoint is P2,
-  so the differentiated `C` is the P2 two-terminal capacitance, named
-  `"c_farad_p2"` and reported as each entry's `value`; the report's own
-  `c_farad` stays the P1 matrix (they differ by the P1 discretization
-  error, ~0.7 % on the coax smoke mesh) — the distinct name keeps an
-  optimizer stepping on the gradient from plateauing against a `c_farad`
-  target that is off by that amount.
+- **Capacitance observable.** Each `c_farad_p2` entry gives a P2 value
+  in farads and its regional derivative. For one terminal the index is
+  `[]`. For multiple terminals, `[i,j]` follows spec terminal order.
+  Summing gradients across row `i` gives the P2 derivative of that
+  terminal's capacitance to ground. Pass `--check-gradient` to check
+  every entry by central finite differences. The forward report's `c_farad` and
+  `c_sigma_farad` use P1, with a different discretization error.
 - **Eigen modes.** `modes` index the report's ascending `modes[]`
   (default `[0]`, each `< eigen.n_modes`, and the spec needs `n_modes ≥
   2`). Hellmann–Feynman holds only for a **simple** eigenvalue: a mode
@@ -1746,8 +1746,7 @@ consumed by that subcommand.
   (their PROM is non-affine, #804, and its rows are reduced-order
   interpolations with no gradient, Phase 4) or `solver.mode =
   "iterative"` (the adjoint is a sparse LU, an Epic #841 non-goal);
-  N-terminal capacitance matrices
-  (the library adjoint is two-terminal); lossy / open eigen specs (no
+  lossy / open eigen specs (no
   complex-eigenvalue `Q` / frequency gradient); the loss and shape kinds
   on any analysis but `driven`.
 - **`sweep.adaptive` on lumped ports runs** (Epic #841 Phase 4,
@@ -1785,7 +1784,8 @@ The report block (`kind = "capacitance" | "inductance" | "eigen" |
 }
 ```
 
-`entries[].index` is the observable component: `[]` for the scalar `C`,
+`entries[].index` is the observable component: `[]` for one-terminal `C`,
+`[i, j]` for multi-terminal `c_farad_p2` in terminal order,
 `[i, j]` (path indices, row-major, all `N²`) for `l_henry[i][j]`, `[m]`
 (index into `modes[]`) for `frequency_hz`, `[i]` (index into `results[]`)
 for `s11_mag_sq`. An optimizer or agent loop
@@ -3760,8 +3760,7 @@ estimate" above; `null` for a capacitance spec).
 has a `sensitivity` section): `observable` (`"c_farad_p2"` \| `"l_henry"`
 \| `"frequency_hz"` \| `"s11_mag_sq"` — the capacitance observable is named `"c_farad_p2"`,
 distinct from the capacitance report's own `c_farad`, because it is the
-**P2** two-terminal capacitance and differs from the P1 `c_farad[0][0]` by
-the P1 discretization error), `observable_unit` (`"F"` \| `"H"` \| `"Hz"`
+**P2** Maxwell capacitance matrix and `c_farad` uses P1), `observable_unit` (`"F"` \| `"H"` \| `"Hz"`
 \| `"1"`), `method`
 (`"adjoint_p2"` \| `"self_adjoint_energy"` \| `"hellmann_feynman"` \|
 `"adjoint_port_loaded"`),
@@ -4078,8 +4077,8 @@ Hammerstad–Jensen formula.
 
 `tests/sensitivity_golden.rs` (issue #707) runs the `sensitivity`
 section through the real binary with `fd_check` on (library bar:
-adjoint vs central FD `< 1e-4` relative) for a one-terminal coax
-capacitance, the triax inductance (all three regions, full 2×2 tensor,
+adjoint vs central FD `< 1e-4` relative) for the one-terminal coax and two-terminal triax
+capacitances, the triax inductance (all three regions, full 2×2 tensor,
 plus the `mu_r` chain rule) and a synthetic two-region PEC box cavity
 (eigen, two simple modes) and the one-port spiral smoke at 5 / 20 GHz
 (driven `∂|S11|²/∂ε_r` of the substrate and dielectric through the

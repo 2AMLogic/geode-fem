@@ -34,7 +34,7 @@
 //! walls (open-boundary problems); driven specs may use `wave_ports`
 //! instead of lumped `ports` (issue #683).
 //!
-//! Capacitance (one terminal), conduction, inductance, eigen and driven specs
+//! 3-D capacitance, conduction, inductance, eigen and driven specs
 //! may also carry a [`SensitivitySpec`] `sensitivity` section (additive in
 //! v1, issues #707 / #739 / #883): not an analysis of its own, it adds exact
 //! gradients of that analysis's observable to the report — on a driven spec
@@ -168,7 +168,7 @@ pub struct ProblemSpec {
     pub self_heating: Option<SelfHeatingSpec>,
     /// Design sensitivities of the analysis's observable (additive in v1,
     /// issues #707 / #739 / #883). Not an analysis section: it rides on a
-    /// `capacitance` (two-terminal), 3-D `conduction`, `inductance`, `eigen` or
+    /// 3-D `capacitance`, 3-D `conduction`, `inductance`, `eigen` or
     /// `driven` spec (lumped, wave, mixed or hybrid ports; N-port S
     /// observables and shape parameters, issue #883) and adds a
     /// `sensitivities` block to that report. Extract specs reject it in v1.
@@ -1447,7 +1447,7 @@ pub struct CurrentPathSpec {
 ///
 /// | analysis | observable | parameter kinds | method |
 /// |---|---|---|---|
-/// | `capacitance` (exactly one terminal) | two-terminal `C` (F) at **P2** | `eps_r` | discrete adjoint |
+/// | 3-D `capacitance` | every Maxwell `C_ij` (F) at **P2** | `eps_r` | self-adjoint energy form |
 /// | 3-D `conduction` | every `G_ij` (S) and finite two-terminal resistance (Ω) | `sigma` (positive) | self-adjoint energy form |
 /// | `inductance` | every `L_ij` (H) | `nu_r`, `mu_r` | self-adjoint energy form |
 /// | `eigen` (lossless) | `frequency_hz` of the listed `modes` | `eps_r` | Hellmann–Feynman |
@@ -1465,7 +1465,7 @@ pub struct CurrentPathSpec {
 ///
 /// Not supported in v1 (rejected with `invalid_spec`, naming what would
 /// lift it): extract specs (`Z`, `L₀`, `Q`), driven specs with UPML, iterative
-/// solvers or `mu_r_diag`, N-terminal capacitance matrices,
+/// solvers or `mu_r_diag`,
 /// axisymmetric conduction and capacitance, and
 /// `observables` on any analysis other than `driven`.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -1492,7 +1492,7 @@ pub struct SensitivitySpec {
     /// perturbed in both directions by `relative_step` times its natural scale,
     /// and each gradient entry is compared to the FD estimate. A disagreement
     /// above `tolerance` fails the run with `solve_failed`. Costs two extra forward solves
-    /// per parameter. `geode driven --check-gradient` turns it on with the
+    /// per parameter. On `geode driven` and `geode capacitance`, `--check-gradient` enables the check with the
     /// defaults when the section omits it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fd_check: Option<FdCheckSpec>,
