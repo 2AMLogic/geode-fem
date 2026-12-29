@@ -21,6 +21,7 @@ difference between the solvers.
 | Path | What it is |
 |---|---|
 | [`model.py`](model.py) | The one place the physical model is declared: mesh recipe, stack, conductors, ports, frequency grid. Emits the mesh and both solvers' inputs |
+| [`bench.py`](bench.py) | The supported mesh levels and the result-directory lock, shared by the three scripts |
 | [`layermap.json`](layermap.json) | GDS layers to conductor layers |
 | [`run.py`](run.py) | Fetches the pinned inputs, meshes, runs Palace or `geode driven` |
 | [`compare.py`](compare.py) | Regenerates the tables from the raw outputs (standard library only) |
@@ -135,6 +136,9 @@ Levels are (element size on conductors and ports, far field) in µm.
 | L2 | 4, 40 | 74,022 | 92,170 | 488,802 |
 | L3 | 2.7, 30 | 169,847 | 208,416 | not run |
 
+`bench.py` lists the supported levels for the runner, the model and the
+comparison. It also has L4 (1.8, 25), which has no run here.
+
 Worst relative change through 40 GHz, finer run as denominator:
 
 | Step | Solvers | ΔL | ΔQ | Points |
@@ -226,11 +230,13 @@ reports are checked against the mesh sha256 and element order, Palace logs
 against the tet count and order. The committed Palace logs do not record a
 mesh hash; `run.py` writes one into new logs, and it is then checked too. A
 frequency with two reports is unevaluated. Palace runs for the same level
-and order wait for each other, and the finished log is published last. The tapeout gate requires Palace
+and order wait for each other, and the finished log is published last.
+`compare.py` reads a run's log, CSV and config under a lock on the result
+directory, so a retry cannot replace them part way through. The tapeout gate requires Palace
 order-2 refinement evidence at 1, 10, 20 and 40 GHz. It stays unevaluated if
 Palace moves by more than 2 % in L or 5 % in Q from L1 to L2 at any common
-refinement frequency through 40 GHz. A finer order-2 run (L3) by either
-solver must meet the same refinement and solver-to-solver limits before the
+refinement frequency through 40 GHz. A finer order-2 run (L3 or L4) by
+either solver must meet the same refinement and solver-to-solver limits before the
 gate can pass.
 
 The Palace image pin is checked before each run. See

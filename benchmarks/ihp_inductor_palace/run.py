@@ -29,6 +29,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.path.insert(0, str(REPO / "scripts" / "ihp-inductor"))
 import run_flow  # noqa: E402  (pinned GDS / Gmsh identities)
+from bench import LEVELS, publication_lock  # noqa: E402
 
 PALACE_IMAGE = "palace:cpu"
 PALACE_COMMIT = "fba6a5b9d17ef09db2907e9c4c6f92d123d131c0"
@@ -102,10 +103,13 @@ def palace_attempt(d, out, level, order, ranks, memory, freqs):
     # Invalidate the previous attempt first and drop its outputs, so a run that
     # fails or is killed cannot leave them to be compared. compare.py reads the
     # "started" log until the finished log replaces it, after everything else.
-    (out / "palace.log").write_text("started\n")
-    for name in ("port-S.csv", "port-V.csv", "port-I.csv"):
-        (out / name).unlink(missing_ok=True)
-    shutil.copy(d / config, out / "config.json")
+    # The publication lock keeps compare.py from reading half of either change;
+    # it is not held during the solve.
+    with publication_lock(out, fcntl.LOCK_EX):
+        (out / "palace.log").write_text("started\n")
+        for name in ("port-S.csv", "port-V.csv", "port-I.csv"):
+            (out / name).unlink(missing_ok=True)
+        shutil.copy(d / config, out / "config.json")
     shutil.rmtree(d / f"postpro_p{order}", ignore_errors=True)
     mesh_sha256 = hashlib.sha256((d / "mesh22.msh").read_bytes()).hexdigest()
     start = time.time()
@@ -117,12 +121,13 @@ def palace_attempt(d, out, level, order, ranks, memory, freqs):
             stdout=f, stderr=subprocess.STDOUT).returncode
         f.write(f"mesh_sha256={mesh_sha256}\n")
         f.write(f"exit={rc} wall_s={time.time() - start:.1f} ranks={ranks} memory_limit={memory}\n")
-    for name in ("port-S.csv", "port-V.csv", "port-I.csv"):
-        src = d / f"postpro_p{order}" / name
-        if src.is_file():
-            shutil.copy(src, out / name)
-    shutil.copy(d / f"palace_p{order}.log", out / "palace.log.new")
-    (out / "palace.log.new").replace(out / "palace.log")
+    with publication_lock(out, fcntl.LOCK_EX):
+        for name in ("port-S.csv", "port-V.csv", "port-I.csv"):
+            src = d / f"postpro_p{order}" / name
+            if src.is_file():
+                shutil.copy(src, out / name)
+        shutil.copy(d / f"palace_p{order}.log", out / "palace.log.new")
+        (out / "palace.log.new").replace(out / "palace.log")
     print(f"palace {level} p{order}: exit {rc}, {time.time() - start:.0f} s")
     return rc
 
@@ -178,10 +183,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--work", required=True, type=Path)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("mesh").add_argument("levels", nargs="+")
+    sub.add_parser("mesh").add_argument("levels", nargs="+", choices=list(LEVELS))
     for name in ("palace", "geode"):
         p = sub.add_parser(name)
-        p.add_argument("level")
+        p.add_argument("level", choices=list(LEVELS))
         p.add_argument("--order", type=int, default=1, choices=[1, 2])
         p.add_argument("--freqs", type=float, nargs="+")
     sub.choices["palace"].add_argument("--ranks", type=int, default=4)

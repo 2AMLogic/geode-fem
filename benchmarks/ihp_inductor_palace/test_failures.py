@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
+import bench
 import compare
 import run
 
@@ -314,6 +315,76 @@ class Failures(unittest.TestCase):
         self.assertIn("\nexit=0 ", (archive / "palace.log").read_text())
         self.assertEqual((archive / "port-S.csv").read_text(), without_40)
         self.assertEqual(compare.palace("L0", 1)[1], {40: "no row in port-S.csv"})
+
+    def test_the_finest_supported_level_is_not_skipped(self):
+        full = json.loads((compare.RESULTS / "L1" / "geode_p1.json").read_text())["frequencies"]["values"]
+        good = {f: 1 + 10j for f in full}
+        finest = list(bench.LEVELS)[-1]
+        runs = {(s, m, 2): dict(good) for s in ("geode", "palace") for m in ("L1", "L2", "L3", finest)}
+        self.assertEqual(compare.tapeout_gate(runs), f"at {finest} p=2: L pass, Q pass")
+        runs["geode", finest, 2][40] = 1.25 + 10j
+        self.assertEqual(compare.tapeout_gate(runs), f"at {finest} p=2: L pass, Q MISS")
+        # A failed attempt there, through the sample reader and the report.
+        directory = compare.RESULTS / finest / "geode_p2"
+        directory.mkdir(parents=True)
+        (directory / "f40.json").write_text('{"status": "failed", "frequency_hz": 40e9, "exit": 137}')
+        self.assertIn(f"| geode | {finest} | 2 | 40 | f40.json: status 'failed', exit 137 |", self.report())
+        runs["geode", finest, 2] = compare.geode(finest, 2)[0]
+        self.assertIn("not evaluated", compare.tapeout_gate(runs))
+
+    def test_a_retry_cannot_publish_into_a_read(self):
+        archive = compare.RESULTS / "L0" / "palace_p1"
+        csvs = {n: (archive / n).read_text() for n in ("port-S.csv", "port-V.csv", "port-I.csv")}
+        log_text = (archive / "palace.log").read_text()
+        # The published attempt succeeded but has no 40 GHz row; the retry has it and fails.
+        (archive / "port-S.csv").write_text(
+            "".join(x for x in csvs["port-S.csv"].splitlines(True) if not x.lstrip().startswith("4.00000000e+01,")))
+        work = self.tmp / "work"
+        (work / "L0").mkdir(parents=True)
+        shutil.copy(compare.RESULTS / "L0" / "palace_p1.json", work / "L0")
+        (work / "L0" / "mesh22.msh").write_text("mesh")
+        log_read, finish_read, writer_waiting = (threading.Event() for _ in range(3))
+        flock, read_text = run.fcntl.flock, Path.read_text
+
+        def pause_reader(path, *args, **kwargs):
+            text = read_text(path, *args, **kwargs)
+            if path == archive / "palace.log" and not log_read.is_set():
+                log_read.set()
+                self.assertTrue(finish_read.wait(5))
+            return text
+
+        def observe_lock(fd, operation):
+            if operation == run.fcntl.LOCK_EX and log_read.is_set() and not writer_waiting.is_set():
+                try:
+                    flock(fd, operation | run.fcntl.LOCK_NB)
+                except BlockingIOError:
+                    writer_waiting.set()
+            flock(fd, operation)
+
+        def docker(cmd, **kwargs):
+            if "cat" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, f"palace_commit={run.PALACE_COMMIT}\n")
+            d = work / "L0" / "postpro_p1"
+            d.mkdir()
+            for name, text in csvs.items():
+                (d / name).write_text(text)
+            kwargs["stdout"].write("".join(x for x in log_text.splitlines(True) if not x.startswith("exit=")))
+            kwargs["stdout"].flush()
+            return subprocess.CompletedProcess(cmd, 1)
+
+        with mock.patch.object(run.fcntl, "flock", observe_lock), mock.patch.object(Path, "read_text", pause_reader), \
+             mock.patch.object(run.subprocess, "run", docker), \
+             contextlib.redirect_stdout(io.StringIO()), ThreadPoolExecutor(2) as pool:
+            reading = pool.submit(compare.palace, "L0", 1)
+            try:
+                self.assertTrue(log_read.wait(5))
+                retry = pool.submit(run.palace, work, "L0", 1, 1, "1g", None)
+                self.assertTrue(writer_waiting.wait(5))
+            finally:
+                finish_read.set()
+            self.assertEqual(reading.result(5)[1], {40: "no row in port-S.csv"})
+            self.assertEqual(retry.result(5), 1)
+        self.assertEqual(compare.palace("L0", 1)[1][40], "Palace run failed or did not finish")
 
     def test_finer_run_must_hold_before_a_tapeout_pass(self):
         full = json.loads((compare.RESULTS / "L1" / "geode_p1.json").read_text())["frequencies"]["values"]

@@ -18,6 +18,7 @@ frequency with more than one attempt.
 import cmath
 import contextlib
 import csv
+import fcntl
 import io
 import json
 import math
@@ -25,13 +26,16 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # for `python3 -I`
+import bench  # noqa: E402
+
 RESULTS = Path(__file__).resolve().parent / "results"
 Z_REF = 50.0
 GATE_F_GHZ = 40.0
 LIMITS = (("L", 0.02), ("Q", 0.05))
 REFINEMENT_MINIMUM_GHZ = (1, 10, 20, 40)
 RESIDUAL_LIMIT = 1e-6
-LEVELS = ("L0", "L1", "L2", "L3")
+LEVELS = tuple(bench.LEVELS)
 UNDEFINED = complex(math.nan, math.nan)
 
 
@@ -106,16 +110,22 @@ def s_from_row(head, row):
 def palace(level, order):
     """({f_GHz: Zd}, {f_GHz: why unavailable}); both empty when never run."""
     d = RESULTS / level / f"palace_p{order}"
-    if not (d / "palace.log").is_file():
+    if not d.is_dir():
         return {}, {}
-    log = (d / "palace.log").read_text()
-    rows = []
-    if (d / "port-S.csv").is_file():
-        rows = list(csv.reader((d / "port-S.csv").read_text().splitlines()))
-    config = d / "config.json"
-    if not config.is_file():  # no archived copy: the level's full-grid input
-        config = RESULTS / level / f"palace_p{order}.json"
-    samples = json.loads(config.read_text())["Solver"]["Driven"]["Samples"]
+    # The log, CSV and config must come from one attempt: a retry cannot
+    # publish while they are being read.
+    with bench.publication_lock(d, fcntl.LOCK_SH):
+        if not (d / "palace.log").is_file():
+            return {}, {}
+        log = (d / "palace.log").read_text()
+        rows = []
+        if (d / "port-S.csv").is_file():
+            rows = list(csv.reader((d / "port-S.csv").read_text().splitlines()))
+        config = d / "config.json"
+        if not config.is_file():  # no archived copy: the level's full-grid input
+            config = RESULTS / level / f"palace_p{order}.json"
+        config_text = config.read_text()
+    samples = json.loads(config_text)["Solver"]["Driven"]["Samples"]
     requested = [float(f) for sample in samples for f in sample["Freq"]]
     if "exit=0 " not in log:
         why = "Palace run failed or did not finish"
@@ -288,8 +298,9 @@ def tapeout_gate(runs):
     # promote a coarser run to the reference. Any finer p=2 run by either solver,
     # successful or not, must hold up as well before a pass is issued.
     order = 2
-    finer = [m for m in LEVELS
-             if m > "L2" and (runs.get(("geode", m, order)) or runs.get(("palace", m, order)))]
+    ranked = list(bench.LEVELS)
+    finer = [m for m in ranked[ranked.index("L2") + 1:]
+             if runs.get(("geode", m, order)) or runs.get(("palace", m, order))]
     previous = "L1"
     for level in ["L2", *finer]:
         why = refinement_blocker(runs, previous, level, order)
@@ -369,10 +380,15 @@ def report():
         for level, order, name, f, value, limit in misses:
             print(f"| {level} | {order} | {name} | {f:g} | {100 * value:.6g}% | {100 * limit:g}% |")
 
-    print("\n### Finest run of each solver (different orders: not the gate)\n")
-    g, p = runs.get(("geode", "L2", 1)), runs.get(("palace", "L2", 2))
+    finest = {s: max(((l, o) for t, l, o in runs if t == s), key=lambda k: (LEVELS.index(k[0]), k[1]),
+                     default=None) for s in ("geode", "palace")}
+    note = "different orders: not the gate" if finest["geode"] and finest["palace"] \
+        and finest["geode"][1] != finest["palace"][1] else "not the gate"
+    print(f"\n### Finest run of each solver ({note})\n")
+    g, p = (runs.get((s, *finest[s])) if finest[s] else None for s in ("geode", "palace"))
     if g and p:
-        print("| f [GHz] | GEODE L2 p1 L / Q | Palace L2 p2 L / Q | dL | dQ |\n|---|---|---|---|---|")
+        (gl, go), (pl, po) = finest["geode"], finest["palace"]
+        print(f"| f [GHz] | GEODE {gl} p{go} L / Q | Palace {pl} p{po} L / Q | dL | dQ |\n|---|---|---|---|---|")
         for f in sorted(set(g) & set(p)):
             (lg, qg), (lp, qp) = lq(f, g[f]), lq(f, p[f])
             print(f"| {f:g} | {lg:.4f} / {qg:.2f} | {lp:.4f} / {qp:.2f} "
@@ -405,8 +421,10 @@ def report():
 
 
 def changes(runs, solver):
-    pairs = [(("L0", 1), ("L1", 1)), (("L0", 1), ("L0", 2)), (("L0", 2), ("L1", 2)), (("L1", 1), ("L2", 1)), (("L2", 1), ("L3", 1)), (("L1", 2), ("L2", 2)),
-             (("L2", 2), ("L3", 2)), (("L1", 1), ("L1", 2)), (("L2", 1), ("L2", 2)), (("L3", 1), ("L3", 2))]
+    ranked = list(bench.LEVELS)
+    pairs = [(("L0", 1), ("L1", 1)), (("L0", 1), ("L0", 2)), (("L0", 2), ("L1", 2))]
+    pairs += [((a, o), (b, o)) for o in (1, 2) for a, b in zip(ranked[1:], ranked[2:])]
+    pairs += [((level, 1), (level, 2)) for level in ranked[1:]]
     for a, b in pairs:
         x, y = runs.get((solver, *a)), runs.get((solver, *b))
         if not (x and y):

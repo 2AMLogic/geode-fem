@@ -21,6 +21,8 @@ from pathlib import Path
 
 import gmsh
 
+from bench import LEVELS
+
 # Substrate surface above the wafer back side (substrate 180 + EPI 3.75).
 Z0 = 183.75
 # Dielectric slabs, bottom to top: name, thickness, eps_r, sigma [S/m].
@@ -45,8 +47,6 @@ PORT_R = 50.0
 MARGIN = 50.0
 # Common frequency grid [GHz].
 FREQS = [1, 2, 3, 4, 5, 7, 10, 13, 16, 20, 25, 30, 35, 40, 45, 50, 55, 60]
-# Mesh levels: (size on conductors and ports, far-field size), um.
-LEVELS = {"L0": (12.0, 80.0), "L1": (6.0, 50.0), "L2": (4.0, 40.0), "L3": (2.7, 30.0), "L4": (1.8, 25.0)}
 
 
 def plane(polygon, z):
