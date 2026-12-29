@@ -250,11 +250,11 @@ in this order:
    fallback**, used only when resync cannot resolve the drift. Confirm that
    separately with the user; do not escalate to it just because a resync pass
    exited non-zero — see the re-run caveat first.
-4. **Take the pre-update footprint snapshot before applying.** For the
+4. **Pass the clean-tree gate before applying.** For the
    default commit flow, read item 1 of
    `.claude/skills/repo/references/update-tools-landing.md` (or
    `.agents/skills/repo/references/update-tools-landing.md`) now and run its
-   pre-update snapshot command in `$LAND`.
+   clean-tree gate in `$LAND`; if it refuses, apply nothing for this tool.
 5. **Apply the confirmed update.** Only now run the tool's own updater or
    installer in `$LAND`. Never hand-copy files. If the operator chose
    **apply and re-patch**, re-apply the local modification immediately.
@@ -262,7 +262,7 @@ in this order:
 After updating, re-read each metadata file to confirm the new version and show
 a summary of what changed (`git status --short`). Unless `--no-commit` was
 passed, complete step 5 for this tool before starting the next one so its
-pre-update snapshot is still available.
+clean-tree gate can pass.
 
 **Read before running this step:** `.claude/skills/repo/references/update-tools-update.md` (or `.agents/skills/repo/references/update-tools-update.md`) — the landing-checkout selection blocks, the per-tool update commands, the `layout_version` rule, the repo-local modification check and Loom's destructive fallback.
 
@@ -284,13 +284,11 @@ uncommitted for manual review instead (the old behavior).
 Land each tool's bump as its own commit, **in the landing checkout `$LAND`
 that step 4 selected**:
 
-1. **Isolate the installer's footprint.** Use the pre-update snapshot taken
-   in step 4, then take the post-update snapshot and compare the two so a
-   pre-existing dirty tree is never folded into the update commit. Stage
-   **only** the paths the installer actually changed — never `git add -A`.
-   (Loom's staged form on the `tooling` shape is the one exception: its
-   staging checkout is fresh, so its own status is the footprint — the guide
-   says why.)
+1. **Isolate the installer's footprint.** A direct update starts only in a
+   clean `$LAND`: the step-4 gate in the landing guide refuses any staged,
+   unstaged or untracked path before anything is applied, so local edits are
+   never overwritten and a draft never enters the update commit. Stage **only**
+   the paths the installer changed — never `git add -A`.
 2. **Cross-check the flagged set before committing.** **Any file from step 4's
    `LOCAL MODIFICATIONS` set whose net delta is negative must be called out by
    name in the landing summary** — never let it land silently. If the operator

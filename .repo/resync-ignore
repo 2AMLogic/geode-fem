@@ -5,9 +5,13 @@
 .claude/skills/repo/references/handoff-runtimes.md
 .agents/skills/repo/references/handoff-runtimes.md
 .claude/skills/repo/hooks/guard-agy-bridge.sh
+# Readers delete only the note they were given, not whatever is at the path.
+.claude/skills/repo/hooks/session-start-handoff.sh
 
 # Retain isolated tool-update bookkeeping and Loom reinstall restrictions
 # until the source release carries equivalent fixes.
+.claude/commands/repo/update-tools.md
+.agents/skills/repo-update-tools/SKILL.md
 .claude/skills/repo/references/update-tools-update.md
 .agents/skills/repo/references/update-tools-update.md
 .claude/skills/repo/references/update-tools-landing.md

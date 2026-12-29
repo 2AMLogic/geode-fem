@@ -42,5 +42,7 @@ npm view @openai/codex version 2>/dev/null   # latest Codex, if npm is available
 After step 4 saves the note, quit with `Ctrl+C` or `/exit`, update with
 `npm update -g @openai/codex` if an update was available, and relaunch with
 `cd <repo-root> && codex`. The next session reads the saved note with
-`cat <note-path>` (expand `$NOTE_ROOT/.claude/handoff.md`). For a note
+`cat <note-path>` (expand `$NOTE_ROOT/.claude/handoff.md`), then removes it with
+`python3 scripts/write-repo-handoff.py <note-root> --consume <digest>` (the digest
+the writer printed), never `rm`. For a note
 delivered in chat, copy it before quitting and paste it into the next session.

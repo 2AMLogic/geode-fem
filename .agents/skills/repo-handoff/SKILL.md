@@ -357,11 +357,14 @@ Claude Code and Codex, publish the note with the steps below.
    The writer publishes the complete file only if the destination is vacant.
    If another session already left a note, or the writer otherwise fails,
    give the new note in chat and skip the memory pointer. Leave the existing
-   note untouched. Exit status 0 means the new note was saved.
+   note untouched. Exit status 0 means the new note was saved; the writer
+   prints its path, then its SHA-256 digest.
 2. **Claude Code only:** a pointer in the agent's auto-memory index
    (`MEMORY.md` in the memory directory, when one exists): a single line, the
    path absolute so it leads to the surviving file —
    `- Handoff note at $NOTE_ROOT/.claude/handoff.md — READ FIRST, then delete note + this line.`
+   End that line with `(delete the note only with --consume <digest>)`, using
+   the digest the writer printed.
    The memory index is passive background context, so the pointer is a
    *best-effort backup*, not a guarantee the note is read. What announces it
    is the `session-start-handoff.sh` **SessionStart hook** (verified in step
@@ -394,8 +397,10 @@ note short enough to be read.
 is worse than none, because the next session builds on it.
 
 **One-shot contract:** The next session reads this handoff's on-disk note,
-promotes anything durable into memory files or issues, then deletes the note
-and its memory pointer.
+promotes anything durable into memory files or issues, then runs
+`python3 scripts/write-repo-handoff.py <note-root> --consume <digest>` and
+deletes the memory pointer naming that digest. Never `rm` the note: the path is
+shared, and by then it may hold a newer, unread note.
 
 Under `--dry-run`, print the note to the conversation instead of writing it.
 

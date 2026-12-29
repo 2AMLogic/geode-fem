@@ -22,8 +22,8 @@ landing="$refs/update-tools-landing.md"
 lift_block "$update" 'mktemp -d /tmp/repo-update-tools.' > "$scratch/allocate"
 lift_block "$update" 'RESYNC=(' | sed 's/<tool-root>/.test-tool/g' > "$scratch/bind"
 lift_block "$update" '> "<run-dir>/update-tools-dryrun.txt"' > "$scratch/local-modifications"
-lift_block "$landing" '> "<run-dir>/update-tools-pre.txt"' > "$scratch/before"
-lift_block "$landing" '> "<run-dir>/update-tools-post.txt"' > "$scratch/stage"
+lift_block "$landing" 'ERROR: %s has uncommitted changes' > "$scratch/before"
+lift_block "$landing" 'Stage the updater' > "$scratch/stage"
 lift_block "$landing" "Landed on '\$BRANCH' in \$LAND" > "$scratch/commit"
 # shellcheck disable=SC2016
 lift_block "$update" 'land_common_dir=' | sed 's#<source>/install.sh#"$INSTALLER"#' > "$scratch/reinstall"
@@ -94,6 +94,31 @@ test "$(git -C "$worktree_b" show HEAD:version.txt)" = v1
 test "$(git -C "$primary" show HEAD:version.txt)" = v1
 test -z "$(git -C "$worktree_a" status --short)"
 echo "PASS: a no-op update cannot suppress another worktree's commit"
+
+# A direct update must not start over local work: an unstaged edit to a file the
+# updater rewrites would be lost, and a staged draft would enter its commit.
+refuses_dirty() {
+    local run
+    run=$(bash "$scratch/test-allocate")
+    sed "s#<run-dir>#$run#g" "$scratch/stage-update" > "$run/run-stage"
+    if LAND="$worktree_a" APPLY="$worktree_a" LAND_SHAPE=tooling \
+        bash -euo pipefail "$run/run-stage" > "$run/out" 2>&1; then
+        echo "FAIL: a direct update ran over $1" >&2
+        exit 1
+    fi
+    grep -Fq 'has uncommitted changes' "$run/out"
+}
+head_a=$(git -C "$worktree_a" rev-parse HEAD)
+printf 'my edit\n' > "$worktree_a/version.txt"
+refuses_dirty "a local edit"
+test "$(cat "$worktree_a/version.txt")" = "my edit"
+git -C "$worktree_a" checkout --quiet -- version.txt
+printf 'draft\n' > "$worktree_a/unrelated-draft"
+git -C "$worktree_a" add unrelated-draft
+refuses_dirty "a staged draft"
+test "$(git -C "$worktree_a" diff --cached --name-only)" = unrelated-draft
+test "$(git -C "$worktree_a" rev-parse HEAD)" = "$head_a"
+echo "PASS: a direct update preserves local edits and staged drafts"
 
 export INSTALLER="$scratch/install.sh" REINSTALL_LOG="$scratch/reinstall.log"
 cat > "$INSTALLER" <<'INSTALLER_SCRIPT'

@@ -1,6 +1,6 @@
 # `/repo:update-tools` Reference — Update (step 4)
 
-Companion to `commands/repo/update-tools.md` (step 4). Read this before running step 4 of the command, before the first `--dry-run`. Follow the inline order, including the confirmation gates and pre-update footprint snapshot, before applying.
+Companion to `commands/repo/update-tools.md` (step 4). Read this before running step 4 of the command, before the first `--dry-run`. Follow the inline order, including the confirmation gates and the clean-tree gate, before applying.
 
 **Never offer a dev-mode tool (step 1/3) an update here — not even when its
 source clone reports behind in step 3.** There is nothing to update: the
@@ -317,7 +317,7 @@ cd "$LAND"
 
 Report the preview (where supported), check for repo-local modifications
 using the procedure below, and obtain the operator's choice. For the default
-commit flow, read the landing guide and take its pre-update snapshot in
+commit flow, read the landing guide and run its clean-tree gate on
 `$LAND` before running any of the apply commands (it applies to a direct
 update; Loom's staged form is read from its staging checkout instead). Never
 hand-copy files.
@@ -367,8 +367,8 @@ every conforming tool the same consumer-side entry point —
 `<tool-root>/scripts/resync-installed.sh`, with `--dry-run` / `--quiet` and the
 same exit codes (`0` in sync, `2` drift found, `1` error) — so the same two
 commands drive any tool that ships one. Run `--dry-run` first, report it, check
-local modifications, obtain confirmation and take the pre-update footprint
-snapshot for the default commit flow before applying. Loom and Repo Skills
+local modifications, obtain confirmation and pass the clean-tree gate
+for the default commit flow before applying. Loom and Repo Skills
 ship one today; Anvil and kicad-tools do not, so
 their rows re-run the installer (see the verified note below).
 

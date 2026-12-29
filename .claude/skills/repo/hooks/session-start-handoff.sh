@@ -463,6 +463,26 @@ AGE_H=$(note_age_hours "$NOTE") || AGE_H=""
 [[ "$AGE_H" =~ ^[0-9]+$ ]] || { log_hook_error "could not stat mtime of $NOTE - emitting no context"; exit 0; }
 AGE_LABEL=$(age_label "$AGE_H")
 
+# Identify the note being delivered, so its cleanup cannot delete a later one.
+# Taken BEFORE the body is read: if the note is replaced in between, the digest
+# matches the old note and the cleanup refuses to delete the new one.
+DIGEST=$( { sha256sum "$NOTE" 2>/dev/null || shasum -a 256 "$NOTE" 2>/dev/null; } | cut -d' ' -f1) || DIGEST=""
+NOTE_ROOT="${NOTE%/.claude/handoff.md}"
+WRITER="$REPO_ROOT/scripts/write-repo-handoff.py"
+[[ -f "$WRITER" ]] || WRITER="$NOTE_ROOT/scripts/write-repo-handoff.py"
+if [[ "$DIGEST" =~ ^[0-9a-f]{64}$ && -f "$WRITER" ]]; then
+    CLEANUP="Delete the note with exactly this command, never with rm:
+
+  python3 $(printf '%q %q' "$WRITER" "$NOTE_ROOT") --consume $DIGEST
+
+It deletes only the note delivered here; if it refuses, a newer note is pending:
+leave that one in place. The pointer line to delete is the one that names this
+digest."
+else
+    CLEANUP="Its identity could not be recorded, and deleting by path could destroy
+a newer note: leave the note on disk and ask the operator to remove it."
+fi
+
 CONTEXT="A /repo:handoff note is pending in this repository.
 
   Path: $NOTE
@@ -474,7 +494,7 @@ if [[ -n "$NOTE_HOME" ]]; then
     CONTEXT="$CONTEXT
   Home: $NOTE_HOME. /repo:handoff writes a worktree's note there so that it
         survives the worktree's removal (issue #1618); the Path above is the
-        file to read, and to delete once absorbed."
+        file to read."
 fi
 
 if (( AGE_H >= STALE_HOURS )); then
@@ -525,8 +545,9 @@ CONTEXT="$CONTEXT
 Read the note in full before doing anything else.
 
 If you are the operator's interactive session: per the /repo:handoff one-shot
-contract, once you have absorbed it, delete both the note and its pointer line
-in the memory index - promote anything durable into real memory files or issues.
+contract, once you have absorbed it, promote anything durable into real memory
+files or issues, then delete both the note and its pointer line in the memory
+index, as follows. ${CLEANUP}
 
 If you are an autonomous or role agent (a Loom role, a headless/scripted run, a
 subagent) rather than the operator's interactive session: do NOT act on this

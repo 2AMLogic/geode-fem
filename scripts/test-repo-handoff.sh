@@ -4,6 +4,8 @@ set -euo pipefail
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
+# git reports physical paths; TMPDIR may go through a symlink.
+scratch=$(cd -- "$scratch" && pwd -P)
 checkout="$scratch/main"
 
 git init --quiet --template= "$checkout"
@@ -95,3 +97,29 @@ case "$status_a:$status_b" in
     *) cat "$scratch/out-a" "$scratch/out-b" >&2; exit 1 ;;
 esac
 echo "PASS: linked worktree handoffs preserve the first complete note"
+
+# Two sessions are handed the same note; the second cleans up after the first
+# one did and a new note arrived. Run each cleanup exactly as the hook printed it.
+hook="$repo_root/.claude/skills/repo/hooks/session-start-handoff.sh"
+mkdir -p "$checkout/scripts"
+cp "$repo_root/scripts/write-repo-handoff.py" "$checkout/scripts/"
+deliver() {
+    printf '{"source":"startup","cwd":"%s"}' "$1" |
+        env -u LOOM_ROLE -u CLAUDE_PROJECT_DIR bash "$hook" |
+        jq -r '.hookSpecificOutput.additionalContext' | grep -- ' --consume '
+}
+rm -- "$checkout/.claude/handoff.md"
+publish "$scratch/worktree-a" "note A" > /dev/null
+cleanup_a=$(deliver "$scratch/worktree-a")
+cleanup_b=$(deliver "$scratch/worktree-b")
+bash -c "$cleanup_a"
+test ! -e "$checkout/.claude/handoff.md"
+bash -c "$cleanup_b" > /dev/null
+publish "$scratch/worktree-a" "note B" > /dev/null
+if bash -c "$cleanup_b" 2> "$scratch/late"; then
+    echo "FAIL: a late reader's cleanup accepted a newer note" >&2
+    exit 1
+fi
+grep -Fq 'different note' "$scratch/late"
+test "$(cat "$checkout/.claude/handoff.md")" = "note B"
+echo "PASS: a late reader cannot delete the next handoff"

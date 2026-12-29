@@ -2,37 +2,38 @@
 
 Companion to `commands/repo/update-tools.md` (steps 4–5). Read item 1 in step 4, before applying the update, then finish the remaining landing procedure in step 5. The default landing behavior and explicit confirmation for pushing the `tooling/…` branch stay inline in the command.
 
-1. **Isolate the installer's footprint.** Snapshot `$LAND`'s working tree
-   *before* running the installer so a pre-existing dirty tree is never folded
-   into the update commit (a direct update's rule; Loom's staged form needs no
-   snapshot — see below). Replace `<run-dir>` with the same literal absolute
-   path allocated for this tool before preview. In step 4, after confirmation
-   and before applying, run:
+1. **Isolate the installer's footprint.** A direct update writes into `$LAND`
+   and commits its whole index, so `$LAND` must be clean *before* the installer
+   runs. An edit on a path the installer rewrites would be erased and left out
+   of the commit, and an already staged file would ride into it unreviewed.
+   Replace `<run-dir>` with the same literal absolute path allocated for this
+   tool before preview. In step 4 of the default commit flow, before applying
+   (after confirmation; a resync or an installer re-run alike), run:
 
    ```bash
    if [ "$APPLY" = "$LAND" ]; then
-     (
-       set -o pipefail
-       git -C "$LAND" status --porcelain --untracked-files=all | sed 's/^...//' | sort > "<run-dir>/update-tools-pre.txt"
-     ) || exit 1
+     dirty=$(git -C "$LAND" status --porcelain --untracked-files=all) || exit 1
+     if [ -n "$dirty" ]; then
+       printf 'ERROR: %s has uncommitted changes, so nothing was applied. Commit them, or move them aside, then re-run; --branch updates in a separate clean worktree.\n%s\n' "$LAND" "$dirty" >&2
+       exit 1
+     fi
    fi
    ```
 
-   After the updater runs, continue in step 5 with the saved pre-update list.
+   A refusal stops this tool's update with the tree and index as they were.
+   Never stash, reset or unstage the operator's work to get past it.
    `$APPLY` is the checkout the updater **wrote into** — `$LAND` itself for
    every tool except Loom's on the `tooling` shape, where the resync was
    staged through `--output` into a disposable worktree (step 4's resync
-   block). The footprint is read from that checkout and from nowhere else:
+   block). The footprint is that checkout's own status, and nowhere else's:
 
-   - **A direct update in `$LAND`** keeps `post − pre`, exactly as before.
-   - **Loom's staged update** needs no subtraction. `$APPLY` is a fresh
-     detached checkout of `$LAND`'s HEAD, so everything dirty in it *is* this
-     apply's output — its own status is the footprint, complete. A path that
-     `$LAND` also has dirty is exactly where a local edit and the upstream
-     change overlap: the old `post − pre` dropped it from the commit and
-     discarded the upstream change while reporting success (repo#1614). The
-     local edit stays in `$LAND`, untouched, and it is the fast-forward below
-     that refuses the overlap.
+   - **A direct update in `$LAND`** started clean, so everything dirty
+     afterwards is the installer's output.
+   - **Loom's staged update** is a fresh detached checkout of `$LAND`'s HEAD,
+     so the same holds there. A path that `$LAND` also has dirty is where a
+     local edit and the upstream change overlap (repo#1614). The local edit
+     stays in `$LAND`, untouched, and the fast-forward below refuses the
+     overlap.
 
    Each snapshot spells out `--untracked-files=all`: a bare `status
    --porcelain` obeys the operator's `status.showUntrackedFiles`, and set to
@@ -58,12 +59,7 @@ Companion to `commands/repo/update-tools.md` (steps 4–5). Read item 1 in step 
    fi
    (
      set -o pipefail
-     if [ "$APPLY" != "$LAND" ]; then
-       git -C "$APPLY" status --porcelain --untracked-files=all | sed 's/^...//' | sort > "<run-dir>/update-tools-changed.txt"
-     else
-       git -C "$APPLY" status --porcelain --untracked-files=all | sed 's/^...//' | sort > "<run-dir>/update-tools-post.txt" || exit 1
-       comm -13 "<run-dir>/update-tools-pre.txt" "<run-dir>/update-tools-post.txt" > "<run-dir>/update-tools-changed.txt"
-     fi
+     git -C "$APPLY" status --porcelain --untracked-files=all | sed 's/^...//' | sort > "<run-dir>/update-tools-changed.txt"
    ) || exit 1
    # Stage the updater's footprint when non-empty.
    if [ -s "<run-dir>/update-tools-changed.txt" ]; then
@@ -90,11 +86,9 @@ Companion to `commands/repo/update-tools.md` (steps 4–5). Read item 1 in step 
    (`git -C "$APPLY" diff`), then commit the update there by hand, or unstage
    the hook's paths and re-run the block.
 
-   **For a direct update this recipe is unchanged whether step 4 ran a resync
-   or a full installer re-run for a `layout_version` bump** — `post − pre`
-   captures whatever the installer actually touched either way, moved/new/
-   rewired files included; a real Repo Skills `layout_version` re-run staged
-   39 files this way with no change to the recipe itself.
+   **The recipe is the same whether step 4 ran a resync or a full installer
+   re-run for a `layout_version` bump** — the status captures whatever the
+   installer actually touched, moved/new/rewired files included.
 
 2. **Cross-check the flagged set before committing.** Staging is the last point
    at which a dropped repo-local patch is still cheap to recover, so show the
