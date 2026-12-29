@@ -9,6 +9,18 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 - [2026-10](work_log/WORK_LOG_2026-10.md)
 
+### 2026-12-29
+
+- **PR #2099**: Quadratic (Tet10) geometry for the p=2 PEC cavity, with the sphere convergence rate (#2095)
+- **PR #2098**: fix: reject conducting exterior media on Floquet ports
+- **PR #2092**: geode driven: opt-in reduced-order S-parameter sensitivity under sweep.adaptive (#2090)
+- **PR #2091**: Differentiate the full P2 Maxwell capacitance matrix
+- **Issue #2100** (closed): Confirm the encoding of a single-frequency complex permittivity for materials[].eps_r
+- **Issue #2095** (closed): Curved geometry, first slice: quadratic tetrahedra and the p=2 PEC sphere convergence rate (#836 Phase 6)
+- **Issue #2094** (closed): Reject or handle a conducting medium on a Floquet port
+- **Issue #2090** (closed): geode driven: opt-in reduced-order S-parameter sensitivity under sweep.adaptive (#841 Phase 4 CLI)
+- **Issue #2089** (closed): geode capacitance: N-terminal Maxwell capacitance matrix sensitivity with respect to region permittivity
+
 ### 2026-12-28
 
 - **Issue #2056** (closed): geode conduction: gradient of the conductance matrix with respect to region conductivity
