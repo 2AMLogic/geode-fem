@@ -263,16 +263,20 @@ For each non-dev tool selected for update — whether it was reported `STALE`
 (version drift) or `current, but N commits behind source HEAD` (commit drift) —
 update the source clone first and preview the drift **in the landing checkout
 `$LAND`**. Check the `layout_version` rule below to choose the update
-mechanism. For every tool, even one without a resync, decide first where its
-updater's writes land, and for a C7 resync tool which form of the resync
-command all three of its runs (preview, local-modification check, apply)
-share:
+mechanism. Before preview, allocate a private scratch directory for every
+tool, including direct updates to `$LAND` and runs with `--no-commit`:
 
 ```bash
-# One resync invocation per tool, bound here once, so the preview, the
-# local-modification check and the apply below all run the same command.
-# $APPLY is the checkout the updater writes into, which step 5's snapshots,
-# staging and commit follow: $LAND for every tool but the one rebound here.
+mktemp -d /tmp/repo-update-tools.XXXXXXXX || exit 1
+```
+
+Replace `<run-dir>` in the update and landing blocks with the literal
+absolute path printed above. Reuse that path through step 5, including across
+shell calls. Allocate a new directory for each tool and each invocation.
+
+```bash
+# Bind the resync command once for preview, the local-modification check
+# and apply. $APPLY is where the updater writes; it defaults to $LAND.
 RESYNC=("$LAND/<tool-root>/scripts/resync-installed.sh")
 if [ "$LAND_SHAPE" = "tooling" ] && [ "<tool-root>" = .loom ]; then
   # Loom on the tooling shape (repo#1611). $LAND is a linked worktree here —
@@ -286,12 +290,7 @@ if [ "$LAND_SHAPE" = "tooling" ] && [ "<tool-root>" = .loom ]; then
   # a preview leaves nothing behind), and step 5 fast-forwards the commit
   # made there onto the tooling branch.
   #
-  # A private parent per invocation (repo#1614): the resync refuses an
-  # --output path that already exists, and a fixed one made a second run
-  # fail against — or, by the old recovery advice, force-remove — a first
-  # run's pending staging worktree. mktemp -d reserves a unique directory
-  # and leaves <dir> itself absent for --output; step 5 removes the parent
-  # together with the worktree.
+  # Reserve a private parent, leaving the --output path itself absent.
   STAGING_ROOT="$(mktemp -d /tmp/update-tools-loom-XXXXXXXX)" \
     || { echo "ERROR: could not reserve a Loom staging directory under /tmp — stopping before any update." >&2; exit 1; }
   APPLY="$STAGING_ROOT/worktree"
@@ -528,26 +527,25 @@ it costs one `git diff --name-only` per candidate file:
    all: report it and stop.
 
    ```bash
-   ( cd "$LAND" && "${RESYNC[@]}" --dry-run ) > /tmp/update-tools-dryrun.txt 2>&1; rc=$?
-   # 0 = in sync, 2 = drift found — both are answers. Anything else leaves the
-   # flagged set UNKNOWN (not empty): stop, and show what the dry-run said.
+   rc=0
+   ( cd "$LAND" && "${RESYNC[@]}" --dry-run ) > "<run-dir>/update-tools-dryrun.txt" 2>&1 || rc=$?
+   # 0 = in sync, 2 = drift found. Any other exit stops before apply.
    case "$rc" in
      0|2) ;;
      *)
-       echo "ERROR: the resync --dry-run exited $rc — the local-modification set is unknown, not empty — stopping before the apply:" >&2
-       sed 's/^/  /' /tmp/update-tools-dryrun.txt >&2
+       echo "ERROR: the resync --dry-run exited $rc — stopping before the apply:" >&2
+       sed 's/^/  /' "<run-dir>/update-tools-dryrun.txt" >&2
        exit 1 ;;
    esac
    sed -nE \
-     -e '/^[[:space:]]*would sync[[:space:]]+(CLAUDE|AGENTS)\.md([[:space:]]|$)/d' \
-     -e 's/^[[:space:]]*would (update|sync)[[:space:]]+([^[:space:]]+).*/\2/p' \
-     /tmp/update-tools-dryrun.txt > /tmp/update-tools-would-update.txt
+       -e '/^[[:space:]]*would sync[[:space:]]+(CLAUDE|AGENTS)\.md([[:space:]]|$)/d' \
+       -e 's/^[[:space:]]*would (update|sync)[[:space:]]+([^[:space:]]+).*/\2/p' \
+       "<run-dir>/update-tools-dryrun.txt" > "<run-dir>/update-tools-would-update.txt" || exit 1
    ```
 
    Both streams are captured — Loom's refusal explains itself on stderr — and
    redirecting to a file already disables the script's ANSI colors, so the
-   captured lines are plain paths; strip escapes yourself if you teed the run
-   through a TTY.
+   captured lines are plain paths in `<run-dir>/update-tools-would-update.txt`.
 
 2. **Map each `<rel>` back to a path in the source clone.** The two trees
    mirror each other, but the prefix is per tool and is documented in that
@@ -650,24 +648,33 @@ bash commands/repo/tests/test-work-log-docs-pr-self-loop.sh   # must pass again
   repo-local content, save it before applying — the diff check above says
   nothing about it.
 
-For **Loom specifically**, `--confirm-reinstall` is the **destructive
-fallback**, used only when resync cannot resolve the drift (including a
-`layout_version` bump — see above, since Loom's plain installer re-run is not
-available as a middle option the way it is for the other three tools):
+For **Loom specifically**, `--confirm-reinstall` is the destructive
+fallback when the resync cannot resolve the drift. Stop here for `--branch`,
+a tooling branch, or a linked checkout. Loom's staged resync supports an isolated
+output, but this reinstall workflow has no equivalent, and the installer
+can touch state outside a linked checkout. For a primary landing checkout
+only, confirm the reinstall separately and back up project-owned Loom hooks,
+scripts, and agent configuration before running the guarded block:
 
 ```bash
-# Destructive — uninstalls the existing Loom payload before writing the new version.
-# Inventory and back up project-owned Loom hooks, scripts, and agent configuration first.
-<source>/install.sh --quick -y --confirm-reinstall <this-repo>
+: "${LAND:?Select the landing checkout before reinstalling}"
+: "${LAND_SHAPE:?Select the landing shape before reinstalling}"
+if [ "${FORCE_BRANCH:-0}" = 1 ] || [ "$LAND_SHAPE" = tooling ]; then
+  echo "ERROR: Loom reinstall is unavailable for an isolated tooling update. Stop before applying." >&2
+  exit 1
+fi
+land_git_dir="$(git -C "$LAND" rev-parse --absolute-git-dir)" || exit 1
+land_common_dir="$(git -C "$LAND" rev-parse --path-format=absolute --git-common-dir)" || exit 1
+if [ "$land_git_dir" != "$land_common_dir" ]; then
+  echo "ERROR: Loom reinstall requires a primary checkout. Stop before applying." >&2
+  exit 1
+fi
+<source>/install.sh --quick -y --confirm-reinstall "$LAND"
 ```
 
-Confirm that separately with the user; do not escalate to it just because a
-resync pass exited non-zero — see the re-run caveat first. This flag, and the
-uninstall-then-reinstall it performs, is what "destructive" refers to
-throughout this doc — it is **not** a description of the plain installer
-re-run that Repo Skills, Anvil, and kicad-tools perform for a `layout_version`
-bump (above), which is a normal, non-destructive, idempotent update for those
-three.
+A failed resync pass can be retried as described below. The other tools'
+plain installer re-runs for a `layout_version` bump do not use Loom's
+uninstall/reinstall fallback.
 
 **Anvil and kicad-tools rows verified correct as written (issue #135) — do not
 re-investigate.** Unlike Loom, neither installer refuses a non-interactive

@@ -55,12 +55,11 @@ Run before followups and reset, and stop on a blocking failure. Everything
 below produces a note; this step proves the note has a reader first. Branch by
 the detected runtime:
 
-- **Antigravity CLI (`ANTIGRAVITY_AGENT=1`):** the reader is the
-  `"repo-skills-handoff"` entry in `.agents/hooks.json`.
-  **Read before running this step:** `.claude/skills/repo/references/handoff-runtimes.md`
-  (or `.agents/skills/repo/references/handoff-runtimes.md`). Run its
-  preflight block; a non-zero exit is a blocking failure, and the guide gives
-  the repair. Its check-4 line never blocks.
+- **Antigravity CLI (`ANTIGRAVITY_AGENT=1`):** this repository uses chat
+  handoffs. Run the Antigravity preflight in
+  `.claude/skills/repo/references/handoff-runtimes.md` (or
+  `.agents/skills/repo/references/handoff-runtimes.md`). Continue when it
+  confirms the copy-install opt-out. Use the repair there if the check fails.
 
 - **Codex CLI:** no `SessionStart` hook runs. Only run check 4 below. The
   operator reads a saved note by hand.
@@ -339,14 +338,26 @@ or **unknown** (say so plainly — do not guess).
 Written last because it must record what followups actually filed and what
 reset actually did — any earlier and it is speculative.
 
-**Where it lives (both halves required):**
+**Where it lives:** Antigravity always delivers the note in chat. For
+Claude Code and Codex, publish the note with the steps below.
 
 1. `$NOTE_ROOT/.claude/handoff.md` (re-run check 4's lines for `NOTE_ROOT`: a
    new shell has none), never committed. From a linked worktree that is the
    main checkout, which outlives the worktree Loom removes after its merge.
-   Just before writing, run `git check-ignore -q` on it — in `$NOTE_ROOT` —
-   adding that checkout's `.gitignore` entry if missing. If it fails (tracked,
-   or a `!` rule wins), write neither half: say why and give the note in chat.
+   Just before writing, run `git check-ignore -q` on it in `$NOTE_ROOT`,
+   adding that checkout's `.gitignore` entry if missing. Pass the complete
+   note on stdin to the repository's writer, from the current checkout:
+
+   ```bash
+   python3 scripts/write-repo-handoff.py "$NOTE_ROOT" <<'REPO_HANDOFF_NOTE'
+   <complete handoff note>
+   REPO_HANDOFF_NOTE
+   ```
+
+   The writer publishes the complete file only if the destination is vacant.
+   If another session already left a note, or the writer otherwise fails,
+   give the new note in chat and skip the memory pointer. Leave the existing
+   note untouched. Exit status 0 means the new note was saved.
 2. **Claude Code only:** a pointer in the agent's auto-memory index
    (`MEMORY.md` in the memory directory, when one exists): a single line, the
    path absolute so it leads to the surviving file —
@@ -357,7 +368,7 @@ reset actually did — any earlier and it is speculative.
    0): the full note inlined when small, a header outline plus an oversize
    warning when large.
 
-**Both halves are repo-scoped:** a note belongs to the repository it was
+**Saved notes are repo-scoped:** a note belongs to the repository it was
 written in, from any of its worktrees, and is invisible from any other one.
 `REPO_HANDOFF_SIBLING_ROOT` (step 0) opts into a list of the sibling checkouts
 that have one — **path and age only, never the body**, and only when this
@@ -408,7 +419,7 @@ cd <repo-root> && claude
 # The SessionStart hook announces the handoff note to the new session.
 ```
 
-On Antigravity (`agy update`) or Codex, use that runtime's row in
+On Codex, use the restart row in
 `.claude/skills/repo/references/handoff-runtimes.md` (or
 `.agents/skills/repo/references/handoff-runtimes.md`).
 

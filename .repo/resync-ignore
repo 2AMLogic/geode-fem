@@ -1,0 +1,14 @@
+# Retain the local handoff policy while the Antigravity bridge is unsafe
+# (2AMLogic/repo#1606) and retain the atomic shared-note writer.
+.claude/commands/repo/handoff.md
+.agents/skills/repo-handoff/SKILL.md
+.claude/skills/repo/references/handoff-runtimes.md
+.agents/skills/repo/references/handoff-runtimes.md
+.claude/skills/repo/hooks/guard-agy-bridge.sh
+
+# Retain isolated tool-update bookkeeping and Loom reinstall restrictions
+# until the source release carries equivalent fixes.
+.claude/skills/repo/references/update-tools-update.md
+.agents/skills/repo/references/update-tools-update.md
+.claude/skills/repo/references/update-tools-landing.md
+.agents/skills/repo/references/update-tools-landing.md

@@ -187,6 +187,10 @@ dist/
 
 # Repo Skills session handoff note
 /.claude/handoff.md
+/.claude/.handoff-*
+
+# Keep copy installs from wiring the Antigravity handoff bridge (2AMLogic/repo#1606).
+/.claude/skills/repo/hooks/guard-agy-bridge.sh
 
 # Anvil paper-vision per-page render intermediates (regenerable at 200 DPI from main.pdf)
 papers/**/*.vision/pages/
