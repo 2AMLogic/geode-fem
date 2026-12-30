@@ -107,13 +107,16 @@ pub fn load(
         other => unreachable!("validated: adaptive_mesh on a `{}` spec", other.name()),
     };
 
-    // Write the final mesh: to `export_mesh`, else to a private temp file
-    // that is removed once the problem is loaded from it.
+    // Serialize the final mesh. With `export_mesh` it is written there and
+    // the spec is loaded from that file; without, the loader takes the same
+    // bytes from memory and no file is touched.
     let text = write_tagged_tet_mesh(&final_mesh).map_err(|err| CliError::Mesh {
         path: PathBuf::from("<adaptive final mesh>"),
         err,
     })?;
-    let (mesh_file, mesh_path, temp) = match &am.export_mesh {
+    let mut final_spec = spec;
+    final_spec.adaptive_mesh = None;
+    let (mesh_file, mut p) = match &am.export_mesh {
         Some(rel) => {
             let path = if rel.is_absolute() {
                 rel.clone()
@@ -131,43 +134,24 @@ pub fn load(
                     .map(|b| format!("{b:02x}"))
                     .collect::<String>(),
             };
-            (
-                Some(file),
-                std::path::absolute(&path).unwrap_or(path),
-                false,
-            )
+            final_spec.mesh.path = std::path::absolute(&path).unwrap_or(path);
+            let p = problem::load_parsed(final_spec, spec_dir, Some(analysis))?;
+            (Some(file), p)
         }
         None => {
-            let path = std::env::temp_dir().join(format!(
-                "geode-adaptive-{}-{:x}.msh",
-                std::process::id(),
-                Sha256::digest(text.as_bytes())
-                    .iter()
-                    .take(6)
-                    .fold(0u64, |a, b| (a << 8) | u64::from(*b))
+            let name = PathBuf::from(format!(
+                "<adaptive final mesh of {}>",
+                p0.mesh_path.display()
             ));
-            std::fs::write(&path, &text).map_err(|err| CliError::Io {
-                path: path.clone(),
-                err,
-            })?;
-            (None, path, true)
+            let p = problem::load_parsed_with_mesh(
+                final_spec,
+                spec_dir,
+                Some(analysis),
+                Some((name, text.as_bytes())),
+            )?;
+            (None, p)
         }
     };
-
-    let mut final_spec = spec;
-    final_spec.adaptive_mesh = None;
-    final_spec.mesh.path = mesh_path.clone();
-    let loaded = problem::load_parsed(final_spec, spec_dir, Some(analysis));
-    if temp {
-        let _ = std::fs::remove_file(&mesh_path);
-    }
-    let mut p = loaded?;
-    if temp {
-        p.mesh_path = PathBuf::from(format!(
-            "<adaptive final mesh of {}>",
-            p0.mesh_path.display()
-        ));
-    }
     // Keep the section on the resolved problem so `Problem::spec` still
     // describes what the user asked for.
     p.spec.adaptive_mesh = Some(am);

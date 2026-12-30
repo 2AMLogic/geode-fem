@@ -1515,6 +1515,20 @@ pub fn load_parsed(
     spec_dir: &Path,
     expect: Option<Analysis>,
 ) -> Result<Problem, CliError> {
+    load_parsed_with_mesh(spec, spec_dir, expect, None)
+}
+
+/// [`load_parsed`] with the mesh input optionally supplied by the caller:
+/// `Some((path, bytes))` resolves the spec on those MSH bytes, naming them
+/// `path` in the problem and in diagnostics, without reading `mesh.path`
+/// (the unexported `adaptive_mesh` final mesh, issue #2093). `None` reads
+/// `mesh.path` from disk.
+pub(crate) fn load_parsed_with_mesh(
+    spec: ProblemSpec,
+    spec_dir: &Path,
+    expect: Option<Analysis>,
+    mesh: Option<(PathBuf, &[u8])>,
+) -> Result<Problem, CliError> {
     if spec.schema_version != SPEC_SCHEMA_VERSION {
         return Err(CliError::SchemaVersion(spec.schema_version));
     }
@@ -1619,15 +1633,21 @@ pub fn load_parsed(
     });
 
     // ---- mesh --------------------------------------------------------
-    let mesh_path = if spec.mesh.path.is_absolute() {
-        spec.mesh.path.clone()
-    } else {
-        spec_dir.join(&spec.mesh.path)
+    let (mesh_path, bytes) = match mesh {
+        Some((path, bytes)) => (path, Cow::Borrowed(bytes)),
+        None => {
+            let path = if spec.mesh.path.is_absolute() {
+                spec.mesh.path.clone()
+            } else {
+                spec_dir.join(&spec.mesh.path)
+            };
+            let bytes = std::fs::read(&path).map_err(|err| CliError::Io {
+                path: path.clone(),
+                err,
+            })?;
+            (path, Cow::Owned(bytes))
+        }
     };
-    let bytes = std::fs::read(&mesh_path).map_err(|err| CliError::Io {
-        path: mesh_path.clone(),
-        err,
-    })?;
     let mesh_sha256 = hex(&Sha256::digest(&bytes));
     if spec.mesh.geometry == MeshGeometry::Axisymmetric {
         return load_axisymmetric_problem(spec, analysis, mesh_path, mesh_sha256, &bytes);
