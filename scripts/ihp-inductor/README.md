@@ -117,3 +117,5 @@ Palace at order 2 with `refined_cellsize = 3 µm` (135k at 5 µm). GEODE's
 number is the edge count of an order-1 mesh at `size_conductor = 3 µm`,
 `size_max = 20 µm`: a mesh-size datum for the #1251 Phase 2 comparison,
 not an `L` or `Q`.
+The Phase 2 `L` / `Q` comparison with Palace is in
+[`benchmarks/ihp_inductor_palace/`](../../benchmarks/ihp_inductor_palace/README.md).

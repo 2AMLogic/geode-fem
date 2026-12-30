@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "geode_version": "0.10.0",
+  "git_sha": "c26492af21b3",
+  "backend": "ndarray",
+  "threads": 1,
+  "spec_path": "/tmp/ihp2096/work/L1/geode_p2_f40.json",
+  "kind": "error",
+  "status": "error",
+  "command": "driven",
+  "error": {
+    "code": "solve_failed",
+    "message": "driven solve failed: sparse LU factorization of A(ω) failed: Generic(OutOfMemory)"
+  }
+}

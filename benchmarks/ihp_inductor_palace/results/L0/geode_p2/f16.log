@@ -1,0 +1,2 @@
+warning: order-1 and order-2 S-matrices differ by up to 0.0706 (> 0.02) on this mesh: the order-1 discretization error is large here (the order-2 result is presumed closer, not certified); refine the mesh to confirm
+exit=0 wall_s=198.54 max_rss_kb=10130664

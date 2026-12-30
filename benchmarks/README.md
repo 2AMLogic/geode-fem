@@ -12,6 +12,7 @@ intentional change and commit the new file with the code change.
 | Directory | What it records | Regenerate with |
 |---|---|---|
 | [`electrostatic/`](electrostatic/) | Maxwell capacitance matrix from the P1 electrostatic solve (Epic #475) | `cargo run -p geode-core --release --example electrostatic_capacitance` |
+| [`ihp_inductor_palace/`](ihp_inductor_palace/) | IHP SG13G2 400 pH inductor: GEODE vs Palace differential L and Q through 40 GHz, with mesh refinement (#2096); raw outputs, has its own [README](ihp_inductor_palace/README.md) | `python3 -I benchmarks/ihp_inductor_palace/compare.py` |
 | [`magnetostatic_inductance/`](magnetostatic_inductance/) | Maxwell inductance matrix from the Nédélec magnetostatic solve (Epic #475) | `cargo run -p geode-core --release --example magnetostatic_inductance` |
 | [`mie_sphere/`](mie_sphere/) | Mie sphere eigenmodes, matched-UPML quasi-modes and driven scattering `Q_ext` / `Q_sca` | `cargo run -p mie_sphere --release`, `-p mie_open_quasimode`, `-p mie_driven_scattering` |
 | [`patch_antenna/`](patch_antenna/) | Probe-fed FR-4 patch: S11, bandwidth, efficiency, NTFF pattern (Epic #226) | `cargo run -p patch_antenna --release [-- smoke\|matched\|pattern\|pattern-matched]` |
