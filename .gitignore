@@ -12,6 +12,9 @@ Cargo.lock.bak
 
 # Build artifacts
 *.log
+# #2096 IHP inductor benchmark: compare.py reads each run's log, so a new run's
+# log must be committed with its outputs
+!benchmarks/ihp_inductor_palace/results/**/*.log
 # Committed benchmark evidence log (recovered at-scale run; see issue #556)
 !benchmarks/transmon_bench_cpu/geode_runs_1p16M_2026-07-15.log
 # Committed Palace run evidence log (tracked before *.log rule; negated for consistency)

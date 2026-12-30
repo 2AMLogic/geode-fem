@@ -71,6 +71,11 @@ def gmres_outcomes(log):
     return outcomes
 
 
+def full_grid():
+    """The declared frequency grid [GHz]."""
+    return json.loads((RESULTS / "L1" / "geode_p1.json").read_text())["frequencies"]["values"]
+
+
 def mesh_info(level):
     return json.loads((RESULTS / level / "mesh_info.json").read_text())
 
@@ -115,19 +120,26 @@ def palace(level, order):
     # The log, CSV and config must come from one attempt: a retry cannot
     # publish while they are being read.
     with bench.publication_lock(d, fcntl.LOCK_SH):
-        if not (d / "palace.log").is_file():
+        # A config or port output without its log is still an attempt.
+        outputs = ("palace.log", "config.json", "port-S.csv", "port-V.csv", "port-I.csv")
+        if not any((d / name).is_file() for name in outputs):
             return {}, {}
-        log = (d / "palace.log").read_text()
+        log = (d / "palace.log").read_text() if (d / "palace.log").is_file() else None
         rows = []
         if (d / "port-S.csv").is_file():
             rows = list(csv.reader((d / "port-S.csv").read_text().splitlines()))
         config = d / "config.json"
         if not config.is_file():  # no archived copy: the level's full-grid input
             config = RESULTS / level / f"palace_p{order}.json"
-        config_text = config.read_text()
-    samples = json.loads(config_text)["Solver"]["Driven"]["Samples"]
-    requested = [float(f) for sample in samples for f in sample["Freq"]]
-    if "exit=0 " not in log:
+        config_text = config.read_text() if config.is_file() else None
+    if config_text is None:  # nothing records the request: assume the full grid
+        requested = [float(f) for f in full_grid()]
+    else:
+        samples = json.loads(config_text)["Solver"]["Driven"]["Samples"]
+        requested = [float(f) for sample in samples for f in sample["Freq"]]
+    if log is None:
+        why = "Palace run has outputs but no palace.log"
+    elif "exit=0 " not in log:
         why = "Palace run failed or did not finish"
     else:
         why = palace_mismatch(level, order, log)
@@ -246,8 +258,7 @@ def discrepancies(candidate, reference):
 def gate(g, p):
     """Worst (dL, f), (dQ, f), verdict, and all measured misses through the gate."""
     g, p = g or {}, p or {}
-    full = sorted(json.loads((RESULTS / "L1" / "geode_p1.json").read_text())["frequencies"]["values"])
-    full = [f for f in full if f <= GATE_F_GHZ]
+    full = [f for f in sorted(full_grid()) if f <= GATE_F_GHZ]
     diffs = discrepancies(g, p)
     missing = [f for f in full if f not in diffs]
     worst, verdicts, misses = [], [], []
@@ -380,19 +391,7 @@ def report():
         for level, order, name, f, value, limit in misses:
             print(f"| {level} | {order} | {name} | {f:g} | {100 * value:.6g}% | {100 * limit:g}% |")
 
-    finest = {s: max(((l, o) for t, l, o in runs if t == s), key=lambda k: (LEVELS.index(k[0]), k[1]),
-                     default=None) for s in ("geode", "palace")}
-    note = "different orders: not the gate" if finest["geode"] and finest["palace"] \
-        and finest["geode"][1] != finest["palace"][1] else "not the gate"
-    print(f"\n### Finest run of each solver ({note})\n")
-    g, p = (runs.get((s, *finest[s])) if finest[s] else None for s in ("geode", "palace"))
-    if g and p:
-        (gl, go), (pl, po) = finest["geode"], finest["palace"]
-        print(f"| f [GHz] | GEODE {gl} p{go} L / Q | Palace {pl} p{po} L / Q | dL | dQ |\n|---|---|---|---|---|")
-        for f in sorted(set(g) & set(p)):
-            (lg, qg), (lp, qp) = lq(f, g[f]), lq(f, p[f])
-            print(f"| {f:g} | {lg:.4f} / {qg:.2f} | {lp:.4f} / {qp:.2f} "
-                  f"| {100 * rel(lg, lp):.2f}% | {100 * rel(qg, qp):.2f}% |")
+    finest_table(runs)
 
     print("\n### L [nH] and Q at selected frequencies\n")
     picks = [1, 10, 20, 40, 60]
@@ -418,6 +417,34 @@ def report():
         cells = ["{:.4f} / {:.2f}".format(*lq(f, runs[c][f])) if f in runs[c] else "-" for c in cols]
         print(f"| {f:g} | " + " | ".join(cells) + " |")
     return buf.getvalue()
+
+
+def finest_usable(runs, solver):
+    """{f_GHz: (level, order)}: the finest run of `solver` with a defined sample at f."""
+    keys = sorted((k for k in runs if k[0] == solver), key=lambda k: (LEVELS.index(k[1]), k[2]))
+    return {f: (level, order) for _, level, order in keys
+            for f, zd in runs[solver, level, order].items() if cmath.isfinite(zd)}
+
+
+def finest_table(runs):
+    """Compare the finest usable sample of each solver, frequency by frequency.
+
+    A failed or partial finer run must not hide what coarser runs measured. It
+    stays listed under "Unavailable samples" and in the tapeout decision.
+    """
+    g, p = finest_usable(runs, "geode"), finest_usable(runs, "palace")
+    # Rows: the refinement frequencies, plus whatever the finest two runs share.
+    finest = [max(x.values(), key=lambda k: (LEVELS.index(k[0]), k[1]), default=None) for x in (g, p)]
+    shared = {f for f in g.keys() & p.keys() if [g[f], p[f]] == finest}
+    rows = sorted((shared | set(REFINEMENT_MINIMUM_GHZ)) & g.keys() & p.keys())
+    note = "different orders: not the gate" if any(g[f][1] != p[f][1] for f in rows) else "not the gate"
+    print(f"\n### Finest usable sample of each solver ({note})\n")
+    print("| f [GHz] | GEODE run | GEODE L / Q | Palace run | Palace L / Q | dL | dQ |\n|---|---|---|---|---|---|---|")
+    for f in rows:
+        (gl, go), (pl, po) = g[f], p[f]
+        (lg, qg), (lp, qp) = lq(f, runs["geode", gl, go][f]), lq(f, runs["palace", pl, po][f])
+        print(f"| {f:g} | {gl} p{go} | {lg:.4f} / {qg:.2f} | {pl} p{po} | {lp:.4f} / {qp:.2f} "
+              f"| {100 * rel(lg, lp):.2f}% | {100 * rel(qg, qp):.2f}% |")
 
 
 def changes(runs, solver):

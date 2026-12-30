@@ -13,14 +13,14 @@ The same-order verdicts below compare the two solvers on one discretisation. The
 | L2 | 1 | 7.79e-10 | 2 | 1.32e-09 | 2 | L pass, Q pass |
 | L2 | 2 | - | - | - | - | L not evaluated (no common point), Q not evaluated (no common point) |
 
-### Finest run of each solver (different orders: not the gate)
+### Finest usable sample of each solver (different orders: not the gate)
 
-| f [GHz] | GEODE L2 p1 L / Q | Palace L2 p2 L / Q | dL | dQ |
-|---|---|---|---|---|
-| 1 | 0.4585 / 6.38 | 0.4798 / 6.64 | 4.44% | 3.93% |
-| 10 | 0.4100 / 15.37 | 0.4312 / 16.57 | 4.92% | 7.23% |
-| 20 | 0.4195 / 19.58 | 0.4387 / 21.42 | 4.39% | 8.62% |
-| 40 | 0.5041 / 21.56 | 0.5084 / 24.60 | 0.84% | 12.35% |
+| f [GHz] | GEODE run | GEODE L / Q | Palace run | Palace L / Q | dL | dQ |
+|---|---|---|---|---|---|---|
+| 1 | L2 p1 | 0.4585 / 6.38 | L2 p2 | 0.4798 / 6.64 | 4.44% | 3.93% |
+| 10 | L2 p1 | 0.4100 / 15.37 | L2 p2 | 0.4312 / 16.57 | 4.92% | 7.23% |
+| 20 | L2 p1 | 0.4195 / 19.58 | L2 p2 | 0.4387 / 21.42 | 4.39% | 8.62% |
+| 40 | L2 p1 | 0.5041 / 21.56 | L2 p2 | 0.5084 / 24.60 | 0.84% | 12.35% |
 
 ### L [nH] and Q at selected frequencies
 

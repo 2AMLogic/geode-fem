@@ -219,7 +219,10 @@ The L1 p=2 retry writes to `results/L1/geode_p2/` where the comparison reads it.
 The original OOM diagnostic stays in `results/L1/geode_p2_oom/`.
 
 `compare.py` lists frequencies from failed attempts under "Unavailable samples"
-and leaves the affected verdicts unevaluated.
+and leaves the affected verdicts unevaluated. A Palace run with a config or port
+output but no `palace.log` counts as a failed attempt; commit each new run's log
+with its outputs. The "Finest usable sample" table takes, at each frequency, the
+finest run of each solver with a defined sample there, and names that run.
 GEODE retries at the same mesh, order and frequency wait for the active
 attempt to publish its log and report. Each retry replaces both files.
 `compare.py` lists every measured same-order threshold miss through 40 GHz,

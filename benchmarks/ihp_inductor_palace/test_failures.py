@@ -256,6 +256,48 @@ class Failures(unittest.TestCase):
             compare.report()
         self.assertIn("| palace | L0 | 1 | 40 | Palace run failed or did not finish |", text.getvalue())
 
+    def test_a_missing_palace_log_is_an_unavailable_attempt(self):
+        full = compare.full_grid()
+        good = {f: 1 + 10j for f in full}
+        runs = {(s, m, 2): dict(good) for s in ("geode", "palace") for m in ("L1", "L2")}
+        self.assertEqual(compare.tapeout_gate(runs), "at L2 p=2: L pass, Q pass")
+        directory = compare.RESULTS / "L3" / "palace_p2"
+        directory.mkdir(parents=True)
+        config = json.loads((compare.RESULTS / "L0" / "palace_p2.json").read_text())
+        config["Solver"]["Driven"]["Samples"][0]["Freq"] = [40]
+        (directory / "config.json").write_text(json.dumps(config))
+        runs["palace", "L3", 2], bad = compare.palace("L3", 2)
+        self.assertEqual(bad, {40: "Palace run has outputs but no palace.log"})
+        self.assertIn("not evaluated", compare.tapeout_gate(runs))
+        self.assertIn("| palace | L3 | 2 | 40 | Palace run has outputs but no palace.log |", self.report())
+        # Port output alone: no config says what was requested.
+        (directory / "config.json").unlink()
+        (directory / "port-S.csv").write_text("")
+        self.assertEqual(set(compare.palace("L3", 2)[1]), set(full))
+
+    def test_new_run_logs_are_not_ignored_by_git(self):
+        for name in ("L3/palace_p2/palace.log", "L2/geode_p2/f40.log"):
+            path = HERE / "results" / name
+            ignored = subprocess.run(["git", "check-ignore", "-q", "--no-index", str(path)], cwd=HERE)
+            self.assertEqual(ignored.returncode, 1, name)
+
+    def test_a_failed_finer_attempt_keeps_the_usable_comparison(self):
+        def table():
+            return self.report().split("### Finest usable sample")[1].split("###")[0]
+
+        before = table()
+        self.assertEqual(before.count("| L2 p1 |"), 4)
+        directory = compare.RESULTS / "L2" / "geode_p2"
+        directory.mkdir(parents=True)
+        (directory / "f40.json").write_text('{"status": "failed", "frequency_hz": 40e9, "exit": 1}')
+        self.assertEqual(table(), before)
+        self.assertIn("| geode | L2 | 2 | 40 | f40.json: status 'failed', exit 1 |", self.report())
+        self.assertIn("Phase 2 tapeout gate: at L2 p=2: L not evaluated (undefined at 40 GHz", self.report())
+        # A partly successful finer run takes over only where it has a sample.
+        runs = {("geode", "L2", 1): {10: 1 + 10j, 40: 1 + 10j},
+                ("geode", "L2", 2): {10: 1 + 11j, 40: compare.UNDEFINED}}
+        self.assertEqual(compare.finest_usable(runs, "geode"), {10: ("L2", 2), 40: ("L2", 1)})
+
     def test_overlapping_palace_runs_publish_one_attempt(self):
         first, retry = self.tmp / "first", self.tmp / "retry"
         archive = compare.RESULTS / "L0" / "palace_p1"
