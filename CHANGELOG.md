@@ -18,6 +18,7 @@ Breaking changes to the `geode-core` public API are recorded as a `**Breaking (`
 - **Breaking (`geode-core` library):** the affine readers (`GmshReader`, `read_tagged_tet_mesh`, and so the CLI) now reject a mesh with any element block other than Tet4, 3-node triangles, 2-node lines and points (#2095). Before, a Tet10 or other volume or higher-order block was silently skipped. `MeshError` gains the variant `InvalidCurvedElement`.
 - **Breaking (`geode-core` library):** removed four uncalled public methods (#2059): `HcurlSpace::edge_dof_count` and `face_dof_count` (use `edge_dofs(e).len()` / `face_dofs(f).len()`), `ErrorEstimate::error_bracket` (use `relative_error_bracket`, which is relative to `‖E_h‖_E`, or divide `eta` by the `VALIDATED_EFFECTIVITY` bounds for the absolute range) and `TransientScheme::newmark` (use `from_newmark_beta_gamma(0.25, 0.5)`).
 - `geode check` at order 2: the `resources.order_comparison.verdict` text and the field descriptions now say that `fits_direct_lu` is a DOF-count limit and that memory was not checked (#2069). A report could read "order 2 fits direct LU" for a solve that runs out of memory. Field names and values are unchanged; only the wording differs.
+- An `adaptive_mesh` run without `export_mesh` now loads its final mesh from memory and no longer writes a temporary MSH file, so it needs no writable temporary directory (#2093). The report is unchanged.
 
 ## [0.10.0] - 2026-12-24
 

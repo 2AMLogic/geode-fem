@@ -353,6 +353,40 @@ fn driven_reaches_target_and_exported_mesh_reproduces_s() {
         worst <= 1e-12 * scale,
         "S differs by {worst:e} (scale {scale:e})"
     );
+
+    // The same run without `export_mesh` needs no temporary directory
+    // (issue #2093): this child's points at a regular file.
+    let not_a_dir = dir.join("not-a-dir");
+    std::fs::write(&not_a_dir, "").unwrap();
+    let adaptive = json!({"target_error": 0.9, "max_iterations": 8});
+    let spec = write_spec(&dir, "mem.json", &driven_spec(&mesh, Some(adaptive)));
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_geode"))
+        .arg("driven")
+        .arg(&spec)
+        .env("TMPDIR", &not_a_dir)
+        .env("TMP", &not_a_dir)
+        .env("TEMP", &not_a_dir)
+        .output()
+        .expect("spawn geode");
+    let u = ok_report(&out);
+    assert!(u["adaptive_mesh"].get("mesh_file").is_none(), "{u:#}");
+    assert_eq!(
+        u["mesh"]["path"],
+        format!("<adaptive final mesh of {}>", mesh.display())
+    );
+    assert_eq!(u["mesh"]["sha256"], am["mesh_file"]["sha256"]);
+    assert_eq!(u["mesh"]["n_tets"].as_u64(), n_tets);
+    let mut c = Vec::new();
+    numbers(&u["results"], &mut c);
+    assert_eq!(a.len(), c.len());
+    let worst = a
+        .iter()
+        .zip(&c)
+        .fold(0.0_f64, |m, (x, y)| m.max((x - y).abs()));
+    assert!(
+        worst <= 1e-12 * scale,
+        "unexported S differs by {worst:e} (scale {scale:e})"
+    );
 }
 
 #[test]
