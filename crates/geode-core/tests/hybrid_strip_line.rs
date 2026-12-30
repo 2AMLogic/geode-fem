@@ -34,6 +34,9 @@
 //!
 //! Run: `cargo test -p geode-core --release --test hybrid_strip_line -- --nocapture`.
 
+#[path = "common/strip_line.rs"]
+mod strip_line;
+
 use faer::c64;
 use geode_core::analytic::microstrip::{
     ShieldedStripFace, StripFaceMesh, StripMeshOpts, electrostatic_2d, hammerstad_jensen_eps_eff,
@@ -44,13 +47,13 @@ use geode_core::analytic::port_modes::{
 };
 use geode_core::constants::ETA_0_OHM;
 use geode_core::driven::ports::{
-    HybridChannelReport, HybridPortFace, HybridWavePort, HybridWavePortOpts, PortWarningKind,
-    StripLineSection, WavePortSpec, WavePortSpecSweep, solve_wave_port_spec_sweep_with_mode,
-    strip_line_section,
+    HybridPortFace, HybridWavePort, HybridWavePortOpts, PortWarningKind, StripLineSection,
+    WavePortSpec, WavePortSpecSweep, solve_wave_port_spec_sweep_with_mode, strip_line_section,
 };
 use geode_core::driven::solve::{DrivenBcs, DrivenError, DrivenMaterials, SolverMode};
 use geode_core::mesh::{ExtrudedEdge, extrude_tri_mesh, pec_interior_mask_from_triangles};
 use geode_core::testing::{TestBackend, test_device as device};
+use strip_line::{line, max_asym, max_column_power, phase, quiet};
 
 type B = TestBackend;
 
@@ -62,13 +65,6 @@ fn mesh_opts() -> StripMeshOpts {
         h_max: 1.0,
         ratio: 1.5,
         mirror_symmetric: true,
-    }
-}
-
-fn quiet() -> HybridWavePortOpts {
-    HybridWavePortOpts {
-        accuracy: None,
-        ..Default::default()
     }
 }
 
@@ -100,32 +96,6 @@ fn try_sweep(
 
 fn sweep(sec: &StripLineSection, ports: &[WavePortSpec], omegas: &[f64]) -> WavePortSpecSweep {
     try_sweep(sec, ports, omegas).expect("strip-line spec sweep")
-}
-
-/// `e^{−jβL}`.
-fn phase(beta: f64, len: f64) -> c64 {
-    c64::new(0.0, -beta * len).exp()
-}
-
-/// Largest `σ_max(S)²` bound used here: `max_j Σ_i |S_ij|²` (column power).
-fn max_column_power(s: &[c64], n: usize) -> f64 {
-    (0..n)
-        .map(|j| (0..n).map(|i| s[i * n + j].norm_sqr()).sum::<f64>())
-        .fold(0.0, f64::max)
-}
-
-fn max_asym(s: &[c64], n: usize) -> f64 {
-    let mut w = 0.0_f64;
-    for i in 0..n {
-        for j in 0..n {
-            w = w.max((s[i * n + j] - s[j * n + i]).norm());
-        }
-    }
-    w
-}
-
-fn line(c: &HybridChannelReport) -> &geode_core::driven::ports::HybridLineReport {
-    c.line.as_ref().expect("line quantities on a strip face")
 }
 
 // ---------------------------------------------------------------------------
