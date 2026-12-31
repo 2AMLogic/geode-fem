@@ -9,6 +9,15 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 - [2026-10](work_log/WORK_LOG_2026-10.md)
 
+### 2026-12-30
+
+- **PR #2104**: fix(cli): load unexported adaptive meshes from memory
+- **PR #2103**: test(geode-core): share stripline golden helpers across p=1 and p=2
+- **PR #2101**: bench(ihp-inductor): GEODE vs Palace on the SG13G2 400 pH inductor (#1251 Phase 2)
+- **Issue #2093** (closed): Load unexported adaptive meshes from memory
+- **Issue #2097** (closed): Share stripline golden helpers across p=1 and p=2 tests
+- **Issue #2096** (closed): Compare the IHP SG13G2 400 pH inductor in GEODE and Palace through 40 GHz (#1251 Phase 2)
+
 ### 2026-12-29
 
 - **PR #2099**: Quadratic (Tet10) geometry for the p=2 PEC cavity, with the sphere convergence rate (#2095)
