@@ -4,7 +4,7 @@ Backlog snapshot generated from the current GitHub label state by the Loom Guide
 Everything between the markers below is regenerated; do not edit it by hand.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-29T21:27:45Z (snapshot; compare against live labels)_
+_Generated: 2026-12-31T03:44:38Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -23,7 +23,6 @@ _None._
 
 - **#1477**: Electrostatics: peak-field observable at conductor edges with an error estimate and goal-oriented refinement
 - **#1928**: [#1537 P4c-5] Design A: re-centre at p=2, the #1581 forward run misses the -4.50 dB gate *(held)*
-- **#2096**: Compare the IHP SG13G2 400 pH inductor in GEODE and Palace through 40 GHz (#1251 Phase 2)
 
 ## Ready
 
@@ -42,7 +41,6 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#2006**: Design A driver: MMA loop at p=2 from a recorded design, with a per-iteration checkpoint
-- **#2096**: Compare the IHP SG13G2 400 pH inductor in GEODE and Palace through 40 GHz (#1251 Phase 2)
 
 ## PRs Awaiting Review
 
@@ -50,7 +48,6 @@ PRs waiting on Judge (`loom:review-requested`).
 
 - **#2016**: feat: restartable MMA Design A driver at p=2 with journaled solves *(held)*
 - **#2083**: Bump Repo Skills 0.29.29 -> 0.31.7 *(held)*
-- **#2101**: bench(ihp-inductor): GEODE vs Palace on the SG13G2 400 pH inductor (#1251 Phase 2)
 
 ## Approved (Awaiting Merge)
 
@@ -69,7 +66,6 @@ Issues carrying `loom:curated`.
 - **#1428**: Meep R2.5/R5 Spot runs on the optimized E4 geometry with harness v3 (split from #1427) *(curated)* *(held)*
 - **#1581**: [#1537 P4c-4] Design A: p=2 re-centre and Palace Floquet cross-check *(curated)*
 - **#2006**: Design A driver: MMA loop at p=2 from a recorded design, with a per-iteration checkpoint *(curated)*
-- **#2096**: Compare the IHP SG13G2 400 pH inductor in GEODE and Palace through 40 GHz (#1251 Phase 2) *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -90,13 +86,13 @@ Issues carrying `loom:curated`.
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 1 |
-| Important | 3 |
+| Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 2 |
+| In Progress (`loom:building`) | 1 |
 | Held, no other bucket | 8 |
-| PRs awaiting review | 3 |
+| PRs awaiting review | 2 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 8 |
+| Curated | 7 |
 | Architect / Hermit proposals | 2 |
 | Active epics | 5 |
 <!-- guide:plan-body:end -->
