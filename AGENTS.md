@@ -44,3 +44,13 @@ For research work, discover and reuse the durable Science Card node IDs surfaced
 by join/node list; the shared card workflow connects dependencies, committed
 artifacts and revision-bound bank provenance.
 <!-- END SQUAD -->
+
+<!-- BEGIN REPO-SKILLS -->
+This repository has [Repo Skills](https://github.com/2AMLogic/repo) v0.31.17 installed —
+general repository hygiene and environment workflows invoked as `/repo-<command>` in
+Antigravity CLI (`agy`) or `$repo-<command>` in Codex CLI. Run `/repo-help` (`$repo-help`
+in Codex) for the command list, or see `.agents/skills/repo/SKILL.md` for the full guide.
+Hygiene commands apply safe, reversible fixes by default and report each change; run with
+`--ask` to review first, and `--prune` to allow irreversible removals. Managed by
+`install.sh` — edit outside the markers only.
+<!-- END REPO-SKILLS -->
