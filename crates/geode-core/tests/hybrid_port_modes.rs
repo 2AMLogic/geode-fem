@@ -12,6 +12,8 @@
 //! The numbers recorded in each test's doc comment are the measured values
 //! (release, main 3ea66dc + this PR).
 
+#[path = "common/hybrid_port_mode_match.rs"]
+mod hybrid_port_mode_match;
 #[path = "common/slab_port_fixture.rs"]
 mod slab_port_fixture;
 use faer::c64;
@@ -24,6 +26,7 @@ use geode_core::analytic::port_modes::{
 use geode_core::analytic::waveguide::{
     TriMesh, rect_pec_interior_edges, rect_pec_interior_nodes, solve_waveguide_modes,
 };
+use hybrid_port_mode_match::{OracleWindow, assert_one_to_one, oracle_window};
 use slab_port_fixture::{A, B, D, slab_port_face};
 
 struct Fixture {
@@ -62,36 +65,6 @@ fn solve(f: &Fixture, k0: f64, n_evanescent: usize) -> Result<HybridPortModeSet,
 
 fn beta_abs(beta_sq: f64) -> f64 {
     beta_sq.abs().sqrt()
-}
-
-/// One-to-one assignment check of FEM `β²` (descending) against oracle roots
-/// (descending): equal counts, paired in order, and each FEM value strictly
-/// nearer its own oracle root than any other root (so the bijection is the
-/// nearest-neighbour one, not an artifact of sorting). Returns the worst
-/// `|Δβ²|`.
-fn assert_one_to_one(label: &str, fem: &[f64], oracle: &[LoadedGuideMode]) -> f64 {
-    assert_eq!(
-        fem.len(),
-        oracle.len(),
-        "{label}: FEM returned {} modes, oracle has {} in the window\n FEM {fem:?}\n oracle {:?}",
-        fem.len(),
-        oracle.len(),
-        oracle.iter().map(|m| m.beta_sq).collect::<Vec<_>>()
-    );
-    let mut worst = 0.0_f64;
-    for (i, (&g, o)) in fem.iter().zip(oracle).enumerate() {
-        let d_own = (g - o.beta_sq).abs();
-        for (j, other) in oracle.iter().enumerate() {
-            if j != i {
-                assert!(
-                    d_own < (g - other.beta_sq).abs(),
-                    "{label}: FEM β² {g} is not nearest its paired root {o:?} (other root {other:?})"
-                );
-            }
-        }
-        worst = worst.max(d_own);
-    }
-    worst
 }
 
 // ---------------------------------------------------------------------------
@@ -244,16 +217,11 @@ fn mode_set_one_to_one_with_oracle() {
     for &(eps, k0) in &cases {
         let f = fixture(16, eps, 1.0);
         let scale = k0 * k0 * eps;
-        let all = SlabLoadedGuide::new(A, B, D, eps).modes(k0, -200.0);
-        let n_prop = all.iter().filter(|m| m.beta_sq > 0.0).count();
-        let ev: Vec<&LoadedGuideMode> = all.iter().filter(|m| m.beta_sq < 0.0).collect();
-        let window_floor = 0.5 * (ev[k - 1].beta_sq + ev[k].beta_sq);
-        let in_window: Vec<LoadedGuideMode> = all
-            .iter()
-            .filter(|m| m.beta_sq > window_floor)
-            .copied()
-            .collect();
-        assert_eq!(in_window.len(), n_prop + k);
+        let OracleWindow {
+            n_propagating: n_prop,
+            floor: window_floor,
+            roots: in_window,
+        } = oracle_window(&SlabLoadedGuide::new(A, B, D, eps), k0, k);
 
         let set = solve(&f, k0, k).expect("solve");
         let fem: Vec<f64> = set.modes.iter().map(|m| m.beta_sq).collect();

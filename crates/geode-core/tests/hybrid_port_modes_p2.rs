@@ -20,10 +20,12 @@
 //! cover the p=2 mask rule (both edge DOFs and the midpoint of a PEC edge
 //! eliminated, a node Dirichlet iff it touches a PEC edge).
 
+#[path = "common/hybrid_port_mode_match.rs"]
+mod hybrid_port_mode_match;
 #[path = "common/slab_port_fixture.rs"]
 mod slab_port_fixture;
 use faer::c64;
-use geode_core::analytic::loaded_guide::{LoadedGuideMode, LsFamily, SlabLoadedGuide};
+use geode_core::analytic::loaded_guide::{LsFamily, SlabLoadedGuide};
 use geode_core::analytic::port_mode_accuracy::{
     UniformRefinement, match_refined_modes, mode_accuracy_p2, mode_local_indicator,
 };
@@ -37,6 +39,7 @@ use geode_core::analytic::port_modes::{
     transverse_pairing_vector_p2,
 };
 use geode_core::analytic::waveguide::TriMesh;
+use hybrid_port_mode_match::{OracleWindow, assert_one_to_one, oracle_window};
 use slab_port_fixture::{A, B, D, slab_port_face};
 
 /// Relative `β` error allowed at `h = b/16` (the issue's bar).
@@ -289,36 +292,6 @@ fn check(label: &str, vals: [f64; 3], oracle: f64) {
 /// Solve the convergence triple of one face.
 fn triple(n_evanescent: usize, eps_slab: f64, eps_top: f64, k0: f64) -> [HybridPortModeSet; 3] {
     TRIPLE.map(|ny| solve(&fixture(ny, eps_slab, eps_top), k0, n_evanescent))
-}
-
-/// One-to-one assignment check of FEM `β²` (descending) against oracle roots
-/// (descending): equal counts, paired in order, and each FEM value strictly
-/// nearer its own oracle root than any other root (so the bijection is the
-/// nearest-neighbour one, not an artifact of sorting). Returns the worst
-/// `|Δβ²|`.
-fn assert_one_to_one(label: &str, fem: &[f64], oracle: &[LoadedGuideMode]) -> f64 {
-    assert_eq!(
-        fem.len(),
-        oracle.len(),
-        "{label}: FEM returned {} modes, oracle has {} in the window\n FEM {fem:?}\n oracle {:?}",
-        fem.len(),
-        oracle.len(),
-        oracle.iter().map(|m| m.beta_sq).collect::<Vec<_>>()
-    );
-    let mut worst = 0.0_f64;
-    for (i, (&g, o)) in fem.iter().zip(oracle).enumerate() {
-        let d_own = (g - o.beta_sq).abs();
-        for (j, other) in oracle.iter().enumerate() {
-            if j != i {
-                assert!(
-                    d_own < (g - other.beta_sq).abs(),
-                    "{label}: FEM β² {g} is not nearest its paired root {o:?} (other root {other:?})"
-                );
-            }
-        }
-        worst = worst.max(d_own);
-    }
-    worst
 }
 
 // ---------------------------------------------------------------------------
@@ -582,16 +555,11 @@ fn p2_mode_set_one_to_one_with_oracle() {
     for &(eps, k0) in &cases {
         let f = fixture(16, eps, 1.0);
         let scale = k0 * k0 * eps;
-        let all = SlabLoadedGuide::new(A, B, D, eps).modes(k0, -200.0);
-        let n_prop = all.iter().filter(|m| m.beta_sq > 0.0).count();
-        let ev: Vec<&LoadedGuideMode> = all.iter().filter(|m| m.beta_sq < 0.0).collect();
-        let window_floor = 0.5 * (ev[k - 1].beta_sq + ev[k].beta_sq);
-        let in_window: Vec<LoadedGuideMode> = all
-            .iter()
-            .filter(|m| m.beta_sq > window_floor)
-            .copied()
-            .collect();
-        assert_eq!(in_window.len(), n_prop + k);
+        let OracleWindow {
+            n_propagating: n_prop,
+            floor: window_floor,
+            roots: in_window,
+        } = oracle_window(&SlabLoadedGuide::new(A, B, D, eps), k0, k);
 
         let set = solve(&f, k0, k);
         let fem: Vec<f64> = set.modes.iter().map(|m| m.beta_sq).collect();
