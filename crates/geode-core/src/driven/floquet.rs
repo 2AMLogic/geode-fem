@@ -228,9 +228,11 @@
 //! ([`FactoredFloquetCell::edge_current_rhs`] /
 //! [`FactoredFloquetCell::edge_voltage`], hence
 //! [`FloquetCell::edge_scan_impedance`] and the radiator cell) is
-//! order-generic too (issue #1682: it reads the edge's Whitney DOF). Still
-//! p=1 only: the Floquet-port sensitivities — they fail with
-//! [`FloquetError::UnsupportedAtOrder`] on a p=2 cell.
+//! order-generic too (issue #1682: it reads the edge's Whitney DOF). So are
+//! the Floquet-port sensitivities
+//! ([`crate::driven::floquet_sensitivity::floquet_edge_gamma_vjp`], issue
+//! #1683): nothing in this module is p=1-only, and
+//! [`FloquetError::UnsupportedAtOrder`] is no longer constructed.
 //!
 //! # Array elements: active reflection (issue #1513)
 //!
@@ -355,13 +357,14 @@ pub enum FloquetError {
     /// Sparse assembly / factorization / solve failure.
     #[error("Floquet solve failed: {0}")]
     Solve(String),
-    /// A piece of the cell is still p=1-only: the Floquet-port
-    /// sensitivities (tracked for p=2 in issue #1660, child 2 #1683). The
-    /// lumped delta-gap feed, the scan-impedance radiator path and the
-    /// rest of issue #1628 landed (issue #1682). Build the cell at
-    /// [`ElementOrder::P1`] for the sensitivities.
+    /// A piece of the cell that is p=1-only. Nothing constructs this any
+    /// more: the Floquet-port sensitivities were the last such piece and
+    /// run at both orders since issue #1683, after the lumped delta-gap
+    /// feed and the scan-impedance radiator path (issue #1682). The variant
+    /// is kept so a `match` on `FloquetError` written against an earlier
+    /// revision still compiles.
     #[error(
-        "{feature} is p=1 only for now: the Floquet-port sensitivities are the last remaining piece (issue #1683); build the cell at ElementOrder::P1"
+        "{feature} is not supported at this element order (p=1 only); build the cell at ElementOrder::P1"
     )]
     UnsupportedAtOrder {
         /// The unsupported piece.
