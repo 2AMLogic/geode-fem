@@ -4,7 +4,7 @@ Backlog snapshot generated from the current GitHub label state by the Loom Guide
 Everything between the markers below is regenerated; do not edit it by hand.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-31T03:44:38Z (snapshot; compare against live labels)_
+_Generated: 2027-01-01T06:53:13Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -15,7 +15,7 @@ _None._
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-- **#1581**: [#1537 P4c-4] Design A: p=2 re-centre and Palace Floquet cross-check
+- **#1581**: [#1537 P4c-4] Design A: p=2 re-centre and Palace Floquet cross-check *(held)*
 
 ## Important
 
@@ -47,7 +47,6 @@ Issues currently being built (`loom:building`).
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#2016**: feat: restartable MMA Design A driver at p=2 with journaled solves *(held)*
-- **#2083**: Bump Repo Skills 0.29.29 -> 0.31.7 *(held)*
 
 ## Approved (Awaiting Merge)
 
@@ -62,15 +61,13 @@ Issues carrying `loom:curated`.
 - **#1083**: [conformal v5] New experiments for conformal-antenna-diffopt v5 (umbrella) *(curated)*
 - **#1086**: [conformal v5] E3: Dense S11 sweep plus radiated/dissipated power balance for initial and optimized designs *(curated)* *(held)*
 - **#1090**: [conformal v5] E5b: Meep dielectric-density optimization of the substrate (structured-grid optimizer vs GEODE) *(curated)* *(held)*
-- **#1237**: Resolve remaining archive and parser dependency security advisories *(curated)* *(held)*
 - **#1428**: Meep R2.5/R5 Spot runs on the optimized E4 geometry with harness v3 (split from #1427) *(curated)* *(held)*
-- **#1581**: [#1537 P4c-4] Design A: p=2 re-centre and Palace Floquet cross-check *(curated)*
+- **#1581**: [#1537 P4c-4] Design A: p=2 re-centre and Palace Floquet cross-check *(curated)* *(held)*
 - **#2006**: Design A driver: MMA loop at p=2 from a recorded design, with a per-iteration checkpoint *(curated)*
 
 ## Proposed (Architect / Hermit)
 
-- **#2093**: Load unexported adaptive meshes from memory *(hermit)*
-- **#2097**: Share stripline golden helpers across p=1 and p=2 tests *(hermit)*
+_None._
 
 ## Epics
 
@@ -90,9 +87,9 @@ Issues carrying `loom:curated`.
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 1 |
 | Held, no other bucket | 8 |
-| PRs awaiting review | 2 |
+| PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 7 |
-| Architect / Hermit proposals | 2 |
+| Curated | 6 |
+| Architect / Hermit proposals | 0 |
 | Active epics | 5 |
 <!-- guide:plan-body:end -->
