@@ -9,6 +9,10 @@ Maintained automatically by the Loom Guide role; entries are appended, never edi
 
 - [2026-10](work_log/WORK_LOG_2026-10.md)
 
+### 2027-01-01
+
+- **Issue #1237** (closed): Resolve remaining archive and parser dependency security advisories
+
 ### 2026-12-30
 
 - **PR #2104**: fix(cli): load unexported adaptive meshes from memory
